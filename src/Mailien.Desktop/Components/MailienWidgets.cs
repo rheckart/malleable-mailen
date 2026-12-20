@@ -255,6 +255,13 @@ public sealed class QueryThreadListView : MailienWidgetBase
                     });
                 }
 
+                contextChildren.Add(new ContextMenuSeparator());
+                contextChildren.Add(new ContextMenuItem
+                {
+                    OnSelect = _ => host.State.OpenSculptorWithPrompt("Customize the thread row right-click context menu (contextMenus.threadRow): "),
+                    Children = [new UIText("Customize context menu with AI…")]
+                });
+
                 body.Add(new ContextMenu
                 {
                     Key = thread.Id,

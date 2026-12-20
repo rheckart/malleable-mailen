@@ -47,6 +47,12 @@ public sealed class AiSculptorPanel : Component
         _configurable = _host.ConfigurableAi;
         if (_configurable is not null)
             _configurable.ConfigurationChanged += OnChanged;
+        var draft = _host.State.ConsumeSculptorDraftPrompt();
+        if (draft is not null)
+        {
+            _prompt = draft;
+            Invalidate();
+        }
     }
 
     protected override void OnUnmount()
@@ -57,7 +63,19 @@ public sealed class AiSculptorPanel : Component
             _configurable.ConfigurationChanged -= OnChanged;
     }
 
-    private void OnChanged() => MailienAwAuiHost.PostToUi(Root, Invalidate);
+    private void OnChanged()
+    {
+        MailienAwAuiHost.PostToUi(Root, () =>
+        {
+            if (_host is not null)
+            {
+                var draft = _host.State.ConsumeSculptorDraftPrompt();
+                if (draft is not null)
+                    _prompt = draft;
+            }
+            Invalidate();
+        });
+    }
 
     private IChatClient? ResolvedClient => _host?.ChatClient;
 

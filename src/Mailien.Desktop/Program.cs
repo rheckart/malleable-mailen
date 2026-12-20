@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI.Desktop;
+using Mailien.Providers;
 using Mailien.UI.Services;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -24,22 +25,59 @@ public static class Program
         if (dataAdapter is LocalCoreUiDataAdapter localAdapter)
             localAdapter.EnsureInitializedAsync().GetAwaiter().GetResult();
 
+        var workspaceState = provider.GetRequiredService<WorkspaceStateService>();
+        workspaceState.LoadPersistedRevisionsAsync().GetAwaiter().GetResult();
+
         var settingsService = provider.GetRequiredService<LocalDesktopSettingsService>();
         settingsService.LoadAndApplySavedAiConfigAsync().GetAwaiter().GetResult();
 
         var themeWatcher = provider.GetRequiredService<OmarchyThemeWatcher>();
-        var workspaceState = provider.GetRequiredService<WorkspaceStateService>();
         themeWatcher.AttachToWorkspace(workspaceState);
 
-        var desktopBridge = provider.GetRequiredService<LinuxDesktopBridge>();
-        _ = desktopBridge.TryConnectAsync();
+        var syncEngine = provider.GetService<SyncEngine>();
+        EventHandler<SyncEngineEventArgs>? onSyncEvent = null;
+        if (syncEngine is not null)
+        {
+            onSyncEvent = (_, _) => workspaceState.RaiseDataChanged();
+            syncEngine.DataChanged += onSyncEvent;
+            syncEngine.SyncCompleted += onSyncEvent;
+        }
 
-        var host = new MailienAwAuiHost(provider, options);
-        var awArgs = DesktopLaunchOptions.FilterOutMailienFlags(args);
+        try
+        {
+            var desktopBridge = provider.GetRequiredService<LinuxDesktopBridge>();
+            _ = desktopBridge.TryConnectAsync();
 
-        return AwAppBuilder.Create()
-            .UseDevToolsPanel()
-            .RunApplication(new MailienAwAuiApp(host), awArgs);
+            var host = new MailienAwAuiHost(provider, options);
+            var awArgs = DesktopLaunchOptions.FilterOutMailienFlags(args);
+
+            if (!options.Demo && syncEngine is not null)
+            {
+                _ = Task.Run(async () =>
+                {
+                    try
+                    {
+                        await syncEngine.SyncAllAccountsAsync().ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        // Per-account failures are recorded and surfaced by SyncEngine.
+                    }
+                });
+            }
+
+            return AwAppBuilder.Create()
+                .UseDevToolsPanel()
+                .RunApplication(new MailienAwAuiApp(host), awArgs);
+        }
+        finally
+        {
+            if (syncEngine is not null && onSyncEvent is not null)
+            {
+                syncEngine.DataChanged -= onSyncEvent;
+                syncEngine.SyncCompleted -= onSyncEvent;
+            }
+        }
     }
 
     private static async Task<int> RunMcpModeAsync(DesktopLaunchOptions options)
