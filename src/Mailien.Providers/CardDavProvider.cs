@@ -29,6 +29,9 @@ public sealed class CardDavProvider : IContactsProvider
         if (!string.IsNullOrWhiteSpace(overrideUrl))
             return overrideUrl.Trim();
 
+        if (!string.IsNullOrWhiteSpace(account.CardDavUrl))
+            return account.CardDavUrl.Trim();
+
         if (AccountSecretKeys.IsFastmailAccount(account)
             && (string.IsNullOrWhiteSpace(account.ServerUrl) || AccountSecretKeys.IsJmapEndpointUrl(account.ServerUrl)))
         {

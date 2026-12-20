@@ -387,6 +387,8 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         if (req is not null)
         {
             await _syncEngine.EnqueueMutationAsync(req, ct).ConfigureAwait(false);
+            if (!_options.Demo)
+                _ = FlushOutboxBestEffortAsync(accountId);
             return;
         }
 
@@ -397,6 +399,8 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
                 hours = parsedHours;
             await _syncEngine.EnqueueMutationAsync(new(accountId, MailMutationKind.RemoveLabel, ids, Label: "Inbox", ThreadId: threadId), ct).ConfigureAwait(false);
             await _syncEngine.EnqueueMutationAsync(new(accountId, MailMutationKind.AddLabel, ids, Label: "Snoozed", ThreadId: threadId), ct).ConfigureAwait(false);
+            if (!_options.Demo)
+                _ = FlushOutboxBestEffortAsync(accountId);
             var until = DateTimeOffset.UtcNow.AddHours(hours);
             await _store.UpsertAnnotationAsync(new AnnotationRecord(
                 "thread",
@@ -436,14 +440,33 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         var now = DateTimeOffset.UtcNow;
         var id = $"msg-local-{Guid.NewGuid():N}";
         var threadId = string.IsNullOrWhiteSpace(draft.ReplyToThreadId) ? $"th-local-{Guid.NewGuid():N}" : draft.ReplyToThreadId!;
+        var from = new EmailAddress(account.DisplayName, account.Email);
         var toList = ParseAddressList(draft.To);
         var ccList = ParseAddressList(draft.Cc);
+        var bccList = ParseAddressList(draft.Bcc);
+
+        if (!_options.Demo && _syncEngine is SyncEngine concrete && await concrete.HasProviderForAccountAsync(account, ct).ConfigureAwait(false))
+        {
+            var sendReq = new SendMessageRequest(
+                AccountId: account.Id,
+                IdentityId: null,
+                From: from,
+                To: toList,
+                Cc: ccList,
+                Bcc: bccList,
+                Subject: draft.Subject,
+                BodyText: draft.BodyText,
+                InReplyTo: string.IsNullOrWhiteSpace(draft.ReplyToMessageId) ? null : draft.ReplyToMessageId);
+            var sentId = await concrete.SendMessageAsync(account.Id, sendReq, ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(sentId))
+                id = sentId;
+        }
 
         var msg = new MessageRecord(
             Id: id,
             AccountId: account.Id,
             ThreadId: threadId,
-            From: new EmailAddress(account.DisplayName, account.Email),
+            From: from,
             To: toList,
             Cc: ccList,
             Subject: draft.Subject,
@@ -459,6 +482,32 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             LinkHosts: []);
 
         await _store.UpsertMessagesAsync([msg], ct).ConfigureAwait(false);
+    }
+
+    private async Task FlushOutboxBestEffortAsync(string accountId)
+    {
+        try
+        {
+            await _syncEngine.FlushOutboxAsync(accountId, CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                await _store.AddErrorLogAsync(new ErrorLogEntry(
+                    Id: 0,
+                    Scope: "outbox_flush",
+                    Message: $"Background outbox flush failed: {ex.Message}",
+                    Detail: ex.GetType().Name,
+                    CreatedAt: DateTimeOffset.UtcNow,
+                    AccountId: accountId,
+                    Severity: "warning")).ConfigureAwait(false);
+            }
+            catch
+            {
+                // Ignore secondary logging failures during fire-and-forget flush or shutdown.
+            }
+        }
     }
 
     public async Task SaveContactAsync(UiContactView contact, CancellationToken ct = default)

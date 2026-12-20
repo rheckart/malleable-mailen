@@ -31,6 +31,9 @@ public sealed class CalDavProvider : ICalendarProvider
         if (!string.IsNullOrWhiteSpace(overrideUrl))
             return overrideUrl.Trim();
 
+        if (!string.IsNullOrWhiteSpace(account.CalDavUrl))
+            return account.CalDavUrl.Trim();
+
         if (AccountSecretKeys.IsFastmailAccount(account)
             && (string.IsNullOrWhiteSpace(account.ServerUrl) || AccountSecretKeys.IsJmapEndpointUrl(account.ServerUrl)))
         {

@@ -2,6 +2,7 @@ using Mailien.AI;
 using Mailien.Data;
 using Mailien.Domain;
 using Mailien.Domain.Contracts;
+using Mailien.Providers;
 using Mailien.UI.Services;
 
 namespace Mailien.Desktop;
@@ -25,22 +26,29 @@ public sealed class LocalDesktopSettingsService : ISettingsService
     private readonly ISecretStore _secrets;
     private readonly ConfigurableChatClient _chatClient;
     private readonly ISyncEngine _syncEngine;
+    private readonly DesktopCloudSyncService? _cloudSync;
 
     public LocalDesktopSettingsService(
         LocalDbStore store,
         ISecretStore secrets,
         ConfigurableChatClient chatClient,
-        ISyncEngine syncEngine)
+        ISyncEngine syncEngine,
+        DesktopCloudSyncService? cloudSync = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
         _chatClient = chatClient ?? throw new ArgumentNullException(nameof(chatClient));
         _syncEngine = syncEngine ?? throw new ArgumentNullException(nameof(syncEngine));
+        _cloudSync = cloudSync;
     }
 
     public static string AiSecretKey(string provider) => $"ai_api_key:{AiProviderKind.Normalize(provider)}";
     public static string AccountJmapTokenKey(string accountId) => $"account_secret:{accountId}:jmap_token";
     public static string AccountAppPasswordKey(string accountId) => $"account_secret:{accountId}:app_password";
+    public static string AccountCalDavPasswordKey(string accountId) => $"account_secret:{accountId}:caldav_password";
+    public static string AccountCardDavPasswordKey(string accountId) => $"account_secret:{accountId}:carddav_password";
+    public static string AccountOAuthAccessTokenKey(string accountId) => $"account_secret:{accountId}:oauth_access_token";
+    public static string AccountOAuthRefreshTokenKey(string accountId) => $"account_secret:{accountId}:oauth_refresh_token";
 
     public async Task LoadAndApplySavedAiConfigAsync(CancellationToken ct = default)
     {
@@ -157,6 +165,11 @@ public sealed class LocalDesktopSettingsService : ISettingsService
         var email = request.Email.Trim();
         var displayName = string.IsNullOrWhiteSpace(request.DisplayName) ? email : request.DisplayName.Trim();
         var provider = request.Provider.Trim().ToLowerInvariant();
+        var isJmap = provider is "jmap" or "fastmail_jmap" or "fastmail";
+        var isGmailOAuth = provider is "gmail_oauth" or "gmail_api";
+        var serverUrl = string.IsNullOrWhiteSpace(request.ServerUrl) ? null : request.ServerUrl.Trim();
+        var calDavUrl = string.IsNullOrWhiteSpace(request.CalDavUrl) ? null : request.CalDavUrl.Trim();
+        var cardDavUrl = string.IsNullOrWhiteSpace(request.CardDavUrl) ? null : request.CardDavUrl.Trim();
         var now = DateTimeOffset.UtcNow;
         var id = $"acct-{Guid.NewGuid():N}";
 
@@ -165,21 +178,34 @@ public sealed class LocalDesktopSettingsService : ISettingsService
             Email: email,
             DisplayName: displayName,
             Provider: provider,
-            ServerUrl: string.IsNullOrWhiteSpace(request.ServerUrl) ? null : request.ServerUrl.Trim(),
+            ServerUrl: serverUrl,
             Username: email,
             Enabled: true,
             CreatedAt: now,
             UpdatedAt: now,
-            SupportsJmap: provider == "jmap",
-            SupportsCalDav: provider == "jmap",
-            SupportsCardDav: provider == "jmap");
+            SupportsJmap: isJmap,
+            SupportsCalDav: isJmap || isGmailOAuth || calDavUrl is not null,
+            SupportsCardDav: isJmap || isGmailOAuth || cardDavUrl is not null,
+            CalDavUrl: calDavUrl,
+            CardDavUrl: cardDavUrl);
 
         await _store.UpsertAccountAsync(record, ct).ConfigureAwait(false);
 
         if (!string.IsNullOrWhiteSpace(request.Secret))
         {
-            var secretKey = provider == "jmap" ? AccountJmapTokenKey(id) : AccountAppPasswordKey(id);
+            var secretKey = isJmap
+                ? AccountJmapTokenKey(id)
+                : isGmailOAuth
+                    ? AccountOAuthAccessTokenKey(id)
+                    : AccountAppPasswordKey(id);
             await _secrets.SetAsync(secretKey, request.Secret.Trim(), ct).ConfigureAwait(false);
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.DavSecret))
+        {
+            var davSecret = request.DavSecret.Trim();
+            await _secrets.SetAsync(AccountCalDavPasswordKey(id), davSecret, ct).ConfigureAwait(false);
+            await _secrets.SetAsync(AccountCardDavPasswordKey(id), davSecret, ct).ConfigureAwait(false);
         }
 
         return new UiAccountSummary(record.Id, record.Email, record.DisplayName, record.Provider, record.ServerUrl, record.Enabled);
@@ -189,8 +215,33 @@ public sealed class LocalDesktopSettingsService : ISettingsService
     {
         await _store.InitializeAsync(ct).ConfigureAwait(false);
         await _store.DeleteAccountAsync(accountId, ct).ConfigureAwait(false);
-        await _secrets.DeleteAsync(AccountJmapTokenKey(accountId), ct).ConfigureAwait(false);
-        await _secrets.DeleteAsync(AccountAppPasswordKey(accountId), ct).ConfigureAwait(false);
+
+        string[] keysToDelete =
+        [
+            AccountJmapTokenKey(accountId),
+            AccountAppPasswordKey(accountId),
+            AccountCalDavPasswordKey(accountId),
+            AccountCardDavPasswordKey(accountId),
+            AccountOAuthAccessTokenKey(accountId),
+            AccountOAuthRefreshTokenKey(accountId),
+            AccountSecretKeys.DesktopOAuthClientId(accountId),
+            AccountSecretKeys.DesktopOAuthClientSecret(accountId),
+            AccountSecretKeys.JmapToken(accountId),
+            AccountSecretKeys.FastmailAppPassword(accountId),
+            AccountSecretKeys.ImapPassword(accountId),
+            AccountSecretKeys.CalDavToken(accountId),
+            AccountSecretKeys.CalDavPassword(accountId),
+            AccountSecretKeys.CardDavToken(accountId),
+            AccountSecretKeys.CardDavPassword(accountId),
+            AccountSecretKeys.OAuthAccessToken(accountId),
+            AccountSecretKeys.OAuthRefreshToken(accountId),
+            AccountSecretKeys.OAuthClientId(accountId),
+            AccountSecretKeys.OAuthClientSecret(accountId),
+            AccountSecretKeys.Password(accountId)
+        ];
+
+        foreach (var key in keysToDelete)
+            await _secrets.DeleteAsync(key, ct).ConfigureAwait(false);
     }
 
     public async Task<string> SyncAccountAsync(string accountId, CancellationToken ct = default)
@@ -199,12 +250,50 @@ public sealed class LocalDesktopSettingsService : ISettingsService
         try
         {
             var res = await _syncEngine.SyncAccountAsync(accountId, ct).ConfigureAwait(false);
-            return $"Synced {res.Messages.Count} messages.";
+            var account = await _store.GetAccountAsync(accountId, ct).ConfigureAwait(false);
+            var label = account?.Email ?? accountId;
+            return $"Synced {res.Messages.Count} message(s) for {label}.";
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return $"Sync unavailable: {ex.Message}";
+            return $"Sync failed: {ex.Message}";
         }
+    }
+
+    public async Task<string> SyncAllAccountsAsync(CancellationToken ct = default)
+    {
+        await _store.InitializeAsync(ct).ConfigureAwait(false);
+        var accounts = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
+        var enabledCount = accounts.Count(a => a.Enabled);
+        if (enabledCount == 0)
+            return "No enabled accounts to sync.";
+
+        try
+        {
+            await _syncEngine.SyncAllAccountsAsync(ct).ConfigureAwait(false);
+            var updated = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
+            var failedCount = updated.Count(a => a.Enabled && !string.IsNullOrWhiteSpace(a.LastError));
+            return failedCount == 0
+                ? $"Synced {enabledCount} account(s)."
+                : $"Synced {enabledCount} account(s) ({failedCount} with errors).";
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return $"Sync failed: {ex.Message}";
+        }
+    }
+
+    public async Task<(bool Ok, string Message)> TestAccountConnectionAsync(string accountId, CancellationToken ct = default)
+    {
+        await _store.InitializeAsync(ct).ConfigureAwait(false);
+        var account = await _store.GetAccountAsync(accountId, ct).ConfigureAwait(false);
+        if (account is null)
+            return (false, $"Account '{accountId}' not found.");
+
+        if (_syncEngine is SyncEngine concrete)
+            return await concrete.TestAccountConnectionAsync(account, ct).ConfigureAwait(false);
+
+        return (false, "Connection test unavailable for the configured sync engine.");
     }
 
     public async Task<UiCloudSettings> GetCloudSettingsAsync(CancellationToken ct = default)
@@ -220,6 +309,28 @@ public sealed class LocalDesktopSettingsService : ISettingsService
         await _store.InitializeAsync(ct).ConfigureAwait(false);
         var url = string.IsNullOrWhiteSpace(settings.ServerUrl) ? UiCloudSettings.DefaultServerUrl : settings.ServerUrl.Trim();
         await _store.SetSettingAsync(KeyCloudServerUrl, url, ct).ConfigureAwait(false);
+    }
+
+    public async Task<UiCloudSyncStatus> GetCloudSyncStatusAsync(CancellationToken ct = default)
+    {
+        if (_cloudSync is not null)
+            return await _cloudSync.GetStatusAsync(ct).ConfigureAwait(false);
+
+        var cloud = await GetCloudSettingsAsync(ct).ConfigureAwait(false);
+        return new UiCloudSyncStatus(false, cloud.ServerUrl, 0, null, 0, null, "Cloud sync service unavailable.", false);
+    }
+
+    public async Task<UiCloudSyncStatus> SyncCloudNowAsync(
+        string? passphrase = null,
+        string? authToken = null,
+        string? userId = null,
+        CancellationToken ct = default)
+    {
+        if (_cloudSync is not null)
+            return await _cloudSync.SyncNowAsync(passphrase, authToken, userId, ct: ct).ConfigureAwait(false);
+
+        var cloud = await GetCloudSettingsAsync(ct).ConfigureAwait(false);
+        return new UiCloudSyncStatus(false, cloud.ServerUrl, 0, null, 0, null, "Cloud sync service unavailable.", false);
     }
 
     public async Task<UiSecurityMcpSettings> GetSecurityMcpSettingsAsync(CancellationToken ct = default)
