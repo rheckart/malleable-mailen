@@ -669,13 +669,15 @@ public sealed class FastmailJmapProvider : IMailProvider
 
     private async Task ApplyAuthHeaderAsync(HttpRequestMessage req, AccountRecord account, CancellationToken ct)
     {
-        var token = (await _secrets.GetAsync($"{account.Id}:jmap_token", ct).ConfigureAwait(false))?.Trim();
+        var token = await AccountSecretKeys.GetFirstSecretAsync(
+            _secrets, ct, AccountSecretKeys.JmapTokenKeys(account.Id)).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(token))
         {
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             return;
         }
-        var appPw = (await _secrets.GetAsync($"{account.Id}:fastmail_app_password", ct).ConfigureAwait(false))?.Trim();
+        var appPw = await AccountSecretKeys.GetFirstSecretAsync(
+            _secrets, ct, AccountSecretKeys.FastmailAppPasswordKeys(account.Id)).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(appPw))
         {
             var creds = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{account.Email}:{appPw}"));

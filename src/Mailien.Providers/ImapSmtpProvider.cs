@@ -412,8 +412,8 @@ public sealed class ImapSmtpProvider : IMailProvider
     }
 
     private async Task<string> LoadPasswordAsync(AccountRecord account, CancellationToken ct) =>
-        (await _secrets.GetAsync($"{account.Id}:imap_password", ct).ConfigureAwait(false))
-        ?? (await _secrets.GetAsync($"{account.Id}:password", ct).ConfigureAwait(false))
+        await AccountSecretKeys.GetFirstSecretAsync(
+            _secrets, ct, AccountSecretKeys.ImapPasswordKeys(account.Id)).ConfigureAwait(false)
         ?? string.Empty;
 
     private static string? MapSpecialUseRole(FolderAttributes attrs)
