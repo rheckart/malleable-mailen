@@ -135,7 +135,8 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
 
     private async Task ApplyBearerAsync(HttpRequestMessage req, AccountRecord account, CancellationToken ct)
     {
-        var token = (await _secrets.GetAsync($"{account.Id}:oauth_access_token", ct).ConfigureAwait(false))?.Trim();
+        var token = await AccountSecretKeys.GetFirstSecretAsync(
+            _secrets, ct, AccountSecretKeys.OAuthAccessTokenKeys(account.Id)).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(token))
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }

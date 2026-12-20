@@ -23,13 +23,32 @@ public sealed class CardDavProvider : IContactsProvider
         _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
     }
 
+    public static string? ResolveEndpointUrl(AccountRecord account, string? overrideUrl = null)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        if (!string.IsNullOrWhiteSpace(overrideUrl))
+            return overrideUrl.Trim();
+
+        if (AccountSecretKeys.IsFastmailAccount(account)
+            && (string.IsNullOrWhiteSpace(account.ServerUrl) || AccountSecretKeys.IsJmapEndpointUrl(account.ServerUrl)))
+        {
+            return AccountSecretKeys.BuildFastmailCardDavUrl(account);
+        }
+
+        if (AccountSecretKeys.IsJmapEndpointUrl(account.ServerUrl))
+            return null;
+
+        return string.IsNullOrWhiteSpace(account.ServerUrl) ? null : account.ServerUrl.Trim();
+    }
+
     public async Task<ContactsSyncResult> SyncContactsAsync(AccountRecord account, string? cursor, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(account);
-        if (string.IsNullOrWhiteSpace(account.ServerUrl))
+        var endpointUrl = ResolveEndpointUrl(account);
+        if (string.IsNullOrWhiteSpace(endpointUrl))
             throw new ProviderRejectedException("CardDAV server URL is required.");
 
-        var baseUri = new Uri(account.ServerUrl.TrimEnd('/') + "/", UriKind.Absolute);
+        var baseUri = new Uri(endpointUrl.TrimEnd('/') + "/", UriKind.Absolute);
         if (!ProviderHttpHelpers.IsSafeEndpointUrl(baseUri))
             throw new ProviderRejectedException($"Unsafe CardDAV URL: {baseUri}");
 
@@ -100,10 +119,13 @@ public sealed class CardDavProvider : IContactsProvider
     {
         ArgumentNullException.ThrowIfNull(account);
         ArgumentNullException.ThrowIfNull(contact);
-        if (string.IsNullOrWhiteSpace(account.ServerUrl))
+        var endpointUrl = ResolveEndpointUrl(account);
+        if (string.IsNullOrWhiteSpace(endpointUrl))
             throw new ProviderRejectedException("CardDAV server URL is required.");
 
-        var baseUri = new Uri(account.ServerUrl.TrimEnd('/') + "/", UriKind.Absolute);
+        var baseUri = new Uri(endpointUrl.TrimEnd('/') + "/", UriKind.Absolute);
+        if (!ProviderHttpHelpers.IsSafeEndpointUrl(baseUri))
+            throw new ProviderRejectedException($"Unsafe CardDAV URL: {baseUri}");
         var bookUri = new Uri(baseUri, addressBookId.TrimEnd('/') + "/");
         var contactUri = new Uri(bookUri, $"{Uri.EscapeDataString(contact.Id)}.vcf");
         var vcf = VCardCodec.SerializeContact(contact, "4.0");
@@ -124,10 +146,13 @@ public sealed class CardDavProvider : IContactsProvider
     public async Task DeleteContactAsync(AccountRecord account, string addressBookId, string contactId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(account);
-        if (string.IsNullOrWhiteSpace(account.ServerUrl))
+        var endpointUrl = ResolveEndpointUrl(account);
+        if (string.IsNullOrWhiteSpace(endpointUrl))
             throw new ProviderRejectedException("CardDAV server URL is required.");
 
-        var baseUri = new Uri(account.ServerUrl.TrimEnd('/') + "/", UriKind.Absolute);
+        var baseUri = new Uri(endpointUrl.TrimEnd('/') + "/", UriKind.Absolute);
+        if (!ProviderHttpHelpers.IsSafeEndpointUrl(baseUri))
+            throw new ProviderRejectedException($"Unsafe CardDAV URL: {baseUri}");
         var bookUri = new Uri(baseUri, addressBookId.TrimEnd('/') + "/");
         var contactUri = new Uri(bookUri, $"{Uri.EscapeDataString(contactId)}.vcf");
 
@@ -141,14 +166,15 @@ public sealed class CardDavProvider : IContactsProvider
 
     private async Task ApplyAuthAsync(HttpRequestMessage req, AccountRecord account, CancellationToken ct)
     {
-        var token = (await _secrets.GetAsync($"{account.Id}:carddav_token", ct).ConfigureAwait(false))?.Trim();
+        var token = await AccountSecretKeys.GetFirstSecretAsync(
+            _secrets, ct, AccountSecretKeys.CardDavTokenKeys(account.Id)).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(token))
         {
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             return;
         }
-        var pw = (await _secrets.GetAsync($"{account.Id}:carddav_password", ct).ConfigureAwait(false))
-                 ?? (await _secrets.GetAsync($"{account.Id}:password", ct).ConfigureAwait(false))
+        var pw = await AccountSecretKeys.GetFirstSecretAsync(
+            _secrets, ct, AccountSecretKeys.CardDavPasswordKeys(account.Id)).ConfigureAwait(false)
                  ?? string.Empty;
         if (!string.IsNullOrEmpty(pw))
         {

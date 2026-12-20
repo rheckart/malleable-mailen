@@ -367,9 +367,8 @@ public sealed class GmailApiProvider : IMailProvider
 
     public async Task<MessageRecord?> GetMessageAsync(AccountRecord account, string messageId, CancellationToken ct = default)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}?format=full");
-        await ApplyBearerAsync(req, account, ct).ConfigureAwait(false);
-        using var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
+        var url = $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}?format=full";
+        using var resp = await SendWithAuthRetryAsync(account, () => new HttpRequestMessage(HttpMethod.Get, url), ct).ConfigureAwait(false);
         if (resp.StatusCode == HttpStatusCode.NotFound)
             return null;
         var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
@@ -396,13 +395,15 @@ public sealed class GmailApiProvider : IMailProvider
         await mime.WriteToAsync(ms, ct).ConfigureAwait(false);
         var raw = ProviderHttpHelpers.ToBase64Url(ms.ToArray());
 
-        var payload = new JsonObject { ["raw"] = raw };
-        using var req = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/users/me/messages/send")
-        {
-            Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
-        };
-        await ApplyBearerAsync(req, account, ct).ConfigureAwait(false);
-        using var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
+        var payloadJson = new JsonObject { ["raw"] = raw }.ToJsonString();
+        var url = $"{_baseUrl}/users/me/messages/send";
+        using var resp = await SendWithAuthRetryAsync(
+            account,
+            () => new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
+            },
+            ct).ConfigureAwait(false);
         var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Gmail API");
@@ -418,9 +419,8 @@ public sealed class GmailApiProvider : IMailProvider
         {
             if (request.Kind == MailMutationKind.PermanentDelete)
             {
-                using var delReq = new HttpRequestMessage(HttpMethod.Delete, $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}");
-                await ApplyBearerAsync(delReq, account, ct).ConfigureAwait(false);
-                using var delResp = await SendHttpAsync(delReq, ct).ConfigureAwait(false);
+                var delUrl = $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}";
+                using var delResp = await SendWithAuthRetryAsync(account, () => new HttpRequestMessage(HttpMethod.Delete, delUrl), ct).ConfigureAwait(false);
                 if (!delResp.IsSuccessStatusCode)
                     throw ProviderHttpHelpers.ClassifyHttpError(delResp.StatusCode, await delResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "Gmail API");
                 continue;
@@ -428,9 +428,8 @@ public sealed class GmailApiProvider : IMailProvider
 
             if (request.Kind == MailMutationKind.Trash)
             {
-                using var trashReq = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}/trash");
-                await ApplyBearerAsync(trashReq, account, ct).ConfigureAwait(false);
-                using var trashResp = await SendHttpAsync(trashReq, ct).ConfigureAwait(false);
+                var trashUrl = $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}/trash";
+                using var trashResp = await SendWithAuthRetryAsync(account, () => new HttpRequestMessage(HttpMethod.Post, trashUrl), ct).ConfigureAwait(false);
                 if (!trashResp.IsSuccessStatusCode)
                     throw ProviderHttpHelpers.ClassifyHttpError(trashResp.StatusCode, await trashResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "Gmail API");
                 continue;
@@ -472,17 +471,19 @@ public sealed class GmailApiProvider : IMailProvider
                     throw new ProviderRejectedException($"Unsupported Gmail mutation kind '{request.Kind}'.");
             }
 
-            var payload = new JsonObject
+            var payloadJson = new JsonObject
             {
                 ["addLabelIds"] = addLabels,
                 ["removeLabelIds"] = removeLabels
-            };
-            using var req = new HttpRequestMessage(HttpMethod.Post, $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}/modify")
-            {
-                Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
-            };
-            await ApplyBearerAsync(req, account, ct).ConfigureAwait(false);
-            using var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
+            }.ToJsonString();
+            var modifyUrl = $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}/modify";
+            using var resp = await SendWithAuthRetryAsync(
+                account,
+                () => new HttpRequestMessage(HttpMethod.Post, modifyUrl)
+                {
+                    Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
+                },
+                ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "Gmail API");
         }
@@ -526,13 +527,76 @@ public sealed class GmailApiProvider : IMailProvider
 
     private async Task<JsonDocument> SendGetJsonAsync(AccountRecord account, string url, CancellationToken ct)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        await ApplyBearerAsync(req, account, ct).ConfigureAwait(false);
-        using var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
+        using var resp = await SendWithAuthRetryAsync(account, () => new HttpRequestMessage(HttpMethod.Get, url), ct).ConfigureAwait(false);
         var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Gmail API");
         return JsonDocument.Parse(body);
+    }
+
+    private async Task<HttpResponseMessage> SendWithAuthRetryAsync(
+        AccountRecord account,
+        Func<HttpRequestMessage> requestFactory,
+        CancellationToken ct)
+    {
+        using var req = requestFactory();
+        await ApplyBearerAsync(req, account, ct).ConfigureAwait(false);
+        var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
+        if (resp.StatusCode != HttpStatusCode.Unauthorized)
+            return resp;
+
+        var refreshedToken = await TryRefreshAccessTokenAsync(account, ct).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(refreshedToken))
+            return resp;
+
+        resp.Dispose();
+        using var retryReq = requestFactory();
+        retryReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", refreshedToken);
+        return await SendHttpAsync(retryReq, ct).ConfigureAwait(false);
+    }
+
+    private async Task<string?> TryRefreshAccessTokenAsync(AccountRecord account, CancellationToken ct)
+    {
+        var refreshToken = await AccountSecretKeys.GetFirstSecretAsync(
+            _secrets, ct, AccountSecretKeys.OAuthRefreshTokenKeys(account.Id)).ConfigureAwait(false);
+        var clientId = await AccountSecretKeys.GetFirstSecretAsync(
+            _secrets, ct, AccountSecretKeys.OAuthClientIdKeys(account.Id)).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(refreshToken) || string.IsNullOrEmpty(clientId))
+            return null;
+
+        var clientSecret = await AccountSecretKeys.GetFirstSecretAsync(
+            _secrets, ct, AccountSecretKeys.OAuthClientSecretKeys(account.Id)).ConfigureAwait(false);
+
+        GoogleOAuthTokenResult refreshed;
+        try
+        {
+            refreshed = await GmailOAuthPkceHelper.RefreshAccessTokenAsync(
+                _http, clientId, clientSecret, refreshToken, ct: ct).ConfigureAwait(false);
+        }
+        catch (HttpRequestException)
+        {
+            return null;
+        }
+        catch (TaskCanceledException) when (!ct.IsCancellationRequested)
+        {
+            return null;
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
+
+        if (!refreshed.Ok || string.IsNullOrWhiteSpace(refreshed.AccessToken))
+            return null;
+
+        var newAccessToken = refreshed.AccessToken.Trim();
+        await _secrets.SetAsync(AccountSecretKeys.OAuthAccessToken(account.Id), newAccessToken, ct).ConfigureAwait(false);
+
+        var desktopKey = AccountSecretKeys.DesktopOAuthAccessToken(account.Id);
+        if (await _secrets.GetAsync(desktopKey, ct).ConfigureAwait(false) is not null)
+            await _secrets.SetAsync(desktopKey, newAccessToken, ct).ConfigureAwait(false);
+
+        return newAccessToken;
     }
 
     private async Task<HttpResponseMessage> SendHttpAsync(HttpRequestMessage req, CancellationToken ct)
@@ -553,7 +617,8 @@ public sealed class GmailApiProvider : IMailProvider
 
     private async Task ApplyBearerAsync(HttpRequestMessage req, AccountRecord account, CancellationToken ct)
     {
-        var token = (await _secrets.GetAsync($"{account.Id}:oauth_access_token", ct).ConfigureAwait(false))?.Trim();
+        var token = await AccountSecretKeys.GetFirstSecretAsync(
+            _secrets, ct, AccountSecretKeys.OAuthAccessTokenKeys(account.Id)).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(token))
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }

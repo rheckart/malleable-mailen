@@ -1,4 +1,5 @@
 using Mailien.AI;
+using Mailien.Domain.Contracts;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -15,7 +16,9 @@ public static class MailienUiServiceCollectionExtensions
         services.TryAddSingleton<IChatClient>(sp => sp.GetRequiredService<ConfigurableChatClient>());
         services.TryAddSingleton<ISettingsService, InMemorySettingsService>();
         services.TryAddSingleton<IMailienUiDataAdapter, InMemoryUiDataAdapter>();
-        services.TryAddScoped<WorkspaceStateService>();
+        services.TryAddScoped(sp => new WorkspaceStateService(
+            sp.GetService<StarterPackCatalog>(),
+            sp.GetService<ILocalStore>()));
         services.TryAddScoped<KeymapService>();
         return services;
     }

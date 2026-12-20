@@ -25,13 +25,32 @@ public sealed class CalDavProvider : ICalendarProvider
         _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
     }
 
+    public static string? ResolveEndpointUrl(AccountRecord account, string? overrideUrl = null)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        if (!string.IsNullOrWhiteSpace(overrideUrl))
+            return overrideUrl.Trim();
+
+        if (AccountSecretKeys.IsFastmailAccount(account)
+            && (string.IsNullOrWhiteSpace(account.ServerUrl) || AccountSecretKeys.IsJmapEndpointUrl(account.ServerUrl)))
+        {
+            return AccountSecretKeys.BuildFastmailCalDavUrl(account);
+        }
+
+        if (AccountSecretKeys.IsJmapEndpointUrl(account.ServerUrl))
+            return null;
+
+        return string.IsNullOrWhiteSpace(account.ServerUrl) ? null : account.ServerUrl.Trim();
+    }
+
     public async Task<CalendarSyncResult> SyncCalendarsAsync(AccountRecord account, string? cursor, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(account);
-        if (string.IsNullOrWhiteSpace(account.ServerUrl))
+        var endpointUrl = ResolveEndpointUrl(account);
+        if (string.IsNullOrWhiteSpace(endpointUrl))
             throw new ProviderRejectedException("CalDAV server URL is required.");
 
-        var baseUri = new Uri(account.ServerUrl.TrimEnd('/') + "/", UriKind.Absolute);
+        var baseUri = new Uri(endpointUrl.TrimEnd('/') + "/", UriKind.Absolute);
         if (!ProviderHttpHelpers.IsSafeEndpointUrl(baseUri))
             throw new ProviderRejectedException($"Unsafe CalDAV URL: {baseUri}");
 
@@ -114,10 +133,13 @@ public sealed class CalDavProvider : ICalendarProvider
     {
         ArgumentNullException.ThrowIfNull(account);
         ArgumentNullException.ThrowIfNull(calendarEvent);
-        if (string.IsNullOrWhiteSpace(account.ServerUrl))
+        var endpointUrl = ResolveEndpointUrl(account);
+        if (string.IsNullOrWhiteSpace(endpointUrl))
             throw new ProviderRejectedException("CalDAV server URL is required.");
 
-        var baseUri = new Uri(account.ServerUrl.TrimEnd('/') + "/", UriKind.Absolute);
+        var baseUri = new Uri(endpointUrl.TrimEnd('/') + "/", UriKind.Absolute);
+        if (!ProviderHttpHelpers.IsSafeEndpointUrl(baseUri))
+            throw new ProviderRejectedException($"Unsafe CalDAV URL: {baseUri}");
         var calUri = new Uri(baseUri, calendarEvent.CalendarId.TrimEnd('/') + "/");
         var eventUri = new Uri(calUri, $"{Uri.EscapeDataString(calendarEvent.Id)}.ics");
         var ics = IcalCodec.SerializeCalendarEvent(calendarEvent);
@@ -138,10 +160,13 @@ public sealed class CalDavProvider : ICalendarProvider
     public async Task DeleteEventAsync(AccountRecord account, string calendarId, string eventId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(account);
-        if (string.IsNullOrWhiteSpace(account.ServerUrl))
+        var endpointUrl = ResolveEndpointUrl(account);
+        if (string.IsNullOrWhiteSpace(endpointUrl))
             throw new ProviderRejectedException("CalDAV server URL is required.");
 
-        var baseUri = new Uri(account.ServerUrl.TrimEnd('/') + "/", UriKind.Absolute);
+        var baseUri = new Uri(endpointUrl.TrimEnd('/') + "/", UriKind.Absolute);
+        if (!ProviderHttpHelpers.IsSafeEndpointUrl(baseUri))
+            throw new ProviderRejectedException($"Unsafe CalDAV URL: {baseUri}");
         var calUri = new Uri(baseUri, calendarId.TrimEnd('/') + "/");
         var eventUri = new Uri(calUri, $"{Uri.EscapeDataString(eventId)}.ics");
 
@@ -155,14 +180,15 @@ public sealed class CalDavProvider : ICalendarProvider
 
     private async Task ApplyAuthAsync(HttpRequestMessage req, AccountRecord account, CancellationToken ct)
     {
-        var token = (await _secrets.GetAsync($"{account.Id}:caldav_token", ct).ConfigureAwait(false))?.Trim();
+        var token = await AccountSecretKeys.GetFirstSecretAsync(
+            _secrets, ct, AccountSecretKeys.CalDavTokenKeys(account.Id)).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(token))
         {
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             return;
         }
-        var pw = (await _secrets.GetAsync($"{account.Id}:caldav_password", ct).ConfigureAwait(false))
-                 ?? (await _secrets.GetAsync($"{account.Id}:password", ct).ConfigureAwait(false))
+        var pw = await AccountSecretKeys.GetFirstSecretAsync(
+            _secrets, ct, AccountSecretKeys.CalDavPasswordKeys(account.Id)).ConfigureAwait(false)
                  ?? string.Empty;
         if (!string.IsNullOrEmpty(pw))
         {
