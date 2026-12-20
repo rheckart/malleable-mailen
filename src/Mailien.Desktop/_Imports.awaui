@@ -1,0 +1,15 @@
+@using System.Threading.Tasks
+@using global::AwAUI.Platform
+@using global::AwAUI.Controls.Primitives
+@using global::AwAUI.Shadcn
+@using global::AwAUI.Icons.Lucide
+@using global::Mailien.AI
+@using global::Mailien.Domain
+@using global::Mailien.Specs
+@using global::Mailien.Scripting
+@using global::Mailien.UI.Services
+@using global::Mailien.Desktop
+@using global::Mailien.Desktop.Components
+@using Button = global::AwAUI.Shadcn.Button
+@using Input = global::AwAUI.Shadcn.Input
+@using Label = global::AwAUI.Shadcn.Label

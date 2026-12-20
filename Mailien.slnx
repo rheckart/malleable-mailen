@@ -11,6 +11,7 @@
     <Project Path="src/Mailien.Intelligence/Mailien.Intelligence.csproj" />
     <Project Path="src/Mailien.Mcp/Mailien.Mcp.csproj" />
     <Project Path="src/Mailien.UI/Mailien.UI.csproj" />
+    <Project Path="src/Mailien.Desktop.Core/Mailien.Desktop.Core.csproj" />
     <Project Path="src/Mailien.Desktop/Mailien.Desktop.csproj" />
     <Project Path="src/Mailien.Server/Mailien.Server.csproj" />
   </Folder>
@@ -21,6 +22,7 @@
     <Project Path="tests/Mailien.Providers.Tests/Mailien.Providers.Tests.csproj" />
     <Project Path="tests/Mailien.Mcp.Tests/Mailien.Mcp.Tests.csproj" />
     <Project Path="tests/Mailien.UI.Tests/Mailien.UI.Tests.csproj" />
+    <Project Path="tests/Mailien.Desktop.Tests/Mailien.Desktop.Tests.csproj" />
     <Project Path="tests/Mailien.Server.Tests/Mailien.Server.Tests.csproj" />
     <Project Path="tests/Mailien.Server.Phase4.Tests/Mailien.Server.Phase4.Tests.csproj" />
   </Folder>

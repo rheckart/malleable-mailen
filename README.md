@@ -5,7 +5,7 @@ A malleable, cross-platform, AI-sculptable communication platform built on **.NE
 All four phases are implemented and integrated in this repository:
 - **Phase 1:** Declarative workspace specs, defense-in-depth Roslyn C# scripting sandbox, AI-assisted workspace sculpting, and a wire-compatible ASP.NET Core replacement for the Go `mailien-api` cloud server.
 - **Phase 2:** Local SQLite data store (WAL, FTS5, JSON1 annotations, immutable `spec_revisions`), parameterized query compiler, wire-compatible E2EE crypto (`XChaCha20-Poly1305` + `Argon2id` + `HKDF-SHA256` + Crockford recovery key), Fastmail JMAP / Gmail API / IMAP-SMTP / CalDAV / CardDAV providers, Scam Shield + AngleSharp HTML sanitizer + Domain Intel + first-party inspectable Lenses, and full JSON-RPC 2.0 MCP server.
-- **Phase 3:** Shared Blazor RCL (`Mailien.UI`) with all 13 dynamic widgets, Spec Time-Machine undo/redo, Inspect/Fork Lens modal, responsive desktop/mobile layout, sandboxed `iframe` email reader, `Photino.Blazor` Linux desktop host (`Mailien.Desktop`) with live Omarchy theme watching, optional hosted Web UI (`ENABLE_WEB_UI=true`), and .NET MAUI Blazor Hybrid mobile scaffold (`Mailien.Mobile`).
+- **Phase 3:** Shared AwAUI (`0.3.0-preview.1`) self-drawn desktop host (`Mailien.Desktop` + shared `Mailien.Desktop.Core`) using Shadcn New York controls, Tailwind v4 styling, live Omarchy CSS theming, spec-driven right-click `ContextMenu`, F12 DevTools, all 13 dynamic widgets, Spec Time-Machine undo/redo, Inspect/Fork Lens modal, Settings (`Ctrl+,`) with hot-swappable multi-provider AI client, plus shared Blazor RCL (`Mailien.UI`), optional hosted Web UI (`ENABLE_WEB_UI=true`), and `.NET MAUI` mobile scaffold (`Mailien.Mobile`).
 - **Phase 4:** Always-on server-side `run_on: server` automations (sandboxed + capability-checked), scheduled sends/snooze/cron digests, and hosted remote MCP (`/mcp`) with scoped `mlm_` bearer tokens and metadata-only audit logging.
 
 ## Two-Tier Malleability Architecture
@@ -31,7 +31,8 @@ Mailien.slnx
 │   ├── Mailien.Intelligence/  # HtmlEmailSanitizer, DomainIntelChecker, ScamShieldEngine, LensRuntime & built-ins
 │   ├── Mailien.Mcp/           # JSON-RPC 2.0 MCP server (31 core + 4 sculpting + dynamic exports), Stdio/Unix/HTTP
 │   ├── Mailien.UI/            # Blazor RCL with MalleableShell, SpecNode, all 13 widgets, starter packs, CSS
-│   ├── Mailien.Desktop/       # Photino.Blazor Linux desktop host, OmarchyThemeWatcher, D-Bus bridge, --mcp/--demo
+│   ├── Mailien.Desktop.Core/  # Shared desktop runtime, SQLite/settings adapter, OmarchyThemeWatcher, D-Bus bridge, MCP runner
+│   ├── Mailien.Desktop/       # AwAUI (0.3.0-preview.1) self-drawn cross-platform desktop host (Wayland/X11/Win32/macOS, Shadcn, F12 DevTools)
 │   ├── Mailien.Server/        # ASP.NET Core (.NET 11) cloud API, Phase 4 automations/jobs/MCP, optional Web UI
 │   └── Mailien.Mobile/        # .NET MAUI Blazor Hybrid scaffold (net11.0-android;net11.0-ios; excluded from .slnx)
 ├── packs/                     # Starter packs (classic-omamail, hey-screener, dev-triage, finance-receipts)
@@ -43,6 +44,7 @@ Mailien.slnx
     ├── Mailien.Providers.Tests/
     ├── Mailien.Mcp.Tests/
     ├── Mailien.UI.Tests/
+    ├── Mailien.Desktop.Tests/
     ├── Mailien.Server.Tests/
     └── Mailien.Server.Phase4.Tests/
 ```
@@ -59,11 +61,11 @@ dotnet test Mailien.slnx -c Release --no-build --logger "console;verbosity=minim
 ## Desktop & MCP CLI
 
 ```sh
-# Launch Photino.Blazor desktop shell seeded with realistic demo mail/calendar/contacts/scam data
+# Launch AwAUI desktop shell seeded with realistic demo mail/calendar/contacts/scam data
 dotnet run --project src/Mailien.Desktop -- --demo
 
-# Start minimized for tray/background operation
-dotnet run --project src/Mailien.Desktop -- --background
+# Launch with built-in AwAUI F12 DevTools open (or press F12 at runtime; pass --software to force CPU rendering)
+dotnet run --project src/Mailien.Desktop -- --demo --devtools
 
 # Run stdio JSON-RPC 2.0 MCP server (31 core tools + 4 sculpting tools + dynamic WorkspaceSpec exports)
 # Diagnostic/audit metadata goes strictly to stderr; stdout carries only JSON-RPC frames.

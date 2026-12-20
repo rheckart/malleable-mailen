@@ -5,7 +5,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\..\src\Mailien.UI\Mailien.UI.csproj" />
-    <ProjectReference Include="..\..\src\Mailien.Desktop\Mailien.Desktop.csproj" />
+    <ProjectReference Include="..\..\src\Mailien.Desktop.Core\Mailien.Desktop.Core.csproj" />
     <ProjectReference Include="..\..\src\Mailien.Specs\Mailien.Specs.csproj" />
     <ProjectReference Include="..\..\src\Mailien.Scripting\Mailien.Scripting.csproj" />
     <ProjectReference Include="..\..\src\Mailien.AI\Mailien.AI.csproj" />

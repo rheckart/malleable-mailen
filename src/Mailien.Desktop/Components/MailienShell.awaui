@@ -1,0 +1,121 @@
+<div class="mln-aw-root" tabindex="0" @onkeydown="HandleKeyDown">
+    <div class="mln-aw-topbar">
+        <div class="mln-aw-brand">
+            <text class="mln-aw-brand-name">Mailien</text>
+            <Badge Variant="BadgeVariant.Default">AwAUI</Badge>
+            <Badge Variant="BadgeVariant.Outline">@Host.State.ActiveSpec.Metadata.Name</Badge>
+        </div>
+
+        @if (!Host.State.IsMobile)
+        {
+            <div class="mln-aw-perspectives">
+                @for (int i = 0; i < Host.State.ActiveSpec.Perspectives.Count; i++)
+                {
+                    var p = Host.State.ActiveSpec.Perspectives[i];
+                    var active = string.Equals(p.Id, Host.State.ActivePerspective?.Id, StringComparison.Ordinal);
+                    var shortcut = string.IsNullOrWhiteSpace(p.Shortcut) ? $"Ctrl+{i + 1}" : p.Shortcut;
+                    <AwAUI.Shadcn.Button @key="@p.Id"
+                                         Variant="@(active ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                                         Size="ButtonSize.Sm"
+                                         @onclick="() => Host.State.SetPerspective(p.Id)">
+                        <text>@p.Title</text>
+                        <Kbd>@shortcut</Kbd>
+                    </AwAUI.Shadcn.Button>
+                }
+            </div>
+        }
+
+        <div class="mln-aw-search-wrap">
+            <AwAUI.Shadcn.Input Placeholder="Search mail (in:inbox, from:, label:)..."
+                                Value="@Host.State.SearchQuery"
+                                ValueChanged="v => Host.State.SetSearchQuery(v)" />
+        </div>
+
+        <div class="mln-aw-actions">
+            <div class="mln-aw-timemachine">
+                <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Xs" Disabled="@(!Host.State.CanUndo)" @onclick="() => Host.State.Undo()">Undo</AwAUI.Shadcn.Button>
+                <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Xs" Disabled="@(!Host.State.CanRedo)" @onclick="() => Host.State.Redo()">Redo</AwAUI.Shadcn.Button>
+                <Badge Variant="BadgeVariant.Secondary">@($"{Host.State.HistoryIndex + 1}/{Host.State.History.Count}")</Badge>
+            </div>
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Host.State.TogglePackPicker()">Packs</AwAUI.Shadcn.Button>
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Default" Size="ButtonSize.Sm" @onclick="() => Host.State.ToggleSculptor()">Sculpt</AwAUI.Shadcn.Button>
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Host.State.ToggleCompose()">Compose</AwAUI.Shadcn.Button>
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick='() => Host.State.OpenSettings("ai")'>Settings</AwAUI.Shadcn.Button>
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm" @onclick="ToggleBreakpoint">@(Host.State.IsMobile ? "Desktop" : "Mobile")</AwAUI.Shadcn.Button>
+        </div>
+    </div>
+
+    @if (!string.IsNullOrWhiteSpace(Host.State.StatusMessage))
+    {
+        <div class="mln-aw-toast-strip">
+            <text>@Host.State.StatusMessage</text>
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Xs" @onclick="() => Host.State.Notify(null)">Dismiss</AwAUI.Shadcn.Button>
+        </div>
+    }
+
+    <div class="mln-aw-workspace">
+        @if (Host.State.ActivePerspective is { } perspective)
+        {
+            var rootNode = Host.State.IsMobile && perspective.MobileLayout is not null
+                ? perspective.MobileLayout
+                : perspective.Layout;
+            var layoutKey = $"{Host.State.ActiveSpec.Metadata.Slug}:{Host.State.HistoryIndex}:{perspective.Id}:{Host.State.IsMobile}";
+            <SpecNodeView @key="@layoutKey" Node="@rootNode" />
+        }
+        else
+        {
+            <div class="mln-aw-empty">No perspectives defined in active WorkspaceSpec.</div>
+        }
+    </div>
+
+    @if (Host.State.IsMobile)
+    {
+        <div class="mln-aw-mobile-nav">
+            @foreach (var p in Host.State.ActiveSpec.Perspectives)
+            {
+                var active = string.Equals(p.Id, Host.State.ActivePerspective?.Id, StringComparison.Ordinal);
+                <AwAUI.Shadcn.Button @key="@p.Id"
+                                     Variant="@(active ? ButtonVariant.Secondary : ButtonVariant.Ghost)"
+                                     Size="ButtonSize.Sm"
+                                     @onclick="() => Host.State.SetPerspective(p.Id)">@p.Title</AwAUI.Shadcn.Button>
+            }
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm" @onclick="() => Host.State.ToggleSculptor()">Sculpt</AwAUI.Shadcn.Button>
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm" @onclick="() => Host.State.ToggleCompose()">Compose</AwAUI.Shadcn.Button>
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm" @onclick='() => Host.State.OpenSettings("ai")'>Settings</AwAUI.Shadcn.Button>
+        </div>
+    }
+
+    @if (Host.State.IsSculptorOpen)
+    {
+        <div class="mln-aw-drawer">
+            <AiSculptorPanel ShowCloseButton="true" OnClose="() => Host.State.ToggleSculptor(false)" />
+        </div>
+    }
+
+    @if (Host.State.IsSettingsOpen)
+    {
+        <SettingsDialog />
+    }
+
+    @if (Host.State.IsPackPickerOpen)
+    {
+        <PackPickerDialog />
+    }
+
+    @if (Host.State.IsComposeOpen)
+    {
+        <ComposeDialog />
+    }
+
+    @if (Host.State.InspectedLens is not null)
+    {
+        <LensInspectorDialog />
+    }
+
+    @if (_labelThread is not null)
+    {
+        <LabelPromptDialog Thread="@_labelThread" OnClose="CloseLabelPrompt" />
+    }
+
+    <Toaster Store="@Host.Toasts" Position="ToasterPosition.BottomRight" />
+</div>

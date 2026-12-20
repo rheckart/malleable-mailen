@@ -178,7 +178,7 @@ public static class DemoSeedProvider
                 IsStarred: false,
                 HasListUnsubscribe: false,
                 AuthResults: "mx.fastmail.com; spf=pass; dkim=pass header.d=stripe.com; dmarc=pass",
-                Labels: ["Receipts", "archive"],
+                Labels: ["Receipts", "PaperTrail", "archive"],
                 Attachments: [new AttachmentRecord("att_stripe_pdf", "receipt-2491-8830.pdf", "application/pdf", 84210)],
                 LinkHosts: ["pay.stripe.com"]),
 
@@ -352,6 +352,14 @@ public static class DemoSeedProvider
         await store.UpsertContactsAsync(snap.Contacts, ct).ConfigureAwait(false);
         foreach (var intel in snap.DomainIntel)
             await store.UpsertDomainIntelAsync(intel, ct).ConfigureAwait(false);
+
+        var annotatedAt = nowOverride ?? DateTimeOffset.UtcNow;
+        await store.UpsertAnnotationAsync(new AnnotationRecord(
+            EntityType: "message",
+            EntityId: "demo_m_stripe",
+            Namespace: "finance.invoice",
+            JsonPayload: """{"vendor":"Stripe (Mailien Cloud)","amount":"$49.00","invoiceNumber":"2491-8830"}""",
+            UpdatedAt: annotatedAt), ct).ConfigureAwait(false);
 
         return new DemoSeedResult(
             snap.Accounts.Count,
