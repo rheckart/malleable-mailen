@@ -521,3 +521,44 @@
   color: var(--muted-foreground);
   font-size: 12px;
 }
+
+.mln-aw-yaml-editor {
+  width: 100%;
+  min-height: 260px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
+  font-size: 12px;
+  line-height: 1.45;
+  tab-size: 2;
+}
+
+.mln-aw-rev-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  max-height: 220px;
+  overflow-y: auto;
+  padding: 2px;
+}
+
+.mln-aw-rev-item {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background-color: var(--card);
+}
+
+.mln-aw-rev-item.active {
+  border-color: var(--primary);
+  background-color: var(--mln-surface);
+}
+
+.mln-aw-dialog-scroll {
+  max-height: 62vh;
+  overflow-y: auto;
+  padding-right: 4px;
+}

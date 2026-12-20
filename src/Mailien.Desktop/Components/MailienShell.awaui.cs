@@ -1,5 +1,7 @@
 using System;
+using System.Threading.Tasks;
 using AwAUI.Platform;
+using AwAUI.Shadcn;
 using AwAUI.UI;
 using Mailien.UI.Services;
 
@@ -9,6 +11,7 @@ public partial class MailienShell : Component
 {
     private MailienAwAuiHost? _host;
     private UiThreadSummary? _labelThread;
+    private bool _syncing;
 
     protected MailienAwAuiHost Host => _host ?? Use<MailienAwAuiHost>();
 
@@ -57,6 +60,38 @@ public partial class MailienShell : Component
     private void ToggleBreakpoint()
     {
         Host.State.SetBreakpoint(Host.State.IsMobile ? "desktop" : "mobile");
+    }
+
+    private void SyncAll()
+    {
+        if (_syncing)
+            return;
+        _ = RunSyncAllAsync();
+    }
+
+    private async Task RunSyncAllAsync()
+    {
+        _syncing = true;
+        Invalidate();
+        try
+        {
+            var summary = await Host.Settings.SyncAllAccountsAsync().ConfigureAwait(false);
+            MailienAwAuiHost.PostToUi(Root, () =>
+            {
+                Host.State.RaiseDataChanged();
+                Host.ShowToast("Sync complete", summary, ToastVariant.Success);
+            });
+        }
+        catch (Exception ex)
+        {
+            MailienAwAuiHost.PostToUi(Root, () =>
+                Host.ShowToast("Sync failed", ex.Message, ToastVariant.Error));
+        }
+        finally
+        {
+            _syncing = false;
+            MailienAwAuiHost.PostToUi(Root, Invalidate);
+        }
     }
 
     private void HandleKeyDown(KeyEvent e)

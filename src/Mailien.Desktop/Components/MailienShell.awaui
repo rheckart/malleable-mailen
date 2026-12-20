@@ -38,6 +38,8 @@
                 <Badge Variant="BadgeVariant.Secondary">@($"{Host.State.HistoryIndex + 1}/{Host.State.History.Count}")</Badge>
             </div>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Host.State.TogglePackPicker()">Packs</AwAUI.Shadcn.Button>
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick='() => Host.State.OpenSettings("spec")'>Spec</AwAUI.Shadcn.Button>
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" Disabled="@_syncing" @onclick="SyncAll">@(_syncing ? "Syncing..." : "Sync")</AwAUI.Shadcn.Button>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Default" Size="ButtonSize.Sm" @onclick="() => Host.State.ToggleSculptor()">Sculpt</AwAUI.Shadcn.Button>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Host.State.ToggleCompose()">Compose</AwAUI.Shadcn.Button>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick='() => Host.State.OpenSettings("ai")'>Settings</AwAUI.Shadcn.Button>

@@ -3,6 +3,7 @@ using System.Threading.Tasks;
 using AwAUI.Shadcn;
 using AwAUI.UI;
 using Mailien.AI;
+using Mailien.Providers;
 using Mailien.UI.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
@@ -16,6 +17,7 @@ public sealed class MailienAwAuiHost
     public KeymapService Keymaps { get; }
     public IMailienUiDataAdapter Data { get; }
     public ISettingsService Settings { get; }
+    public SyncEngine? SyncEngine { get; }
     public ConfigurableChatClient? ConfigurableAi { get; }
     public IChatClient? ChatClient { get; }
     public OmarchyThemeWatcher? ThemeWatcher { get; }
@@ -33,6 +35,7 @@ public sealed class MailienAwAuiHost
         Keymaps = services.GetRequiredService<KeymapService>();
         Data = services.GetRequiredService<IMailienUiDataAdapter>();
         Settings = services.GetRequiredService<ISettingsService>();
+        SyncEngine = services.GetService<SyncEngine>();
         ConfigurableAi = services.GetService<ConfigurableChatClient>();
         ChatClient = services.GetService<IChatClient>();
         ThemeWatcher = services.GetService<OmarchyThemeWatcher>();
