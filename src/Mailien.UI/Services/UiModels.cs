@@ -144,7 +144,8 @@ public sealed record SpecHistoryEntry(
     string Sha256,
     string Source,
     string Summary,
-    DateTimeOffset Timestamp);
+    DateTimeOffset Timestamp,
+    string? RevisionId = null);
 
 public sealed record ThemePalette(
     string Mode,

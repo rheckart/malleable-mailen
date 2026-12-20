@@ -1,3 +1,5 @@
+using Mailien.Domain;
+using Mailien.Domain.Contracts;
 using Mailien.Specs;
 
 namespace Mailien.UI.Services;
@@ -5,6 +7,9 @@ namespace Mailien.UI.Services;
 public sealed class WorkspaceStateService
 {
     private readonly StarterPackCatalog _packCatalog;
+    private readonly ILocalStore? _localStore;
+    private readonly object _persistGate = new();
+    private Task _persistChain = Task.CompletedTask;
     private readonly List<SpecHistoryEntry> _history = [];
     private int _historyIndex = -1;
     private WorkspaceSpec _activeSpec;
@@ -28,15 +33,18 @@ public sealed class WorkspaceStateService
     public event Action? Changed;
     public event Action? DataChanged;
 
-    public WorkspaceStateService(StarterPackCatalog? packCatalog = null)
+    public WorkspaceStateService(StarterPackCatalog? packCatalog = null, ILocalStore? localStore = null)
     {
         _packCatalog = packCatalog ?? new StarterPackCatalog();
+        _localStore = localStore;
         var defaultPack = _packCatalog.DefaultPack;
         _activeSpecYaml = defaultPack.SpecYaml;
         _activeSpec = WorkspaceSpecCodec.DeserializeYaml(defaultPack.SpecYaml);
         _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
-        PushHistoryEntry(_activeSpecYaml, "pack", $"Loaded {defaultPack.Name}");
+        PushHistoryEntry(_activeSpecYaml, "pack", $"Loaded {defaultPack.Name}", revisionId: null);
     }
+
+    public string? SculptorDraftPrompt { get; private set; }
 
     public StarterPackCatalog PackCatalog => _packCatalog;
     public WorkspaceSpec ActiveSpec => _activeSpec;
@@ -135,17 +143,143 @@ public sealed class WorkspaceStateService
         return validation;
     }
 
+    public async Task FlushPersistenceAsync(CancellationToken ct = default)
+    {
+        Task pending;
+        lock (_persistGate)
+        {
+            pending = _persistChain;
+        }
+        await pending.WaitAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task LoadPersistedRevisionsAsync(CancellationToken ct = default)
+    {
+        if (_localStore is null)
+            return;
+
+        await FlushPersistenceAsync(ct).ConfigureAwait(false);
+
+        var revisions = await _localStore.ListSpecRevisionsAsync(limit: 100, ct).ConfigureAwait(false);
+        if (revisions.Count == 0)
+        {
+            if (_history.Count == 0)
+                return;
+
+            var initial = _history[0];
+            var revId = string.IsNullOrWhiteSpace(initial.RevisionId)
+                ? NewRevisionId()
+                : initial.RevisionId;
+            if (!string.Equals(initial.RevisionId, revId, StringComparison.Ordinal))
+            {
+                _history[0] = initial with { RevisionId = revId };
+                initial = _history[0];
+            }
+
+            await _localStore.AddSpecRevisionAsync(
+                new SpecRevisionRecord(
+                    initial.RevisionId!,
+                    initial.SpecYaml,
+                    initial.Sha256,
+                    initial.Source,
+                    initial.Summary,
+                    initial.Timestamp,
+                    IsActive: true),
+                ct).ConfigureAwait(false);
+            return;
+        }
+
+        var ordered = revisions
+            .OrderBy(r => r.CreatedAt)
+            .ThenBy(r => r.Id, StringComparer.Ordinal)
+            .ToList();
+
+        var entries = new List<SpecHistoryEntry>(ordered.Count);
+        for (var i = 0; i < ordered.Count; i++)
+        {
+            var rev = ordered[i];
+            var sha = string.IsNullOrWhiteSpace(rev.Sha256)
+                ? WorkspaceSpecCodec.ComputeSha256Hex(rev.SpecYaml)
+                : rev.Sha256;
+            var summary = string.IsNullOrWhiteSpace(rev.Summary)
+                ? $"Revision ({rev.Source})"
+                : rev.Summary;
+            entries.Add(new SpecHistoryEntry(i, rev.SpecYaml, sha, rev.Source, summary, rev.CreatedAt, rev.Id));
+        }
+
+        var activeId = ordered.LastOrDefault(r => r.IsActive)?.Id;
+        if (string.IsNullOrWhiteSpace(activeId))
+        {
+            var activeRev = await _localStore.GetActiveSpecRevisionAsync(ct).ConfigureAwait(false);
+            activeId = activeRev?.Id;
+        }
+
+        var targetIdx = !string.IsNullOrWhiteSpace(activeId)
+            ? entries.FindIndex(e => string.Equals(e.RevisionId, activeId, StringComparison.Ordinal))
+            : -1;
+        if (targetIdx < 0)
+            targetIdx = entries.Count - 1;
+
+        var resolvedIdx = -1;
+        WorkspaceSpec? resolvedSpec = null;
+        string? resolvedYaml = null;
+
+        if (TryDeserializeValidSpec(entries[targetIdx].SpecYaml, out var preferredSpec, out var preferredYaml))
+        {
+            resolvedIdx = targetIdx;
+            resolvedSpec = preferredSpec;
+            resolvedYaml = preferredYaml;
+        }
+        else
+        {
+            for (var i = entries.Count - 1; i >= 0; i--)
+            {
+                if (i == targetIdx)
+                    continue;
+                if (TryDeserializeValidSpec(entries[i].SpecYaml, out var fallbackSpec, out var fallbackYaml))
+                {
+                    resolvedIdx = i;
+                    resolvedSpec = fallbackSpec;
+                    resolvedYaml = fallbackYaml;
+                    break;
+                }
+            }
+        }
+
+        if (resolvedSpec is not null && resolvedYaml is not null && resolvedIdx >= 0)
+        {
+            _history.Clear();
+            _history.AddRange(entries);
+            _historyIndex = resolvedIdx;
+            _activeSpec = resolvedSpec;
+            _activeSpecYaml = resolvedYaml;
+            if (!_activeSpec.Perspectives.Any(p => string.Equals(p.Id, _activePerspectiveId, StringComparison.Ordinal)))
+                _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
+
+            if (resolvedIdx != targetIdx)
+                _statusMessage = $"Fell back to valid revision: {entries[resolvedIdx].Summary}";
+        }
+        else
+        {
+            var defaultPack = _packCatalog.DefaultPack;
+            _activeSpecYaml = defaultPack.SpecYaml;
+            _activeSpec = WorkspaceSpecCodec.DeserializeYaml(defaultPack.SpecYaml);
+            _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
+            _history.Clear();
+            _historyIndex = -1;
+            PushHistoryEntry(_activeSpecYaml, "pack", $"Loaded {defaultPack.Name}", revisionId: null);
+            _statusMessage = $"Persisted revisions were invalid; loaded {defaultPack.Name}.";
+        }
+
+        Changed?.Invoke();
+    }
+
     public bool Undo()
     {
         if (!CanUndo)
             return false;
 
-        _historyIndex--;
-        var entry = _history[_historyIndex];
-        RestoreEntry(entry);
-        _statusMessage = $"Undid to: {entry.Summary}";
-        Changed?.Invoke();
-        return true;
+        return RestoreHistoryIndexCore(_historyIndex - 1, entry => $"Undid to: {entry.Summary}");
     }
 
     public bool Redo()
@@ -153,12 +287,19 @@ public sealed class WorkspaceStateService
         if (!CanRedo)
             return false;
 
-        _historyIndex++;
-        var entry = _history[_historyIndex];
-        RestoreEntry(entry);
-        _statusMessage = $"Redid to: {entry.Summary}";
-        Changed?.Invoke();
-        return true;
+        return RestoreHistoryIndexCore(_historyIndex + 1, entry => $"Redid to: {entry.Summary}");
+    }
+
+    public bool RestoreHistoryIndex(int index)
+        => RestoreHistoryIndexCore(index, entry => $"Restored: {entry.Summary}");
+
+    public bool RestoreRevision(string revisionId)
+    {
+        if (string.IsNullOrWhiteSpace(revisionId))
+            return false;
+
+        var idx = _history.FindIndex(e => string.Equals(e.RevisionId, revisionId, StringComparison.Ordinal));
+        return idx >= 0 && RestoreHistoryIndex(idx);
     }
 
     public bool SwitchStarterPack(string slug)
@@ -341,6 +482,21 @@ public sealed class WorkspaceStateService
         Changed?.Invoke();
     }
 
+    public void OpenSculptorWithPrompt(string prompt)
+    {
+        SculptorDraftPrompt = string.IsNullOrWhiteSpace(prompt) ? null : prompt.Trim();
+        _isSculptorOpen = true;
+        _contextMenu = null;
+        Changed?.Invoke();
+    }
+
+    public string? ConsumeSculptorDraftPrompt()
+    {
+        var prompt = SculptorDraftPrompt;
+        SculptorDraftPrompt = null;
+        return prompt;
+    }
+
     public void ToggleCompose(bool? open = null)
     {
         _isComposeOpen = open ?? !_isComposeOpen;
@@ -402,26 +558,123 @@ public sealed class WorkspaceStateService
         if (!_activeSpec.Perspectives.Any(p => string.Equals(p.Id, _activePerspectiveId, StringComparison.Ordinal)))
             _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
 
-        PushHistoryEntry(canonicalYaml, source, summary);
+        var revId = NewRevisionId();
+        var entry = PushHistoryEntry(canonicalYaml, source, summary, revId);
+        EnqueuePersistence(store => store.AddSpecRevisionAsync(
+            new SpecRevisionRecord(
+                revId,
+                entry.SpecYaml,
+                entry.Sha256,
+                entry.Source,
+                entry.Summary,
+                entry.Timestamp,
+                IsActive: true)));
+
         _statusMessage = summary;
         Changed?.Invoke();
     }
 
-    private void PushHistoryEntry(string canonicalYaml, string source, string summary)
+    private SpecHistoryEntry PushHistoryEntry(string canonicalYaml, string source, string summary, string? revisionId)
     {
         var sha = WorkspaceSpecCodec.ComputeSha256Hex(canonicalYaml);
-        var entry = new SpecHistoryEntry(_history.Count, canonicalYaml, sha, source, summary, DateTimeOffset.UtcNow);
+        var now = DateTimeOffset.UtcNow;
+        if (_history.Count > 0)
+        {
+            var lastTs = _history[^1].Timestamp;
+            if (now.ToUnixTimeMilliseconds() <= lastTs.ToUnixTimeMilliseconds())
+                now = lastTs.AddMilliseconds(1);
+        }
+
+        var entry = new SpecHistoryEntry(_history.Count, canonicalYaml, sha, source, summary, now, revisionId);
         _history.Add(entry);
         _historyIndex = _history.Count - 1;
+        return entry;
     }
 
-    private void RestoreEntry(SpecHistoryEntry entry)
+    private bool RestoreHistoryIndexCore(int index, Func<SpecHistoryEntry, string> messageFactory)
     {
+        if (index < 0 || index >= _history.Count)
+            return false;
+
+        var entry = _history[index];
+        if (!TryRestoreEntry(entry))
+            return false;
+
+        _historyIndex = index;
+        if (!string.IsNullOrWhiteSpace(entry.RevisionId))
+        {
+            var revId = entry.RevisionId;
+            EnqueuePersistence(store => store.SetActiveSpecRevisionAsync(revId));
+        }
+
+        _statusMessage = messageFactory(entry);
+        Changed?.Invoke();
+        return true;
+    }
+
+    private bool TryRestoreEntry(SpecHistoryEntry entry)
+    {
+        if (!TryDeserializeValidSpec(entry.SpecYaml, out var spec, out _) || spec is null)
+            return false;
+
         _activeSpecYaml = entry.SpecYaml;
-        _activeSpec = WorkspaceSpecCodec.DeserializeYaml(entry.SpecYaml);
+        _activeSpec = spec;
         if (!_activeSpec.Perspectives.Any(p => string.Equals(p.Id, _activePerspectiveId, StringComparison.Ordinal)))
             _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
+        return true;
     }
+
+    private static bool TryDeserializeValidSpec(string yaml, out WorkspaceSpec? spec, out string? normalizedYaml)
+    {
+        spec = null;
+        normalizedYaml = null;
+        if (string.IsNullOrWhiteSpace(yaml))
+            return false;
+
+        try
+        {
+            var parsed = WorkspaceSpecCodec.DeserializeYaml(yaml);
+            var validation = WorkspaceSpecValidator.Validate(parsed);
+            if (!validation.IsValid)
+                return false;
+
+            spec = parsed;
+            normalizedYaml = yaml;
+            return true;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private void EnqueuePersistence(Func<ILocalStore, Task> work)
+    {
+        if (_localStore is null)
+            return;
+
+        var store = _localStore;
+        lock (_persistGate)
+        {
+            _persistChain = _persistChain.ContinueWith(
+                async _ =>
+                {
+                    try
+                    {
+                        await work(store).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        _statusMessage = $"Spec persistence warning: {ex.Message}";
+                    }
+                },
+                CancellationToken.None,
+                TaskContinuationOptions.None,
+                TaskScheduler.Default).Unwrap();
+        }
+    }
+
+    private static string NewRevisionId() => $"rev-{Guid.NewGuid():N}";
 
     private static LensSpec CloneLens(LensSpec lens) => new()
     {
