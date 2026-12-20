@@ -16,7 +16,9 @@ public sealed record AccountRecord(
     string? LastError = null,
     bool SupportsJmap = false,
     bool SupportsCalDav = false,
-    bool SupportsCardDav = false);
+    bool SupportsCardDav = false,
+    string? CalDavUrl = null,
+    string? CardDavUrl = null);
 
 public sealed record IdentityRecord(
     string Id,

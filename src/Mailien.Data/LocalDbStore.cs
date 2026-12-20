@@ -127,308 +127,11 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             await ExecAsync(conn, null, "PRAGMA synchronous = NORMAL;", ct).ConfigureAwait(false);
         }
 
-        await InitSchemaAsync(conn, ct).ConfigureAwait(false);
+        await SqliteSchemaMigrator.MigrateAsync(conn, _isMemory, _dbPath, ct).ConfigureAwait(false);
 
         _connection = conn;
         _initialized = true;
         return conn;
-    }
-
-    private static async Task InitSchemaAsync(SqliteConnection conn, CancellationToken ct)
-    {
-        const string schema = """
-            CREATE TABLE IF NOT EXISTS accounts (
-                id TEXT PRIMARY KEY,
-                email TEXT NOT NULL,
-                display_name TEXT NOT NULL,
-                provider TEXT NOT NULL,
-                server_url TEXT,
-                username TEXT,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL,
-                last_synced_at INTEGER,
-                last_error TEXT,
-                supports_jmap INTEGER NOT NULL DEFAULT 0,
-                supports_caldav INTEGER NOT NULL DEFAULT 0,
-                supports_carddav INTEGER NOT NULL DEFAULT 0
-            );
-
-            CREATE TABLE IF NOT EXISTS identities (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-                email TEXT NOT NULL,
-                name TEXT NOT NULL,
-                reply_to TEXT,
-                signature TEXT NOT NULL DEFAULT '',
-                is_default INTEGER NOT NULL DEFAULT 0,
-                may_send INTEGER NOT NULL DEFAULT 1
-            );
-            CREATE INDEX IF NOT EXISTS idx_identities_account ON identities(account_id);
-
-            CREATE TABLE IF NOT EXISTS mailboxes (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-                name TEXT NOT NULL,
-                parent_id TEXT,
-                role TEXT,
-                total_count INTEGER NOT NULL DEFAULT 0,
-                unread_count INTEGER NOT NULL DEFAULT 0,
-                sort_order INTEGER NOT NULL DEFAULT 0,
-                is_subscribed INTEGER NOT NULL DEFAULT 1
-            );
-            CREATE INDEX IF NOT EXISTS idx_mailboxes_account ON mailboxes(account_id);
-
-            CREATE TABLE IF NOT EXISTS threads (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-                subject TEXT NOT NULL DEFAULT '',
-                snippet TEXT NOT NULL DEFAULT '',
-                message_count INTEGER NOT NULL DEFAULT 0,
-                unread_count INTEGER NOT NULL DEFAULT 0,
-                is_starred INTEGER NOT NULL DEFAULT 0,
-                has_attachments INTEGER NOT NULL DEFAULT 0,
-                last_message_at INTEGER NOT NULL DEFAULT 0,
-                labels_json TEXT NOT NULL DEFAULT '[]'
-            );
-            CREATE INDEX IF NOT EXISTS idx_threads_account_date ON threads(account_id, last_message_at DESC);
-            CREATE INDEX IF NOT EXISTS idx_threads_date ON threads(last_message_at DESC);
-
-            CREATE TABLE IF NOT EXISTS messages (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-                thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
-                from_name TEXT NOT NULL DEFAULT '',
-                from_email TEXT NOT NULL DEFAULT '',
-                to_json TEXT NOT NULL DEFAULT '[]',
-                cc_json TEXT NOT NULL DEFAULT '[]',
-                subject TEXT NOT NULL DEFAULT '',
-                snippet TEXT NOT NULL DEFAULT '',
-                body_text TEXT NOT NULL DEFAULT '',
-                date_ms INTEGER NOT NULL DEFAULT 0,
-                is_read INTEGER NOT NULL DEFAULT 0,
-                is_starred INTEGER NOT NULL DEFAULT 0,
-                has_list_unsubscribe INTEGER NOT NULL DEFAULT 0,
-                has_attachments INTEGER NOT NULL DEFAULT 0,
-                auth_results TEXT NOT NULL DEFAULT '',
-                labels_json TEXT NOT NULL DEFAULT '[]',
-                attachments_json TEXT NOT NULL DEFAULT '[]',
-                link_hosts_json TEXT NOT NULL DEFAULT '[]',
-                local_scam_score INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE INDEX IF NOT EXISTS idx_messages_thread_date ON messages(thread_id, date_ms ASC);
-            CREATE INDEX IF NOT EXISTS idx_messages_account_date ON messages(account_id, date_ms DESC);
-            CREATE INDEX IF NOT EXISTS idx_messages_from_email ON messages(from_email);
-
-            CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5(
-                message_id UNINDEXED,
-                thread_id UNINDEXED,
-                subject,
-                from_text,
-                snippet,
-                body_text,
-                tokenize='unicode61'
-            );
-
-            CREATE TABLE IF NOT EXISTS drafts (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-                identity_id TEXT,
-                reply_to_message_id TEXT,
-                thread_id TEXT,
-                to_json TEXT NOT NULL DEFAULT '[]',
-                cc_json TEXT NOT NULL DEFAULT '[]',
-                bcc_json TEXT NOT NULL DEFAULT '[]',
-                subject TEXT NOT NULL DEFAULT '',
-                body_text TEXT NOT NULL DEFAULT '',
-                body_html TEXT,
-                attachments_json TEXT NOT NULL DEFAULT '[]',
-                updated_at INTEGER NOT NULL,
-                scheduled_send_at INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS idx_drafts_account ON drafts(account_id, updated_at DESC);
-
-            CREATE TABLE IF NOT EXISTS outbox_ops (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-                kind TEXT NOT NULL,
-                payload_json TEXT NOT NULL,
-                status TEXT NOT NULL,
-                attempts INTEGER NOT NULL DEFAULT 0,
-                last_error TEXT,
-                created_at INTEGER NOT NULL,
-                updated_at INTEGER NOT NULL,
-                next_attempt_at INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS idx_outbox_status ON outbox_ops(status, next_attempt_at, created_at);
-
-            CREATE TABLE IF NOT EXISTS calendars (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-                name TEXT NOT NULL,
-                color TEXT,
-                is_default INTEGER NOT NULL DEFAULT 0,
-                is_read_only INTEGER NOT NULL DEFAULT 0,
-                is_visible INTEGER NOT NULL DEFAULT 1,
-                description TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_calendars_account ON calendars(account_id);
-
-            CREATE TABLE IF NOT EXISTS events (
-                id TEXT PRIMARY KEY,
-                calendar_id TEXT NOT NULL REFERENCES calendars(id) ON DELETE CASCADE,
-                title TEXT NOT NULL,
-                start_ms INTEGER NOT NULL,
-                end_ms INTEGER NOT NULL,
-                attendee_emails_json TEXT NOT NULL DEFAULT '[]',
-                is_all_day INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE INDEX IF NOT EXISTS idx_events_range ON events(start_ms, end_ms);
-            CREATE INDEX IF NOT EXISTS idx_events_calendar ON events(calendar_id);
-
-            CREATE TABLE IF NOT EXISTS address_books (
-                id TEXT PRIMARY KEY,
-                account_id TEXT NOT NULL REFERENCES accounts(id) ON DELETE CASCADE,
-                name TEXT NOT NULL,
-                is_default INTEGER NOT NULL DEFAULT 0,
-                is_read_only INTEGER NOT NULL DEFAULT 0,
-                description TEXT
-            );
-            CREATE INDEX IF NOT EXISTS idx_address_books_account ON address_books(account_id);
-
-            CREATE TABLE IF NOT EXISTS contacts (
-                id TEXT PRIMARY KEY,
-                address_book_id TEXT REFERENCES address_books(id) ON DELETE CASCADE,
-                display_name TEXT NOT NULL DEFAULT '',
-                emails_json TEXT NOT NULL DEFAULT '[]',
-                groups_json TEXT NOT NULL DEFAULT '[]'
-            );
-            CREATE INDEX IF NOT EXISTS idx_contacts_book ON contacts(address_book_id);
-
-            CREATE TABLE IF NOT EXISTS scam_assessments (
-                message_id TEXT PRIMARY KEY,
-                thread_id TEXT NOT NULL,
-                account_id TEXT NOT NULL,
-                local_score INTEGER NOT NULL DEFAULT 0,
-                local_flags_json TEXT NOT NULL DEFAULT '[]',
-                ai_verdict_json TEXT,
-                user_verdict TEXT,
-                checked_at INTEGER NOT NULL,
-                domain_intel_json TEXT,
-                user_verdict_at INTEGER
-            );
-            CREATE INDEX IF NOT EXISTS idx_scam_assessments_checked ON scam_assessments(checked_at DESC);
-
-            CREATE TABLE IF NOT EXISTS domain_intel (
-                domain TEXT PRIMARY KEY,
-                age_days INTEGER NOT NULL,
-                registrar TEXT NOT NULL DEFAULT '',
-                has_mx_record INTEGER NOT NULL DEFAULT 0,
-                has_web_record INTEGER NOT NULL DEFAULT 0,
-                esp_hint TEXT NOT NULL DEFAULT '',
-                updated_at INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS blocklist (
-                kind TEXT NOT NULL,
-                value TEXT NOT NULL,
-                reason TEXT NOT NULL DEFAULT '',
-                created_at INTEGER NOT NULL,
-                remote_rule_id TEXT,
-                PRIMARY KEY (kind, value)
-            );
-
-            CREATE TABLE IF NOT EXISTS scam_trusted_senders (
-                sender_email TEXT PRIMARY KEY,
-                created_at INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS remote_image_allowlist (
-                kind TEXT NOT NULL,
-                value TEXT NOT NULL,
-                created_at INTEGER NOT NULL,
-                PRIMARY KEY (kind, value)
-            );
-
-            CREATE TABLE IF NOT EXISTS sync_cursors (
-                account_id TEXT NOT NULL,
-                scope TEXT NOT NULL,
-                cursor TEXT NOT NULL,
-                PRIMARY KEY (account_id, scope)
-            );
-
-            CREATE TABLE IF NOT EXISTS settings (
-                key TEXT PRIMARY KEY,
-                value TEXT NOT NULL,
-                updated_at INTEGER NOT NULL DEFAULT 0
-            );
-
-            CREATE TABLE IF NOT EXISTS annotations (
-                entity_type TEXT NOT NULL,
-                entity_id TEXT NOT NULL,
-                namespace TEXT NOT NULL,
-                json_payload TEXT NOT NULL CHECK (json_valid(json_payload)),
-                updated_at INTEGER NOT NULL,
-                PRIMARY KEY (entity_type, entity_id, namespace)
-            );
-            CREATE INDEX IF NOT EXISTS idx_annotations_ns ON annotations(namespace, updated_at DESC);
-
-            CREATE TABLE IF NOT EXISTS spec_revisions (
-                id TEXT PRIMARY KEY,
-                spec_yaml TEXT NOT NULL,
-                sha256 TEXT NOT NULL,
-                source TEXT NOT NULL,
-                summary TEXT,
-                created_at INTEGER NOT NULL,
-                is_active INTEGER NOT NULL DEFAULT 0
-            );
-            CREATE INDEX IF NOT EXISTS idx_spec_revisions_created ON spec_revisions(created_at DESC);
-
-            CREATE TRIGGER IF NOT EXISTS trg_spec_revisions_immutable_update
-            BEFORE UPDATE ON spec_revisions
-            WHEN NEW.id != OLD.id
-              OR NEW.spec_yaml != OLD.spec_yaml
-              OR NEW.sha256 != OLD.sha256
-              OR NEW.source != OLD.source
-              OR COALESCE(NEW.summary, '') != COALESCE(OLD.summary, '')
-              OR NEW.created_at != OLD.created_at
-            BEGIN
-                SELECT RAISE(ABORT, 'spec_revisions rows are immutable');
-            END;
-
-            CREATE TRIGGER IF NOT EXISTS trg_spec_revisions_immutable_delete
-            BEFORE DELETE ON spec_revisions
-            BEGIN
-                SELECT RAISE(ABORT, 'spec_revisions rows are immutable');
-            END;
-
-            CREATE TABLE IF NOT EXISTS installed_packs (
-                slug TEXT PRIMARY KEY,
-                version TEXT NOT NULL,
-                sha256 TEXT NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                updated_at INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS keymaps (
-                action_id TEXT PRIMARY KEY,
-                chord TEXT NOT NULL,
-                updated_at INTEGER NOT NULL
-            );
-
-            CREATE TABLE IF NOT EXISTS error_logs (
-                id INTEGER PRIMARY KEY AUTOINCREMENT,
-                scope TEXT NOT NULL,
-                message TEXT NOT NULL,
-                detail TEXT,
-                created_at INTEGER NOT NULL,
-                account_id TEXT,
-                severity TEXT NOT NULL DEFAULT 'error'
-            );
-            CREATE INDEX IF NOT EXISTS idx_error_logs_created ON error_logs(created_at DESC);
-            """;
-
-        await ExecAsync(conn, null, schema, ct).ConfigureAwait(false);
     }
 
     private void RaiseDataChanged() => DataChanged?.Invoke();
@@ -441,7 +144,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             const string sql = """
                 SELECT id, email, display_name, provider, server_url, username, enabled,
                        created_at, updated_at, last_synced_at, last_error,
-                       supports_jmap, supports_caldav, supports_carddav
+                       supports_jmap, supports_caldav, supports_carddav,
+                       caldav_url, carddav_url
                 FROM accounts ORDER BY created_at ASC, id ASC;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
@@ -458,7 +162,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             const string sql = """
                 SELECT id, email, display_name, provider, server_url, username, enabled,
                        created_at, updated_at, last_synced_at, last_error,
-                       supports_jmap, supports_caldav, supports_carddav
+                       supports_jmap, supports_caldav, supports_carddav,
+                       caldav_url, carddav_url
                 FROM accounts WHERE id = @id;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
@@ -476,11 +181,13 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 INSERT INTO accounts(
                     id, email, display_name, provider, server_url, username, enabled,
                     created_at, updated_at, last_synced_at, last_error,
-                    supports_jmap, supports_caldav, supports_carddav)
+                    supports_jmap, supports_caldav, supports_carddav,
+                    caldav_url, carddav_url)
                 VALUES (
                     @id, @email, @display_name, @provider, @server_url, @username, @enabled,
                     @created_at, @updated_at, @last_synced_at, @last_error,
-                    @supports_jmap, @supports_caldav, @supports_carddav)
+                    @supports_jmap, @supports_caldav, @supports_carddav,
+                    @caldav_url, @carddav_url)
                 ON CONFLICT(id) DO UPDATE SET
                     email = excluded.email,
                     display_name = excluded.display_name,
@@ -493,7 +200,9 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     last_error = excluded.last_error,
                     supports_jmap = excluded.supports_jmap,
                     supports_caldav = excluded.supports_caldav,
-                    supports_carddav = excluded.supports_carddav;
+                    supports_carddav = excluded.supports_carddav,
+                    caldav_url = excluded.caldav_url,
+                    carddav_url = excluded.carddav_url;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
             cmd.Parameters.AddWithValue("@id", account.Id);
@@ -510,6 +219,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             cmd.Parameters.AddWithValue("@supports_jmap", account.SupportsJmap ? 1 : 0);
             cmd.Parameters.AddWithValue("@supports_caldav", account.SupportsCalDav ? 1 : 0);
             cmd.Parameters.AddWithValue("@supports_carddav", account.SupportsCardDav ? 1 : 0);
+            cmd.Parameters.AddWithValue("@caldav_url", DbVal(account.CalDavUrl));
+            cmd.Parameters.AddWithValue("@carddav_url", DbVal(account.CardDavUrl));
             await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
@@ -2805,21 +2516,27 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         }
     }
 
-    private static AccountRecord ReadAccount(SqliteDataReader r) => new(
-        r.GetString(0),
-        r.GetString(1),
-        r.GetString(2),
-        r.GetString(3),
-        ReadOptString(r, 4),
-        ReadOptString(r, 5),
-        r.GetInt64(6) != 0,
-        DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(7)),
-        DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(8)),
-        r.IsDBNull(9) ? null : DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(9)),
-        ReadOptString(r, 10),
-        r.GetInt64(11) != 0,
-        r.GetInt64(12) != 0,
-        r.GetInt64(13) != 0);
+    private static AccountRecord ReadAccount(SqliteDataReader r)
+    {
+        var email = r.GetString(1);
+        return new AccountRecord(
+            r.GetString(0),
+            email,
+            ReadOptString(r, 2) ?? email,
+            r.GetString(3),
+            ReadOptString(r, 4),
+            ReadOptString(r, 5),
+            r.GetInt64(6) != 0,
+            DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(7)),
+            DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(8)),
+            r.IsDBNull(9) ? null : DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(9)),
+            ReadOptString(r, 10),
+            r.GetInt64(11) != 0,
+            r.GetInt64(12) != 0,
+            r.GetInt64(13) != 0,
+            ReadOptString(r, 14),
+            ReadOptString(r, 15));
+    }
 
     private static MessageRecord ReadMessage(SqliteDataReader r) => new(
         r.GetString(0),
