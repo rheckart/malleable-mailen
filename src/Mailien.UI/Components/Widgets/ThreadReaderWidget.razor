@@ -1,0 +1,260 @@
+@implements IDisposable
+@inject IMailienUiDataAdapter Data
+@inject WorkspaceStateService State
+
+<section class="mln-pane mln-thread-reader" aria-label="Thread Reader">
+    @if (_messages.Count == 0)
+    {
+        <div class="mln-empty-card">Select a conversation to read.</div>
+    }
+    else
+    {
+        var head = _messages[0];
+        <div class="mln-pane-header mln-reader-header">
+            <div class="mln-reader-title-block">
+                <h2 class="mln-reader-subject">@head.Subject</h2>
+                <div class="mln-tag-row">
+                    @foreach (var lbl in head.Labels)
+                    {
+                        <span class="mln-chip">@lbl</span>
+                    }
+                </div>
+            </div>
+            <div class="mln-action-row">
+                <button type="button" class="mln-btn mln-btn-sm" @onclick='() => RunAction("archive")'>Archive</button>
+                <button type="button" class="mln-btn mln-btn-sm" @onclick='() => RunAction("toggle_star")'>Star</button>
+                <button type="button" class="mln-btn mln-btn-sm" @onclick='() => RunAction("trash")'>Trash</button>
+            </div>
+        </div>
+
+        <div class="mln-pane-body mln-reader-body">
+            @if (_showLenses && _lensCards.Count > 0)
+            {
+                <div class="mln-lens-card-list">
+                    @foreach (var card in _lensCards)
+                    {
+                        <article class="mln-lens-card mln-lens-@card.Severity">
+                            <div class="mln-lens-card-top">
+                                <div>
+                                    <strong>@card.Title</strong>
+                                    @if (!string.IsNullOrWhiteSpace(card.Subtitle))
+                                    {
+                                        <span class="mln-muted"> — @card.Subtitle</span>
+                                    }
+                                </div>
+                                <div class="mln-action-row">
+                                    @if (!string.IsNullOrWhiteSpace(card.Badge))
+                                    {
+                                        <span class="mln-chip mln-chip-accent">@card.Badge</span>
+                                    }
+                                    <button type="button"
+                                            class="mln-btn mln-btn-sm"
+                                            @onclick="() => InspectLens(card)">
+                                        Inspect / Fork Lens
+                                    </button>
+                                </div>
+                            </div>
+                            @if (card.Fields.Count > 0)
+                            {
+                                <div class="mln-lens-fields">
+                                    @foreach (var kv in card.Fields)
+                                    {
+                                        <span class="mln-lens-kv"><span class="mln-muted">@kv.Key:</span> <strong>@kv.Value</strong></span>
+                                    }
+                                </div>
+                            }
+                            @if (card.Actions.Count > 0)
+                            {
+                                <div class="mln-action-row">
+                                    @foreach (var act in card.Actions)
+                                    {
+                                        <button type="button"
+                                                class="mln-btn mln-btn-sm mln-btn-accent"
+                                                @onclick="() => RunLensAction(card, act)">
+                                            @act.Label
+                                        </button>
+                                    }
+                                </div>
+                            }
+                        </article>
+                    }
+                </div>
+            }
+
+            @foreach (var msg in _messages)
+            {
+                <article class="mln-message-card">
+                    @if (_showHeaders)
+                    {
+                        <header class="mln-message-header">
+                            <div>
+                                <strong>@msg.From.Formatted</strong>
+                                <div class="mln-muted mln-small">To: @string.Join(", ", msg.To.Select(t => t.Email))</div>
+                            </div>
+                            <span class="mln-muted mln-small">@msg.Date.ToString("MMM d, yyyy HH:mm")</span>
+                        </header>
+                    }
+
+                    @if (msg.HasBlockedRemoteImages)
+                    {
+                        <div class="mln-remote-img-banner" role="alert">
+                            <span>Remote images blocked to protect your privacy (@msg.BlockedImageUrls.Count).</span>
+                            <div class="mln-action-row">
+                                <button type="button" class="mln-btn mln-btn-sm" @onclick="LoadRemoteImagesOnce">Load images</button>
+                                <button type="button" class="mln-btn mln-btn-sm" @onclick="() => AlwaysAllowSender(msg.From.Email)">Always allow sender</button>
+                            </div>
+                        </div>
+                    }
+
+                    <div class="mln-email-frame-wrap">
+                        <iframe class="mln-email-frame"
+                                sandbox="allow-popups allow-popups-to-escape-sandbox"
+                                srcdoc="@msg.SanitizedHtml"
+                                title="@msg.Subject"></iframe>
+                    </div>
+
+                    @if (msg.Attachments.Count > 0)
+                    {
+                        <div class="mln-attachments">
+                            @foreach (var att in msg.Attachments)
+                            {
+                                <span class="mln-chip">@att.Filename (@($"{att.SizeBytes / 1024.0:0.#} KB"))</span>
+                            }
+                        </div>
+                    }
+                </article>
+            }
+        </div>
+    }
+</section>
+
+@code {
+    [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+    [Parameter] public string? ThreadId { get; set; }
+
+    private IReadOnlyList<UiMessageView> _messages = [];
+    private IReadOnlyList<UiLensCardView> _lensCards = [];
+    private bool _showLenses = true;
+    private bool _showHeaders = true;
+    private bool _allowRemoteImages;
+    private string? _loadedThreadId;
+
+    private string? EffectiveThreadId => ThreadId ?? State.SelectedThreadId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.Changed += OnStateChanged;
+        State.DataChanged += OnDataChanged;
+        ReadProps();
+        await LoadAsync();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        ReadProps();
+        if (!string.Equals(_loadedThreadId, EffectiveThreadId, StringComparison.Ordinal))
+        {
+            _allowRemoteImages = string.Equals(WidgetHelpers.GetString(Props, "remoteImages", "block"), "allow", StringComparison.OrdinalIgnoreCase);
+            await LoadAsync();
+        }
+    }
+
+    private void ReadProps()
+    {
+        _showLenses = WidgetHelpers.GetBool(Props, "showLenses", true);
+        _showHeaders = WidgetHelpers.GetBool(Props, "showHeaders", true);
+    }
+
+    private async Task LoadAsync()
+    {
+        _loadedThreadId = EffectiveThreadId;
+        if (string.IsNullOrWhiteSpace(_loadedThreadId))
+        {
+            _messages = [];
+            _lensCards = [];
+            return;
+        }
+
+        _messages = await Data.GetThreadMessagesAsync(_loadedThreadId, _allowRemoteImages);
+        _lensCards = _showLenses ? await Data.GetLensCardsAsync(_loadedThreadId) : [];
+    }
+
+    private async Task LoadRemoteImagesOnce()
+    {
+        _allowRemoteImages = true;
+        await LoadAsync();
+    }
+
+    private async Task AlwaysAllowSender(string senderEmail)
+    {
+        await Data.AllowRemoteImagesForSenderAsync(senderEmail);
+        _allowRemoteImages = true;
+        await LoadAsync();
+        State.Notify($"Allowed remote images from {senderEmail}.");
+    }
+
+    private async Task RunAction(string action)
+    {
+        if (string.IsNullOrWhiteSpace(_loadedThreadId))
+            return;
+        await Data.ApplyThreadActionAsync(_loadedThreadId, action);
+        State.RaiseDataChanged();
+    }
+
+    private void InspectLens(UiLensCardView card)
+    {
+        var spec = card.SourceLens ?? State.ActiveSpec.Lenses.FirstOrDefault(l => string.Equals(l.Id, card.LensId, StringComparison.Ordinal))
+            ?? new LensSpec
+            {
+                Id = card.LensId,
+                Name = card.Title,
+                AnnotationNamespace = card.Namespace,
+                MatchQuery = string.Empty
+            };
+        State.OpenLensInspector(spec);
+    }
+
+    private async Task RunLensAction(UiLensCardView card, CardActionSpec act)
+    {
+        var renderedParams = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var (k, v) in act.Params)
+        {
+            renderedParams[k] = v is string s ? WidgetHelpers.RenderTemplate(s, card.Fields) : v;
+        }
+        var result = await Data.ExecuteLensCardActionAsync(card, act.Action, renderedParams);
+        State.Notify(result.Message);
+        State.RaiseDataChanged();
+    }
+
+    private void OnStateChanged()
+    {
+        if (!string.Equals(_loadedThreadId, EffectiveThreadId, StringComparison.Ordinal))
+        {
+            _allowRemoteImages = string.Equals(WidgetHelpers.GetString(Props, "remoteImages", "block"), "allow", StringComparison.OrdinalIgnoreCase);
+            _ = InvokeAsync(async () =>
+            {
+                await LoadAsync();
+                StateHasChanged();
+            });
+        }
+        else
+        {
+            _ = InvokeAsync(StateHasChanged);
+        }
+    }
+
+    private void OnDataChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        State.Changed -= OnStateChanged;
+        State.DataChanged -= OnDataChanged;
+    }
+}

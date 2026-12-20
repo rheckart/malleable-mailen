@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <RootNamespace>Mailien.AI</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Mailien.Domain\Mailien.Domain.csproj" />
+    <ProjectReference Include="..\Mailien.Specs\Mailien.Specs.csproj" />
+    <ProjectReference Include="..\Mailien.Scripting\Mailien.Scripting.csproj" />
+    <PackageReference Include="Microsoft.Extensions.AI" />
+    <PackageReference Include="Microsoft.Extensions.AI.Abstractions" />
+  </ItemGroup>
+</Project>

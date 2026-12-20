@@ -1,0 +1,114 @@
+@implements IDisposable
+@inject IMailienUiDataAdapter Data
+@inject WorkspaceStateService State
+
+<section class="mln-pane mln-dossier" aria-label="Correspondent Dossier">
+    <div class="mln-pane-header">
+        <span>Dossier</span>
+    </div>
+    <div class="mln-pane-body">
+        @if (_dossier is null)
+        {
+            <div class="mln-empty-card">Select a thread to inspect sender details.</div>
+        }
+        else
+        {
+            <div class="mln-dossier-head">
+                <strong>@_dossier.DisplayName</strong>
+                <div class="mln-muted mln-small">@_dossier.Email</div>
+                @if (_dossier.LatestScamScore is { } score && score >= 25)
+                {
+                    <span class="mln-chip mln-chip-danger">Risk @score</span>
+                }
+            </div>
+
+            @if (_showDomainIntel && _dossier.DomainIntel is { } intel)
+            {
+                <div class="mln-dossier-section">
+                    <div class="mln-section-label">Domain Intel</div>
+                    <div class="mln-small">Domain: <strong>@intel.Domain</strong></div>
+                    <div class="mln-small">Age: <strong>@intel.AgeDays days</strong></div>
+                    <div class="mln-small">Registrar: @intel.Registrar</div>
+                    <div class="mln-small">MX: @(intel.HasMxRecord ? "Yes" : "No") · ESP: @intel.EspHint</div>
+                </div>
+            }
+
+            @if (_showMeetings && _dossier.UpcomingMeetings.Count > 0)
+            {
+                <div class="mln-dossier-section">
+                    <div class="mln-section-label">Upcoming Meetings</div>
+                    @foreach (var m in _dossier.UpcomingMeetings)
+                    {
+                        <div class="mln-small"><strong>@m.Title</strong> — @m.Start.ToString("MMM d HH:mm")</div>
+                    }
+                </div>
+            }
+
+            @if (_showThreads && _dossier.RecentThreads.Count > 0)
+            {
+                <div class="mln-dossier-section">
+                    <div class="mln-section-label">Recent Threads</div>
+                    @foreach (var t in _dossier.RecentThreads)
+                    {
+                        <button type="button" class="mln-scope-item" @onclick="() => State.SelectThread(t.Id)">
+                            <span class="mln-truncate">@t.Subject</span>
+                        </button>
+                    }
+                </div>
+            }
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+    private UiDossierView? _dossier;
+    private bool _showMeetings = true;
+    private bool _showDomainIntel = true;
+    private bool _showThreads = true;
+    private string? _lastThreadId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.Changed += OnStateChanged;
+        ReadProps();
+        await LoadAsync();
+    }
+
+    protected override void OnParametersSet() => ReadProps();
+
+    private void ReadProps()
+    {
+        _showMeetings = WidgetHelpers.GetBool(Props, "showMeetings", true);
+        _showDomainIntel = WidgetHelpers.GetBool(Props, "showDomainIntel", true);
+        _showThreads = WidgetHelpers.GetBool(Props, "showThreads", true);
+    }
+
+    private async Task LoadAsync()
+    {
+        _lastThreadId = State.SelectedThreadId;
+        if (string.IsNullOrWhiteSpace(_lastThreadId))
+        {
+            _dossier = null;
+            return;
+        }
+        var msgs = await Data.GetThreadMessagesAsync(_lastThreadId);
+        var email = msgs.FirstOrDefault()?.From.Email;
+        _dossier = await Data.GetDossierAsync(email);
+    }
+
+    private void OnStateChanged()
+    {
+        if (!string.Equals(_lastThreadId, State.SelectedThreadId, StringComparison.Ordinal))
+        {
+            _ = InvokeAsync(async () =>
+            {
+                await LoadAsync();
+                StateHasChanged();
+            });
+        }
+    }
+
+    public void Dispose() => State.Changed -= OnStateChanged;
+}

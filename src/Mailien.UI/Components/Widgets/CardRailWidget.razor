@@ -1,0 +1,82 @@
+@implements IDisposable
+@inject IMailienUiDataAdapter Data
+@inject WorkspaceStateService State
+
+<section class="mln-pane mln-card-rail" aria-label="Lens Cards">
+    <div class="mln-pane-header">
+        <span>Active Cards</span>
+        <span class="mln-muted">@_cards.Count</span>
+    </div>
+    <div class="mln-pane-body">
+        @if (_cards.Count == 0)
+        {
+            <div class="mln-empty-card">No active Lens cards.</div>
+        }
+        else
+        {
+            @foreach (var card in _cards)
+            {
+                <article class="mln-lens-card mln-lens-@card.Severity" @onclick="() => State.SelectThread(card.ThreadId)">
+                    <div class="mln-lens-card-top">
+                        <strong>@card.Title</strong>
+                        @if (!string.IsNullOrWhiteSpace(card.Badge))
+                        {
+                            <span class="mln-chip mln-chip-accent">@card.Badge</span>
+                        }
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(card.Subtitle))
+                    {
+                        <div class="mln-muted mln-small">@card.Subtitle</div>
+                    }
+                    <div class="mln-action-row">
+                        <button type="button"
+                                class="mln-btn mln-btn-sm"
+                                @onclick:stopPropagation="true"
+                                @onclick="() => InspectLens(card)">
+                            Inspect / Fork
+                        </button>
+                    </div>
+                </article>
+            }
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+    private IReadOnlyList<UiLensCardView> _cards = [];
+    private IReadOnlyList<string> _namespaces = [];
+    private int _limit = 10;
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.DataChanged += OnDataChanged;
+        _namespaces = WidgetHelpers.GetStringList(Props, "namespaces");
+        _limit = Math.Max(1, WidgetHelpers.GetInt(Props, "limit", 10));
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _cards = await Data.GetLensCardsAsync(null, _namespaces.Count > 0 ? _namespaces : null, _limit);
+    }
+
+    private void InspectLens(UiLensCardView card)
+    {
+        var spec = card.SourceLens ?? State.ActiveSpec.Lenses.FirstOrDefault(l => string.Equals(l.Id, card.LensId, StringComparison.Ordinal))
+            ?? new LensSpec { Id = card.LensId, Name = card.Title, AnnotationNamespace = card.Namespace };
+        State.OpenLensInspector(spec);
+    }
+
+    private void OnDataChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose() => State.DataChanged -= OnDataChanged;
+}

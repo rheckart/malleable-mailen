@@ -1,0 +1,82 @@
+@inject IMailienUiDataAdapter Data
+@inject WorkspaceStateService State
+
+<section class="mln-pane mln-compose-pane" aria-label="Compose">
+    <div class="mln-pane-header">
+        <span>Compose</span>
+        <span class="mln-chip">@_mode</span>
+    </div>
+    <div class="mln-pane-body mln-compose-form">
+        <input class="mln-input" placeholder="To (comma-separated)" @bind="_to" />
+        <input class="mln-input" placeholder="Cc" @bind="_cc" />
+        <input class="mln-input" placeholder="Subject" @bind="_subject" />
+        <textarea class="mln-textarea" rows="8" placeholder="Write your message..." @bind="_body"></textarea>
+        @if (!string.IsNullOrWhiteSpace(_error))
+        {
+            <div class="mln-error-text">@_error</div>
+        }
+        <div class="mln-action-row">
+            <button type="button" class="mln-btn mln-btn-accent" disabled="@_sending" @onclick="SendAsync">
+                @(_sending ? "Sending..." : "Send")
+            </button>
+            <button type="button" class="mln-btn" @onclick="Clear">Discard</button>
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+    private string _mode = "inline";
+    private string _to = string.Empty;
+    private string _cc = string.Empty;
+    private string _subject = string.Empty;
+    private string _body = string.Empty;
+    private string? _error;
+    private bool _sending;
+
+    protected override void OnInitialized()
+    {
+        _mode = WidgetHelpers.GetString(Props, "mode", "inline");
+        var template = WidgetHelpers.GetString(Props, "template");
+        if (!string.IsNullOrWhiteSpace(template))
+            _body = template;
+    }
+
+    private async Task SendAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_to))
+        {
+            _error = "Enter at least one recipient.";
+            return;
+        }
+
+        _error = null;
+        _sending = true;
+        try
+        {
+            await Data.SendMessageAsync(new UiComposeDraft(_to, _cc, string.Empty, _subject, _body, Mode: _mode));
+            State.Notify($"Message sent to {_to}.");
+            State.ToggleCompose(false);
+            State.RaiseDataChanged();
+            Clear();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _sending = false;
+        }
+    }
+
+    private void Clear()
+    {
+        _to = string.Empty;
+        _cc = string.Empty;
+        _subject = string.Empty;
+        _body = string.Empty;
+        _error = null;
+    }
+}

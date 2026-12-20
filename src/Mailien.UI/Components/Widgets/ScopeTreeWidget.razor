@@ -1,0 +1,115 @@
+@implements IDisposable
+@inject IMailienUiDataAdapter Data
+@inject WorkspaceStateService State
+
+<section class="mln-pane mln-scope-tree" aria-label="Scopes">
+    <div class="mln-pane-header">
+        <span>Mail</span>
+    </div>
+    <div class="mln-pane-body">
+        @foreach (var group in _scopes.GroupBy(s => s.Group, StringComparer.Ordinal))
+        {
+            var isCollapsed = _collapsedGroups.Contains(group.Key);
+            <div class="mln-scope-group">
+                <button type="button" class="mln-scope-group-btn" @onclick="() => ToggleGroup(group.Key)">
+                    <span>@group.Key</span>
+                    <span class="mln-muted">@(isCollapsed ? "+" : "-")</span>
+                </button>
+                @if (!isCollapsed)
+                {
+                    @foreach (var item in group)
+                    {
+                        var selected = string.Equals(State.SearchQuery, item.Query, StringComparison.OrdinalIgnoreCase);
+                        <button type="button"
+                                class="mln-scope-item @(selected ? "active" : "")"
+                                @onclick="() => State.SetSearchQuery(item.Query)">
+                            <span>@item.Label</span>
+                            @if (_showUnreadCounts && item.UnreadCount > 0)
+                            {
+                                <span class="mln-badge">@item.UnreadCount</span>
+                            }
+                        </button>
+                    }
+                }
+            </div>
+        }
+
+        @if (_showPerspectives && State.ActiveSpec.Perspectives.Count > 0)
+        {
+            <div class="mln-scope-group">
+                <div class="mln-scope-group-label">Perspectives</div>
+                @foreach (var p in State.ActiveSpec.Perspectives)
+                {
+                    var active = string.Equals(p.Id, State.ActivePerspective?.Id, StringComparison.Ordinal);
+                    <button type="button"
+                            class="mln-scope-item @(active ? "active" : "")"
+                            @onclick="() => State.SetPerspective(p.Id)">
+                        <span>@p.Title</span>
+                        @if (!string.IsNullOrWhiteSpace(p.Shortcut))
+                        {
+                            <span class="mln-kbd">@p.Shortcut</span>
+                        }
+                    </button>
+                }
+            </div>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+    private IReadOnlyList<UiScopeItem> _scopes = [];
+    private HashSet<string> _collapsedGroups = new(StringComparer.OrdinalIgnoreCase);
+    private bool _showUnreadCounts = true;
+    private bool _showPerspectives = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.Changed += OnStateChanged;
+        State.DataChanged += OnDataChanged;
+        ReadProps();
+        await LoadAsync();
+    }
+
+    protected override void OnParametersSet()
+    {
+        ReadProps();
+    }
+
+    private void ReadProps()
+    {
+        _showUnreadCounts = WidgetHelpers.GetBool(Props, "showUnreadCounts", true);
+        _showPerspectives = WidgetHelpers.GetBool(Props, "showPerspectives", true);
+        foreach (var g in WidgetHelpers.GetStringList(Props, "collapsedGroups"))
+            _collapsedGroups.Add(g);
+    }
+
+    private void ToggleGroup(string group)
+    {
+        if (!_collapsedGroups.Remove(group))
+            _collapsedGroups.Add(group);
+    }
+
+    private async Task LoadAsync()
+    {
+        _scopes = await Data.GetScopesAsync();
+    }
+
+    private void OnStateChanged() => _ = InvokeAsync(StateHasChanged);
+
+    private void OnDataChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose()
+    {
+        State.Changed -= OnStateChanged;
+        State.DataChanged -= OnDataChanged;
+    }
+}

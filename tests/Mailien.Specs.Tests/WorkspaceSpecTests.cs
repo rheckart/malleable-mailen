@@ -1,0 +1,182 @@
+using Mailien.Scripting;
+using Mailien.Specs;
+using Xunit;
+
+namespace Mailien.Specs.Tests;
+
+public sealed class WorkspaceSpecTests
+{
+    private static string FindPacksDirectory()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir is not null)
+        {
+            var candidate = Path.Combine(dir.FullName, "packs");
+            if (Directory.Exists(candidate))
+                return candidate;
+            dir = dir.Parent;
+        }
+        throw new DirectoryNotFoundException("Could not locate 'packs' directory.");
+    }
+
+    [Fact]
+    public void YamlAndJson_RoundTrip_PreservesSpec()
+    {
+        var original = new WorkspaceSpec
+        {
+            SpecVersion = 1,
+            Metadata = new SpecMetadata
+            {
+                Name = "Test Workspace",
+                Slug = "test-workspace",
+                Description = "Round-trip check",
+                Version = "1.2.3",
+                Author = "Rob",
+                Tags = ["test", "omarchy"]
+            },
+            Theme = new ThemeSpec
+            {
+                Source = "omarchy",
+                Accent = "#7c3aed",
+                Density = "compact",
+                FontScale = 1.05
+            },
+            Perspectives =
+            [
+                new PerspectiveSpec
+                {
+                    Id = "main",
+                    Title = "Main",
+                    Shortcut = "Ctrl+1",
+                    Layout = new LayoutNode
+                    {
+                        Type = "split",
+                        Direction = "horizontal",
+                        Children =
+                        [
+                            new LayoutNode { Component = "QueryThreadList", Ratio = 2, Props = new() { ["query"] = "in:inbox" } },
+                            new LayoutNode { Component = "ThreadReader", Ratio = 3 }
+                        ]
+                    },
+                    MobileLayout = new LayoutNode { Component = "QueryThreadList" }
+                }
+            ],
+            Rules =
+            [
+                new RuleSpec
+                {
+                    Id = "mute-night",
+                    Name = "Mute after 21:00",
+                    On = "message.received",
+                    RunOn = "both",
+                    When = new RuleConditionSpec { After = "21:00", Not = new RuleConditionSpec { SenderInContacts = true } },
+                    Then = [new RuleActionSpec { Type = "suppress_notification" }]
+                }
+            ],
+            DeclaredCapabilities = ["read:contacts", "read:mail", "action:notify"]
+        };
+
+        var yaml = WorkspaceSpecCodec.SerializeYaml(original);
+        var fromYaml = WorkspaceSpecCodec.DeserializeYaml(yaml);
+        Assert.True(WorkspaceSpecValidator.Validate(fromYaml).IsValid);
+        Assert.Equal("test-workspace", fromYaml.Metadata.Slug);
+        Assert.Equal("#7c3aed", fromYaml.Theme.Accent);
+        Assert.Equal(2, fromYaml.Perspectives[0].Layout.Children.Count);
+        Assert.Equal("21:00", fromYaml.Rules[0].When?.After);
+
+        var json = WorkspaceSpecCodec.SerializeJson(fromYaml);
+        var fromJson = WorkspaceSpecCodec.DeserializeJson(json);
+        Assert.True(WorkspaceSpecValidator.Validate(fromJson).IsValid);
+        Assert.Equal("Main", fromJson.Perspectives[0].Title);
+        Assert.Equal(WorkspaceSpecCodec.ComputeSha256Hex(yaml), WorkspaceSpecCodec.ComputeSha256Hex(WorkspaceSpecCodec.SerializeYaml(fromYaml)));
+    }
+
+    [Fact]
+    public void Validator_CatchesSchemaErrors()
+    {
+        var deepNode = new LayoutNode { Component = "ThreadReader" };
+        for (int i = 0; i < WorkspaceSpecValidator.MaxLayoutDepth + 1; i++)
+        {
+            deepNode = new LayoutNode { Type = "stack", Children = [deepNode] };
+        }
+
+        var invalid = new WorkspaceSpec
+        {
+            SpecVersion = 99,
+            Metadata = new SpecMetadata { Slug = "BAD SLUG!" },
+            Theme = new ThemeSpec { Source = "neon", Density = "huge", FontScale = 5.0 },
+            Perspectives =
+            [
+                new PerspectiveSpec { Id = "dup", Title = "One", Layout = new LayoutNode { Component = "FakeWidget" } },
+                new PerspectiveSpec { Id = "dup", Title = "Two", Layout = deepNode }
+            ],
+            Rules =
+            [
+                new RuleSpec
+                {
+                    Id = "r1",
+                    On = "nope.event",
+                    RunOn = "moon",
+                    When = new RuleConditionSpec { After = "25:99", Before = "abc" },
+                    Then = [new RuleActionSpec { Type = "explode" }]
+                },
+                new RuleSpec
+                {
+                    Id = "r1",
+                    On = "schedule.cron",
+                    Then = [new RuleActionSpec { Type = "archive" }]
+                }
+            ],
+            Lenses =
+            [
+                new LensSpec
+                {
+                    Id = "l1",
+                    AnnotationNamespace = "ns",
+                    RegexExtractors =
+                    [
+                        new RegexExtractorSpec { Field = "bad", Source = "body", Pattern = "[unclosed" }
+                    ]
+                },
+                new LensSpec { Id = "l1", AnnotationNamespace = "" }
+            ]
+        };
+
+        var result = WorkspaceSpecValidator.Validate(invalid);
+        Assert.False(result.IsValid);
+        Assert.Contains(result.Errors, e => e.Code == "MLNSPEC001"); // specVersion
+        Assert.Contains(result.Errors, e => e.Code == "MLNSPEC002"); // slug
+        Assert.Contains(result.Errors, e => e.Code == "MLNSPEC012"); // dup perspective
+        Assert.Contains(result.Errors, e => e.Code == "MLNSPEC014"); // depth
+        Assert.Contains(result.Errors, e => e.Code == "MLNSPEC019"); // unregistered component
+        Assert.Contains(result.Errors, e => e.Code == "MLNSPEC021"); // dup rule
+        Assert.Contains(result.Errors, e => e.Code == "MLNSPEC023"); // bad event
+        Assert.Contains(result.Errors, e => e.Code == "MLNSPEC024"); // bad runOn
+        Assert.Contains(result.Errors, e => e.Code == "MLNSPEC025"); // missing cron schedule
+        Assert.Contains(result.Errors, e => e.Code == "MLNSPEC028"); // bad action
+        Assert.Contains(result.Errors, e => e.Code == "MLNSPEC029"); // bad time
+        Assert.Contains(result.Errors, e => e.Code == "MLNSPEC031"); // dup lens
+        Assert.Contains(result.Errors, e => e.Code == "MLNSPEC038"); // bad regex
+    }
+
+    [Theory]
+    [InlineData("classic-omamail.mailien.yaml", true)]
+    [InlineData("hey-screener.mailien.yaml", false)]
+    [InlineData("dev-triage.mailien.yaml", false)]
+    [InlineData("finance-receipts.mailien.yaml", false)]
+    public void StarterPacks_DeserializeValidateAndPassRoslynSecurity(string fileName, bool expectAotSafe)
+    {
+        var path = Path.Combine(FindPacksDirectory(), fileName);
+        Assert.True(File.Exists(path), $"Starter pack missing: {path}");
+
+        var yaml = File.ReadAllText(path);
+        var spec = WorkspaceSpecCodec.DeserializeYaml(yaml);
+        var validation = WorkspaceSpecValidator.Validate(spec);
+        Assert.True(validation.IsValid, string.Join("\n", validation.Errors.Select(e => $"{e.Code} {e.Path}: {e.Message}")));
+
+        var compiler = new RoslynScriptCompiler();
+        var analysis = compiler.AnalyzeWorkspaceSpec(spec);
+        Assert.True(analysis.IsValid, string.Join("\n", analysis.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        Assert.Equal(expectAotSafe, analysis.Capabilities.IsAotMobileSafe);
+    }
+}

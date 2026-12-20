@@ -1,0 +1,128 @@
+specVersion: 1
+metadata:
+  name: HEY Screener & Feed
+  slug: hey-screener
+  description: Separates new senders into a Screener queue, routes newsletters into The Feed, and archives receipts to Paper Trail.
+  version: 1.0.0
+  author: Mailien
+  tags:
+    - screener
+    - newsletters
+    - workflow
+theme:
+  source: omarchy
+  density: comfortable
+  fontScale: 1.0
+perspectives:
+  - id: imbox
+    title: Imbox
+    icon: inbox
+    shortcut: Ctrl+1
+    layout:
+      type: split
+      direction: horizontal
+      children:
+        - component: ScopeTree
+          ratio: 1
+          minWidth: 170
+        - component: QueryThreadList
+          ratio: 2
+          minWidth: 280
+          props:
+            query: in:inbox sender.in_contacts:true has:unsubscribe:false
+            title: Imbox
+        - component: ThreadReader
+          ratio: 4
+          minWidth: 340
+          props:
+            showLenses: true
+    mobileLayout:
+      type: stack
+      children:
+        - component: QueryThreadList
+          props:
+            query: in:inbox sender.in_contacts:true
+  - id: feed
+    title: The Feed
+    icon: newspaper
+    shortcut: Ctrl+2
+    layout:
+      type: split
+      direction: horizontal
+      children:
+        - component: DigestPanel
+          ratio: 2
+          props:
+            title: The Feed
+            since: "24h"
+            query: has:unsubscribe
+        - component: ThreadReader
+          ratio: 3
+  - id: paper-trail
+    title: Paper Trail
+    icon: receipt
+    shortcut: Ctrl+3
+    layout:
+      type: split
+      direction: horizontal
+      children:
+        - component: QueryThreadList
+          ratio: 2
+          props:
+            query: label:PaperTrail
+            title: Paper Trail
+        - component: ThreadReader
+          ratio: 3
+rules:
+  - id: route-newsletters-to-feed
+    name: Route newsletters to The Feed
+    enabled: true
+    on: message.received
+    runOn: both
+    when:
+      hasListUnsubscribe: true
+    then:
+      - type: label
+        params:
+          label: Feed
+      - type: archive
+      - type: suppress_notification
+  - id: screen-unknown-senders
+    name: Screen first-time senders without upcoming meeting
+    enabled: true
+    on: message.received
+    runOn: server
+    script: |
+      if (!Sender.InContacts && !Sender.HasSentReplyTo && !Message.HasListUnsubscribe && !Calendar.HasMeetingWith(Sender.Email, TimeSpan.FromDays(7)))
+      {
+          Actions.AddLabel("Screener").SuppressNotification();
+      }
+lenses:
+  - id: newsletter-meta
+    name: Newsletter Card
+    description: Identifies mailing list senders for one-click Feed curation.
+    annotationNamespace: hey.newsletter
+    matchQuery: has:unsubscribe
+    regexExtractors:
+      - field: senderDomain
+        source: from
+        pattern: "@([A-Za-z0-9.-]+)"
+        group: 1
+        valueType: string
+    listChipTemplate: "Feed"
+    card:
+      title: Newsletter
+      subtitle: "{{senderDomain}}"
+      severity: info
+      actions:
+        - label: Move to The Feed
+          action: label
+          params:
+            label: Feed
+declaredCapabilities:
+  - read:calendar
+  - read:contacts
+  - read:mail
+  - write:annotations
+  - write:mail_state
+  - action:notify

@@ -1,0 +1,98 @@
+specVersion: 1
+metadata:
+  name: Finance & Receipts
+  slug: finance-receipts
+  description: Extracts vendors, invoice numbers, and totals into a spreadsheet-style table next to the email reader and auto-archives small receipts.
+  version: 1.0.0
+  author: Mailien
+  tags:
+    - finance
+    - receipts
+    - invoices
+    - table
+theme:
+  source: omarchy
+  density: comfortable
+  fontScale: 1.0
+perspectives:
+  - id: ledger
+    title: Receipts & Invoices
+    icon: dollar-sign
+    shortcut: Ctrl+1
+    layout:
+      type: split
+      direction: horizontal
+      children:
+        - component: AnnotationTable
+          ratio: 3
+          minWidth: 320
+          props:
+            namespace: finance.invoice
+            columns:
+              - vendor
+              - amount
+              - invoiceNumber
+        - component: ThreadReader
+          ratio: 3
+          minWidth: 320
+          props:
+            showLenses: true
+rules:
+  - id: auto-archive-small-receipts
+    name: Auto-archive receipts under $25
+    enabled: true
+    on: message.received
+    runOn: both
+    script: |
+      if (Message.Subject.Contains("receipt", StringComparison.OrdinalIgnoreCase))
+      {
+          var rawAmount = Regex.MatchGroup(Message.BodyText, @"\$(\d+(?:\.\d{2})?)", 1);
+          if (decimal.TryParse(rawAmount, out var amount) && amount > 0m && amount < 25m)
+          {
+              Actions.AddLabel("Receipts/Small").MarkRead().Archive();
+          }
+      }
+lenses:
+  - id: invoice-extractor
+    name: Invoice & Receipt Extractor
+    description: Captures invoice number and USD total using AOT-safe regex extraction.
+    annotationNamespace: finance.invoice
+    matchQuery: invoice OR receipt OR statement
+    regexExtractors:
+      - field: vendor
+        source: from
+        pattern: "^([^<]+)"
+        group: 1
+        valueType: string
+      - field: invoiceNumber
+        source: subject
+        pattern: "(?:invoice|receipt)\\s*#?([A-Za-z0-9-]+)"
+        group: 1
+        valueType: string
+      - field: amount
+        source: body
+        pattern: "\\$(\\d[\\d,]*(?:\\.\\d{2})?)"
+        group: 1
+        valueType: number
+    listChipTemplate: "${{amount}}"
+    card:
+      title: "{{vendor}}"
+      subtitle: "Invoice {{invoiceNumber}}"
+      badge: "${{amount}}"
+      severity: info
+      fields:
+        - label: Vendor
+          template: "{{vendor}}"
+        - label: Amount
+          template: "${{amount}}"
+mcpExports:
+  - id: unpaid-invoices
+    kind: resource
+    name: unpaid_invoices
+    description: Lists extracted invoice annotations for finance workflows.
+    annotationNamespace: finance.invoice
+    readOnly: true
+declaredCapabilities:
+  - read:mail
+  - write:annotations
+  - write:mail_state

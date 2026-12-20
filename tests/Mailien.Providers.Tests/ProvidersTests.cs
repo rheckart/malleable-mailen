@@ -1,0 +1,517 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Nodes;
+using Mailien.Domain;
+using Mailien.Domain.Contracts;
+using Xunit;
+
+namespace Mailien.Providers.Tests;
+
+public sealed class ProvidersTests
+{
+    private static AccountRecord MakeAccount(string id, string provider, string email = "maya@example.com", string? serverUrl = null) =>
+        new(id, email, "Maya", provider, serverUrl, email, true, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+
+    [Fact]
+    public async Task InMemorySecretStore_And_LinuxSecretServiceFallback_RoundTrip()
+    {
+        var mem = new InMemorySecretStore();
+        await mem.SetAsync("acc1:token", "secret-123");
+        Assert.Equal("secret-123", await mem.GetAsync("acc1:token"));
+        await mem.DeleteAsync("acc1:token");
+        Assert.Null(await mem.GetAsync("acc1:token"));
+
+        var fallback = new InMemorySecretStore();
+        await using var linux = new LinuxSecretServiceStore(fallback);
+        // Should never throw even when Secret Service / D-Bus is absent or headless.
+        await linux.SetAsync("k1", "v1");
+        Assert.Equal("v1", await linux.GetAsync("k1"));
+        await linux.DeleteAsync("k1");
+        Assert.Null(await linux.GetAsync("k1"));
+    }
+
+    [Fact]
+    public void FastmailJmap_BuildEmailPatch_LabelsModeArchiveAndPointerEscaping()
+    {
+        // Only in Inbox -> removes Inbox AND adds Archive.
+        var inboxOnly = FastmailJmapProvider.BuildEmailPatch(
+            MailMutationKind.Archive, ["mb/inbox"], "mb/inbox", "mb~archive", "mb/trash");
+        Assert.True(inboxOnly["mailboxIds/mb~1inbox"] is null);
+        Assert.True(inboxOnly["mailboxIds/mb~0archive"]!.GetValue<bool>());
+
+        // In Inbox + Work label -> removes Inbox, preserves Work, does NOT add Archive.
+        var withLabel = FastmailJmapProvider.BuildEmailPatch(
+            MailMutationKind.Archive, ["mb/inbox", "mb/work"], "mb/inbox", "mb~archive", "mb/trash");
+        Assert.True(withLabel["mailboxIds/mb~1inbox"] is null);
+        Assert.False(withLabel.ContainsKey("mailboxIds/mb~0archive"));
+    }
+
+    [Fact]
+    public async Task FastmailJmap_Sync_Send_And_Archive_WorkAgainstMockHttp()
+    {
+        var secrets = new InMemorySecretStore();
+        await secrets.SetAsync("fm1:jmap_token", "fm-tok");
+
+        var handler = new MockHttpMessageHandler((req, body) =>
+        {
+            if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath == "/jmap/session")
+            {
+                return MockHttpMessageHandler.JsonResponse("""
+                {
+                  "apiUrl": "https://api.fastmail.com/jmap/api/",
+                  "downloadUrl": "https://api.fastmail.com/jmap/download/{accountId}/{blobId}/{name}?type={type}",
+                  "uploadUrl": "https://api.fastmail.com/jmap/upload/{accountId}/",
+                  "eventSourceUrl": "https://api.fastmail.com/jmap/eventsource/",
+                  "primaryAccounts": { "urn:ietf:params:jmap:mail": "u123" },
+                  "capabilities": { "urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {}, "urn:ietf:params:jmap:submission": {} }
+                }
+                """);
+            }
+
+            using var doc = JsonDocument.Parse(body);
+            var calls = doc.RootElement.GetProperty("methodCalls");
+            var responses = new JsonArray();
+            foreach (var c in calls.EnumerateArray())
+            {
+                var name = c[0].GetString()!;
+                var callId = c[2].GetString()!;
+                if (name == "Mailbox/get")
+                {
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""
+                    { "list": [
+                        { "id": "mb_inbox", "name": "Inbox", "role": "inbox", "totalEmails": 1, "unreadEmails": 1 },
+                        { "id": "mb_archive", "name": "Archive", "role": "archive", "totalEmails": 0, "unreadEmails": 0 },
+                        { "id": "mb_sent", "name": "Sent", "role": "sent", "totalEmails": 0, "unreadEmails": 0 },
+                        { "id": "mb_work", "name": "Work", "totalEmails": 1, "unreadEmails": 1 }
+                    ]}
+                    """), callId));
+                }
+                else if (name == "Email/query")
+                {
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""{ "ids": ["e1"] }"""), callId));
+                }
+                else if (name == "Email/get")
+                {
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""
+                    { "state": "s42", "list": [{
+                        "id": "e1", "threadId": "t1",
+                        "mailboxIds": { "mb_inbox": true, "mb_work": true },
+                        "keywords": {},
+                        "from": [{ "name": "Alice", "email": "alice@example.org" }],
+                        "to": [{ "name": "Maya", "email": "maya@fastmail.example" }],
+                        "subject": "Hello JMAP",
+                        "receivedAt": "2026-12-20T12:00:00Z",
+                        "preview": "Body preview",
+                        "textBody": [{ "partId": "p1" }],
+                        "bodyValues": { "p1": { "value": "Body text https://example.org/docs" } },
+                        "header:Authentication-Results": "spf=pass dkim=pass dmarc=pass",
+                        "header:List-Unsubscribe": "<mailto:unsub@example.org>"
+                    }]}
+                    """), callId));
+                }
+                else if (name == "Thread/get")
+                {
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""{ "list": [{ "id": "t1", "emailIds": ["e1"] }] }"""), callId));
+                }
+                else if (name == "Email/set")
+                {
+                    if (c[1].TryGetProperty("create", out _))
+                        responses.Add(new JsonArray(name, JsonNode.Parse("""{ "created": { "draft1": { "id": "sent_e2" } } }"""), callId));
+                    else
+                        responses.Add(new JsonArray(name, JsonNode.Parse("""{ "updated": { "e1": null } }"""), callId));
+                }
+                else if (name == "EmailSubmission/set")
+                {
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""{ "created": { "sub1": { "id": "sub_1" } } }"""), callId));
+                }
+            }
+            return MockHttpMessageHandler.JsonResponse(new JsonObject { ["methodResponses"] = responses }.ToJsonString());
+        });
+
+        using var http = new HttpClient(handler);
+        var provider = new FastmailJmapProvider(http, secrets);
+        var acc = MakeAccount("fm1", "fastmail_jmap", "maya@fastmail.example", "https://api.fastmail.com/jmap/session");
+
+        var sync = await provider.SyncAsync(acc, null);
+        Assert.Equal("s42", sync.NextCursor);
+        Assert.Single(sync.Messages);
+        Assert.Single(sync.Threads);
+        Assert.True(sync.Messages[0].HasListUnsubscribe);
+        Assert.Contains("example.org", sync.Messages[0].LinkHosts);
+
+        var sentId = await provider.SendMessageAsync(acc, new SendMessageRequest(
+            acc.Id, "id1", new EmailAddress("Maya", acc.Email),
+            [new EmailAddress("Bob", "bob@example.org")], [], [],
+            "Test subject", "Hi Bob"));
+        Assert.Equal("sent_e2", sentId);
+
+        await provider.ApplyMutationAsync(acc, new MailMutationRequest(acc.Id, MailMutationKind.Archive, ["e1"]));
+        var archiveCall = handler.Requests.Last().Body;
+        Assert.Contains("mailboxIds/mb_inbox", archiveCall);
+        Assert.DoesNotContain("mb_archive", archiveCall); // Labels-mode: kept in Work label!
+    }
+
+    [Fact]
+    public void JmapSseParser_ParsesCommentsMultiLineDataAndStateEvent()
+    {
+        const string stream = ": keepalive\n\nevent: state\nid: 99\nretry: 5000\ndata: {\"@type\":\"StateChange\",\ndata: \"changed\":{\"u1\":{\"Email\":\"s9\"}}}\n\n";
+        var events = JmapSseParser.ParseStream(stream);
+        Assert.Single(events);
+        Assert.Equal("state", events[0].EventType);
+        Assert.Equal("99", events[0].Id);
+        Assert.Equal(5000, events[0].RetryMs);
+        Assert.True(JmapSseParser.IsStateChangeEvent(events[0]));
+        Assert.Contains("\"Email\":\"s9\"", events[0].Data);
+    }
+
+    [Fact]
+    public async Task GmailOAuthPkce_And_GmailApiProvider_WorkEndToEnd()
+    {
+        var pkce = GmailOAuthPkceHelper.CreateChallenge();
+        Assert.Equal(pkce.CodeChallenge, GmailOAuthPkceHelper.ComputeCodeChallengeS256(pkce.CodeVerifier));
+        Assert.DoesNotContain('=', pkce.CodeChallenge);
+
+        var url = GmailOAuthPkceHelper.BuildAuthorizationUrl("cid123", "http://127.0.0.1:1234/callback", pkce.CodeChallenge, pkce.State);
+        Assert.Contains("code_challenge_method=S256", url.Query);
+        Assert.Contains($"code_challenge={Uri.EscapeDataString(pkce.CodeChallenge)}", url.Query);
+
+        var (cid, csec) = GmailOAuthPkceHelper.ParseClientJson("""{"installed":{"client_id":"abc","client_secret":"xyz"}}""");
+        Assert.Equal("abc", cid);
+        Assert.Equal("xyz", csec);
+
+        var secrets = new InMemorySecretStore();
+        await secrets.SetAsync("gm1:oauth_access_token", "gm-token");
+        var bodyB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("Hello from Gmail https://mailien.dev")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var handler = new MockHttpMessageHandler((req, _) =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/labels"))
+                return MockHttpMessageHandler.JsonResponse("""{"labels":[{"id":"INBOX","name":"INBOX","messagesTotal":1,"messagesUnread":1}]}""");
+            if (path.EndsWith("/messages") && req.Method == HttpMethod.Get)
+                return MockHttpMessageHandler.JsonResponse("""{"messages":[{"id":"m1","threadId":"th1"}],"historyId":"100"}""");
+            if (path.EndsWith("/messages/m1"))
+                return MockHttpMessageHandler.JsonResponse($$"""
+                {
+                  "id":"m1","threadId":"th1","snippet":"Hello from Gmail","internalDate":"1734700000000",
+                  "labelIds":["INBOX","UNREAD","STARRED"],
+                  "payload":{
+                    "headers":[
+                      {"name":"From","value":"Alice <alice@example.org>"},
+                      {"name":"Subject","value":"Gmail test"},
+                      {"name":"Authentication-Results","value":"spf=pass dkim=pass dmarc=pass"}
+                    ],
+                    "mimeType":"text/plain",
+                    "body":{"data":"{{bodyB64}}"}
+                  }
+                }
+                """);
+            if (path.EndsWith("/messages/send"))
+                return MockHttpMessageHandler.JsonResponse("""{"id":"sent_gm_1"}""");
+            if (path.EndsWith("/messages/m1/modify"))
+                return MockHttpMessageHandler.JsonResponse("""{"id":"m1"}""");
+            return MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
+        });
+
+        using var http = new HttpClient(handler);
+        var provider = new GmailApiProvider(http, secrets, "https://gmail.test/gmail/v1");
+        var acc = MakeAccount("gm1", "gmail_oauth", "maya@gmail.example");
+
+        var sync = await provider.SyncAsync(acc, null);
+        Assert.Equal("100", sync.NextCursor);
+        Assert.Single(sync.Messages);
+        Assert.False(sync.Messages[0].IsRead);
+        Assert.True(sync.Messages[0].IsStarred);
+        Assert.Contains("mailien.dev", sync.Messages[0].LinkHosts);
+
+        var sentId = await provider.SendMessageAsync(acc, new SendMessageRequest(
+            acc.Id, null, new EmailAddress("Maya", acc.Email),
+            [new EmailAddress("Bob", "bob@example.org")], [], [],
+            "Subj", "Body"));
+        Assert.Equal("sent_gm_1", sentId);
+
+        await provider.ApplyMutationAsync(acc, new MailMutationRequest(acc.Id, MailMutationKind.Archive, ["m1"]));
+        Assert.Contains("INBOX", handler.Requests.Last().Body);
+    }
+
+    [Fact]
+    public void ImapSmtpProvider_ResolvesGmailAndBuildsMimeMessage()
+    {
+        var gm = MakeAccount("g1", "gmail_imap", "maya@gmail.com");
+        var ep = ImapSmtpProvider.ResolveEndpoint(gm);
+        Assert.True(ep.IsGmail);
+        Assert.Equal("imap.gmail.com", ep.ImapHost);
+        Assert.Equal("smtp.gmail.com", ep.SmtpHost);
+
+        var mime = ImapSmtpProvider.BuildMimeMessage(new SendMessageRequest(
+            gm.Id, null, new EmailAddress("Maya", gm.Email),
+            [new EmailAddress("Bob", "bob@example.org")], [], [],
+            "With attachment", "Plain text", "<p>HTML</p>",
+            InReplyTo: "<orig@example.org>",
+            Attachments: [new OutgoingAttachment("note.txt", "text/plain", Encoding.UTF8.GetBytes("hi"))]));
+
+        Assert.Equal("With attachment", mime.Subject);
+        Assert.Equal("orig@example.org", mime.InReplyTo);
+        Assert.Single(mime.Attachments);
+    }
+
+    [Fact]
+    public void IcalCodec_RoundTrip_RRuleExpansion_And_RsvpReply()
+    {
+        var start = new DateTimeOffset(2026, 1, 5, 10, 0, 0, TimeSpan.Zero); // Monday
+        var ev = new IcalEventData(
+            Uid: "ev-1",
+            CalendarId: "cal-1",
+            Title: "Weekly Standup, Team; A\\B",
+            Start: start,
+            End: start.AddMinutes(30),
+            Description: "Line 1\nLine 2",
+            Location: "Room 4",
+            RRule: "FREQ=WEEKLY;BYDAY=MO,WE;COUNT=4",
+            ExDates: [start.AddDays(2)], // exclude Wednesday Jan 7
+            OrganizerEmail: "boss@example.org",
+            OrganizerName: "Boss",
+            Attendees: [new IcalAttendee("maya@example.org", "Maya", "NEEDS-ACTION", Rsvp: true)],
+            Method: "REQUEST");
+
+        var ics = IcalCodec.SerializeEvent(ev);
+        var parsed = IcalCodec.ParseEvents(ics, "cal-1");
+        Assert.Single(parsed);
+        Assert.Equal(ev.Title, parsed[0].Title);
+        Assert.Equal(ev.Description, parsed[0].Description);
+        Assert.Equal("boss@example.org", parsed[0].OrganizerEmail);
+
+        // Weekly expansion with EXDATE (4 total occurrences emitted, 1 excluded => 3 returned)
+        var weekly = IcalCodec.ExpandRecurrence(parsed[0], start.AddDays(-1), start.AddDays(30));
+        Assert.Equal(3, weekly.Count);
+
+        // Daily expansion
+        var daily = IcalCodec.ExpandRecurrence(ev with { RRule = "FREQ=DAILY;INTERVAL=2;COUNT=3", ExDates = [] }, start, start.AddDays(10));
+        Assert.Equal(3, daily.Count);
+
+        // Monthly expansion (last day of month)
+        var monthly = IcalCodec.ExpandRecurrence(
+            ev with { Start = new DateTimeOffset(2026, 1, 31, 9, 0, 0, TimeSpan.Zero), End = new DateTimeOffset(2026, 1, 31, 10, 0, 0, TimeSpan.Zero), RRule = "FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=3", ExDates = [] },
+            new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
+            new DateTimeOffset(2026, 5, 1, 0, 0, 0, TimeSpan.Zero));
+        Assert.Equal([31, 28, 31], monthly.Select(e => e.Start.Day).ToArray());
+
+        // Yearly expansion
+        var yearly = IcalCodec.ExpandRecurrence(
+            ev with { RRule = "FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=5;COUNT=2", ExDates = [] },
+            start, start.AddYears(3));
+        Assert.Equal([2026, 2027], yearly.Select(e => e.Start.Year).ToArray());
+
+        // RSVP reply
+        var replyIcs = IcalCodec.BuildRsvpReply(parsed[0], "maya@example.org", "Maya", "ACCEPTED");
+        Assert.Contains("METHOD:REPLY", replyIcs);
+        Assert.Contains("PARTSTAT=ACCEPTED", replyIcs);
+        Assert.Contains("UID:ev-1", replyIcs);
+    }
+
+    [Fact]
+    public void VCardCodec_3_0_And_4_0_RoundTrip()
+    {
+        var card = new VCardData(
+            Uid: "c-1",
+            DisplayName: "Clara Vance",
+            GivenName: "Clara",
+            FamilyName: "Vance",
+            Emails: [new VCardTypedValue("clara@designworks.example", "work", true), new VCardTypedValue("clara.home@example.org", "home")],
+            Phones: [new VCardTypedValue("+1-555-0100", "cell", true)],
+            Organization: "DesignWorks",
+            Title: "Principal Designer",
+            Note: "Line1\nLine2, semi;colon",
+            Birthday: "1990-05-14",
+            Groups: ["Work", "Design"]);
+
+        var v3 = VCardCodec.Serialize(card, "3.0");
+        Assert.Contains("VERSION:3.0", v3);
+        var p3 = Assert.Single(VCardCodec.Parse(v3));
+        Assert.Equal("Clara Vance", p3.DisplayName);
+        Assert.Equal("Line1\nLine2, semi;colon", p3.Note);
+        Assert.True(p3.Emails![0].IsPrimary);
+        Assert.Equal(["Work", "Design"], p3.Groups);
+
+        var v4 = VCardCodec.Serialize(card, "4.0");
+        Assert.Contains("VERSION:4.0", v4);
+        Assert.Contains("PREF=1", v4);
+        var p4 = Assert.Single(VCardCodec.Parse(v4));
+        Assert.Equal("Clara Vance", p4.DisplayName);
+        Assert.Equal("1990-05-14", p4.Birthday);
+        Assert.Equal(2, p4.Emails!.Count);
+
+        // Quoted-printable vCard 3.0 decoding
+        const string qpCard = "BEGIN:VCARD\r\nVERSION:3.0\r\nUID:qp1\r\nFN;CHARSET=UTF-8;ENCODING=QUOTED-PRINTABLE:S=C3=B8ren Lindqvist\r\nEMAIL:soren@nordic.example\r\nEND:VCARD\r\n";
+        var parsedQp = Assert.Single(VCardCodec.Parse(qpCard));
+        Assert.Equal("Søren Lindqvist", parsedQp.DisplayName);
+    }
+
+    [Fact]
+    public async Task CalDav_And_CardDav_Sync_ParseXmlSafely()
+    {
+        var secrets = new InMemorySecretStore();
+        await secrets.SetAsync("dav1:password", "pw");
+        var calXml = """
+            <d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+              <d:response><d:href>/cal/personal/</d:href><d:propstat><d:prop>
+                <d:displayname>Personal</d:displayname>
+                <d:resourcetype><d:collection/><c:calendar/></d:resourcetype>
+                <d:sync-token>tok1</d:sync-token>
+              </d:prop></d:propstat></d:response>
+            </d:multistatus>
+            """;
+        var calRpt = """
+            <d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
+              <d:response><d:propstat><d:prop><c:calendar-data>BEGIN:VCALENDAR
+            VERSION:2.0
+            BEGIN:VEVENT
+            UID:dav-ev-1
+            DTSTART:20261221T100000Z
+            DTEND:20261221T110000Z
+            SUMMARY:DAV Sync Test
+            END:VEVENT
+            END:VCALENDAR</c:calendar-data></d:prop></d:propstat></d:response>
+            </d:multistatus>
+            """;
+        var cardXml = """
+            <d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">
+              <d:response><d:href>/ab/main/</d:href><d:propstat><d:prop>
+                <d:displayname>Main</d:displayname>
+                <d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>
+              </d:prop></d:propstat></d:response>
+            </d:multistatus>
+            """;
+        var cardRpt = """
+            <d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">
+              <d:response><d:propstat><d:prop><card:address-data>BEGIN:VCARD
+            VERSION:4.0
+            UID:dav-c-1
+            FN:Ada Lovelace
+            EMAIL:ada@example.org
+            END:VCARD</card:address-data></d:prop></d:propstat></d:response>
+            </d:multistatus>
+            """;
+
+        var handler = new MockHttpMessageHandler((req, _) =>
+        {
+            if (req.Method.Method == "PROPFIND" && req.RequestUri!.AbsolutePath.StartsWith("/cal"))
+                return MockHttpMessageHandler.XmlResponse(calXml);
+            if (req.Method.Method == "REPORT" && req.RequestUri!.AbsolutePath.StartsWith("/cal"))
+                return MockHttpMessageHandler.XmlResponse(calRpt);
+            if (req.Method.Method == "PROPFIND")
+                return MockHttpMessageHandler.XmlResponse(cardXml);
+            return MockHttpMessageHandler.XmlResponse(cardRpt);
+        });
+        using var http = new HttpClient(handler);
+
+        var calProv = new CalDavProvider(http, secrets);
+        var calRes = await calProv.SyncCalendarsAsync(MakeAccount("dav1", "caldav", serverUrl: "https://dav.example.org/cal"), null);
+        Assert.Single(calRes.Calendars);
+        Assert.Equal("DAV Sync Test", Assert.Single(calRes.Events).Title);
+
+        var cardProv = new CardDavProvider(http, secrets);
+        var cardRes = await cardProv.SyncContactsAsync(MakeAccount("dav1", "carddav", serverUrl: "https://dav.example.org/ab"), null);
+        Assert.Single(cardRes.AddressBooks);
+        Assert.Equal("Ada Lovelace", Assert.Single(cardRes.Contacts).DisplayName);
+    }
+
+    [Fact]
+    public async Task DemoSeedProvider_SeedsRichRealisticFixtures()
+    {
+        var store = new FakeLocalStore();
+        var result = await DemoSeedProvider.SeedAsync(store);
+
+        Assert.Equal(2, result.AccountsSeeded);
+        Assert.True(result.MessagesSeeded >= 7);
+        Assert.True(result.EventsSeeded >= 3);
+        Assert.True(result.ContactsSeeded >= 4);
+        Assert.True(result.DomainIntelSeeded >= 5);
+
+        Assert.NotNull(await store.GetMessageAsync("demo_m_otp"));
+        Assert.NotNull(await store.GetMessageAsync("demo_m_invite"));
+        Assert.NotNull(await store.GetMessageAsync("demo_m_github_pr"));
+        Assert.NotNull(await store.GetMessageAsync("demo_m_stripe"));
+        Assert.NotNull(await store.GetMessageAsync("demo_m_phish"));
+        Assert.NotNull(await store.GetMessageAsync("demo_m_newsletter"));
+        Assert.NotNull(await store.GetDomainIntelAsync("designw0rks-billing.test"));
+    }
+
+    [Fact]
+    public async Task SyncEngine_HandlesTransientRetry_And_RollsBackOnServerRejection()
+    {
+        var store = new FakeLocalStore();
+        var acc = MakeAccount("a1", "fake_mail");
+        await store.UpsertAccountAsync(acc);
+
+        var msg = new MessageRecord(
+            "m1", acc.Id, "t1",
+            new EmailAddress("Alice", "alice@example.org"), [], [],
+            "Hello", "Snippet", "Body", DateTimeOffset.UtcNow,
+            IsRead: false, IsStarred: false, HasListUnsubscribe: false,
+            AuthResults: string.Empty, Labels: ["inbox"], Attachments: [], LinkHosts: []);
+        var thread = new ThreadRecord("t1", acc.Id, "Hello", "Snippet", 1, 1, false, false, msg.Date, ["inbox"]);
+        await store.UpsertMessagesAsync([msg]);
+        await store.UpsertThreadsAsync([thread]);
+
+        var attempts = 0;
+        var provider = new FakeMailProvider("fake_mail")
+        {
+            OnMutate = (_, req, _) =>
+            {
+                if (req.Kind == MailMutationKind.MarkRead)
+                {
+                    attempts++;
+                    if (attempts == 1)
+                        throw new ProviderTransientException("503 temporary outage");
+                    return Task.CompletedTask;
+                }
+                if (req.Kind == MailMutationKind.Archive)
+                    throw new ProviderRejectedException("403 forbidden by server policy");
+                return Task.CompletedTask;
+            }
+        };
+
+        var time = new ManualTimeProvider(DateTimeOffset.UtcNow);
+        var engine = new SyncEngine(store, [provider], time, maxAttempts: 3, baseRetryDelay: TimeSpan.FromSeconds(10));
+        var events = new List<string>();
+        engine.DataChanged += (_, e) => events.Add(e.Kind);
+
+        // 1. Transient error -> retry succeeds after backoff window.
+        await engine.EnqueueMutationAsync(new MailMutationRequest(acc.Id, MailMutationKind.MarkRead, ["m1"]));
+        Assert.True((await store.GetMessageAsync("m1"))!.IsRead); // optimistic!
+
+        var flush1 = await engine.FlushOutboxAsync();
+        Assert.Equal(0, flush1.Succeeded);
+        Assert.Equal(1, flush1.Remaining);
+        Assert.True((await store.GetMessageAsync("m1"))!.IsRead); // still optimistic while retrying
+
+        time.Advance(TimeSpan.FromSeconds(11));
+        var flush2 = await engine.FlushOutboxAsync();
+        Assert.Equal(1, flush2.Succeeded);
+        Assert.Equal(0, flush2.Remaining);
+        Assert.Empty(await store.GetPendingOutboxOpsAsync());
+
+        // 2. Permanent server rejection -> rolls back local message & thread AND logs error!
+        await engine.EnqueueMutationAsync(new MailMutationRequest(acc.Id, MailMutationKind.Archive, ["m1"], ThreadId: "t1"));
+        Assert.DoesNotContain("inbox", (await store.GetMessageAsync("m1"))!.Labels);
+
+        var flush3 = await engine.FlushOutboxAsync();
+        Assert.Equal(0, flush3.Succeeded);
+        Assert.Equal(1, flush3.Failed);
+
+        var rolledBackMsg = await store.GetMessageAsync("m1");
+        var rolledBackThread = await store.GetThreadAsync("t1");
+        Assert.Contains("inbox", rolledBackMsg!.Labels);
+        Assert.Contains("inbox", rolledBackThread!.Labels);
+        Assert.Contains("rollback", events);
+        Assert.Contains(store.Errors, e => e.Scope == "outbox_rejected");
+    }
+
+    private sealed class ManualTimeProvider(DateTimeOffset initial) : TimeProvider
+    {
+        private DateTimeOffset _now = initial;
+        public override DateTimeOffset GetUtcNow() => _now;
+        public void Advance(TimeSpan by) => _now += by;
+    }
+}

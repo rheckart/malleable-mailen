@@ -1,0 +1,303 @@
+@implements IDisposable
+@inject WorkspaceStateService State
+@inject KeymapService Keymaps
+
+<div class="mln-shell mln-density-@State.ActiveSpec.Theme.Density @(State.IsMobile ? "mln-mobile" : "mln-desktop")"
+     style="@BuildThemeStyle()"
+     tabindex="0"
+     @onkeydown="HandleKeyDown">
+
+    <header class="mln-topbar">
+        <div class="mln-topbar-brand">
+            <span class="mln-logo-dot"></span>
+            <span class="mln-brand-name">Mailien</span>
+            <span class="mln-pack-badge" title="Active workspace pack">@State.ActiveSpec.Metadata.Name</span>
+        </div>
+
+        @if (!State.IsMobile)
+        {
+            <nav class="mln-perspectives" aria-label="Perspectives">
+                @for (int i = 0; i < State.ActiveSpec.Perspectives.Count; i++)
+                {
+                    var p = State.ActiveSpec.Perspectives[i];
+                    var active = string.Equals(p.Id, State.ActivePerspective?.Id, StringComparison.Ordinal);
+                    var shortcut = string.IsNullOrWhiteSpace(p.Shortcut) ? $"Ctrl+{i + 1}" : p.Shortcut;
+                    <button type="button"
+                            class="mln-nav-btn @(active ? "active" : "")"
+                            data-perspective="@p.Id"
+                            title="@($"{p.Title} ({shortcut})")"
+                            @onclick="() => State.SetPerspective(p.Id)">
+                        <span>@p.Title</span>
+                        <span class="mln-kbd">@shortcut</span>
+                    </button>
+                }
+            </nav>
+        }
+
+        <div class="mln-topbar-search">
+            <input type="search"
+                   class="mln-input mln-search-input"
+                   placeholder="Search mail (in:inbox, from:, label:)..."
+                   value="@State.SearchQuery"
+                   @oninput="OnSearchInput" />
+        </div>
+
+        <div class="mln-topbar-actions">
+            <div class="mln-timemachine" aria-label="Spec Time-Machine">
+                <button type="button"
+                        class="mln-btn mln-btn-sm"
+                        title="Undo workspace spec change (Ctrl+Z)"
+                        disabled="@(!State.CanUndo)"
+                        @onclick="() => State.Undo()">
+                    Undo
+                </button>
+                <button type="button"
+                        class="mln-btn mln-btn-sm"
+                        title="Redo workspace spec change (Ctrl+Shift+Z)"
+                        disabled="@(!State.CanRedo)"
+                        @onclick="() => State.Redo()">
+                    Redo
+                </button>
+                <span class="mln-history-pill">@(State.HistoryIndex + 1)/@State.History.Count</span>
+            </div>
+
+            <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.TogglePackPicker()">Packs</button>
+            <button type="button" class="mln-btn mln-btn-sm mln-btn-accent" @onclick="() => State.ToggleSculptor()">Sculpt</button>
+            <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.ToggleCompose()">Compose</button>
+            <button type="button"
+                    class="mln-btn mln-btn-sm"
+                    title="Toggle desktop/mobile layout preview"
+                    @onclick="ToggleBreakpoint">
+                @(State.IsMobile ? "Desktop" : "Mobile")
+            </button>
+        </div>
+    </header>
+
+    @if (!string.IsNullOrWhiteSpace(State.StatusMessage))
+    {
+        <div class="mln-toast" role="status">
+            <span>@State.StatusMessage</span>
+            <button type="button" class="mln-btn-link" @onclick="() => State.Notify(null)">Dismiss</button>
+        </div>
+    }
+
+    <main class="mln-workspace">
+        @if (State.ActivePerspective is { } perspective)
+        {
+            var rootNode = State.IsMobile && perspective.MobileLayout is not null
+                ? perspective.MobileLayout
+                : perspective.Layout;
+            <SpecNode Node="@rootNode" />
+        }
+        else
+        {
+            <div class="mln-empty-card">No perspectives defined in active WorkspaceSpec.</div>
+        }
+    </main>
+
+    @if (State.IsMobile)
+    {
+        <nav class="mln-mobile-nav" aria-label="Mobile navigation">
+            @foreach (var p in State.ActiveSpec.Perspectives)
+            {
+                var active = string.Equals(p.Id, State.ActivePerspective?.Id, StringComparison.Ordinal);
+                <button type="button"
+                        class="mln-mobile-nav-btn @(active ? "active" : "")"
+                        @onclick="() => State.SetPerspective(p.Id)">
+                    @p.Title
+                </button>
+            }
+            <button type="button" class="mln-mobile-nav-btn" @onclick="() => State.ToggleSculptor()">Sculpt</button>
+            <button type="button" class="mln-mobile-nav-btn" @onclick="() => State.ToggleCompose()">Compose</button>
+        </nav>
+    }
+
+    @if (State.IsSculptorOpen)
+    {
+        <div class="mln-overlay-drawer">
+            <div class="mln-overlay-header">
+                <strong>AI Workspace Sculptor</strong>
+                <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.ToggleSculptor(false)">Close</button>
+            </div>
+            <AiSculptorDrawerWidget />
+        </div>
+    }
+
+    @if (State.IsComposeOpen)
+    {
+        <div class="mln-modal-backdrop" @onclick="() => State.ToggleCompose(false)">
+            <div class="mln-modal" @onclick:stopPropagation="true">
+                <div class="mln-modal-header">
+                    <strong>New Message</strong>
+                    <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.ToggleCompose(false)">Close</button>
+                </div>
+                <ComposePaneWidget />
+            </div>
+        </div>
+    }
+
+    @if (State.IsPackPickerOpen)
+    {
+        <div class="mln-modal-backdrop" @onclick="() => State.TogglePackPicker(false)">
+            <div class="mln-modal mln-modal-wide" @onclick:stopPropagation="true">
+                <div class="mln-modal-header">
+                    <strong>Starter Packs</strong>
+                    <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.TogglePackPicker(false)">Close</button>
+                </div>
+                <div class="mln-pack-grid">
+                    @foreach (var pack in State.PackCatalog.Packs)
+                    {
+                        var isCurrent = string.Equals(State.ActiveSpec.Metadata.Slug, pack.Slug, StringComparison.OrdinalIgnoreCase);
+                        <div class="mln-pack-card @(isCurrent ? "current" : "")">
+                            <div class="mln-pack-card-title">
+                                <strong>@pack.Name</strong>
+                                <span class="mln-chip">v@pack.Version</span>
+                            </div>
+                            <p class="mln-muted">@pack.Description</p>
+                            <div class="mln-tag-row">
+                                @foreach (var tag in pack.Tags)
+                                {
+                                    <span class="mln-chip">@tag</span>
+                                }
+                            </div>
+                            <button type="button"
+                                    class="mln-btn @(isCurrent ? "" : "mln-btn-accent")"
+                                    @onclick="() => State.SwitchStarterPack(pack.Slug)">
+                                @(isCurrent ? "Reload Pack" : "Apply Pack")
+                            </button>
+                        </div>
+                    }
+                </div>
+            </div>
+        </div>
+    }
+
+    @if (State.InspectedLens is { } lens)
+    {
+        <div class="mln-modal-backdrop" @onclick="() => State.CloseLensInspector()">
+            <div class="mln-modal mln-modal-wide" @onclick:stopPropagation="true">
+                <div class="mln-modal-header">
+                    <strong>Inspect / Fork Lens — @lens.Name</strong>
+                    <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.CloseLensInspector()">Close</button>
+                </div>
+                <div class="mln-lens-inspector">
+                    <label class="mln-field-label">Name</label>
+                    <input class="mln-input" @bind="_lensDraftName" />
+                    <label class="mln-field-label">Annotation Namespace</label>
+                    <input class="mln-input" @bind="_lensDraftNamespace" />
+                    <label class="mln-field-label">Match Query</label>
+                    <input class="mln-input" @bind="_lensDraftQuery" />
+                    <label class="mln-field-label">Extractor Script (optional Roslyn C#)</label>
+                    <textarea class="mln-textarea" rows="5" @bind="_lensDraftScript"></textarea>
+                    @if (!string.IsNullOrWhiteSpace(_lensError))
+                    {
+                        <div class="mln-error-text">@_lensError</div>
+                    }
+                    <div class="mln-action-row">
+                        <button type="button" class="mln-btn mln-btn-accent" @onclick="ForkCurrentLens">Fork Lens</button>
+                        <button type="button" class="mln-btn" @onclick="SaveCurrentLens">Save to Spec</button>
+                    </div>
+                </div>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    private LensSpec? _lastInspectedLens;
+    private string _lensDraftName = string.Empty;
+    private string _lensDraftNamespace = string.Empty;
+    private string _lensDraftQuery = string.Empty;
+    private string _lensDraftScript = string.Empty;
+    private string? _lensError;
+
+    protected override void OnInitialized()
+    {
+        State.Changed += OnStateChanged;
+    }
+
+    protected override void OnParametersSet()
+    {
+        SyncLensDraft();
+    }
+
+    private void OnStateChanged()
+    {
+        SyncLensDraft();
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void SyncLensDraft()
+    {
+        if (!ReferenceEquals(_lastInspectedLens, State.InspectedLens))
+        {
+            _lastInspectedLens = State.InspectedLens;
+            _lensError = null;
+            if (_lastInspectedLens is not null)
+            {
+                _lensDraftName = _lastInspectedLens.Name;
+                _lensDraftNamespace = _lastInspectedLens.AnnotationNamespace;
+                _lensDraftQuery = _lastInspectedLens.MatchQuery;
+                _lensDraftScript = _lastInspectedLens.ExtractorScript ?? string.Empty;
+            }
+        }
+    }
+
+    private void OnSearchInput(ChangeEventArgs e)
+    {
+        State.SetSearchQuery(e.Value?.ToString());
+    }
+
+    private void ToggleBreakpoint()
+    {
+        State.SetBreakpoint(State.IsMobile ? "desktop" : "mobile");
+    }
+
+    private async Task HandleKeyDown(KeyboardEventArgs e)
+    {
+        var chord = KeymapService.NormalizeKeyChord(e.Key, e.CtrlKey, e.ShiftKey, e.AltKey, e.MetaKey);
+        if (!string.IsNullOrWhiteSpace(chord))
+            await Keymaps.TryDispatchKeyAsync(chord);
+    }
+
+    private void ForkCurrentLens()
+    {
+        if (State.InspectedLens is null)
+            return;
+
+        var res = State.ForkLens(State.InspectedLens, _lensDraftName);
+        _lensError = res.IsValid ? null : string.Join("; ", res.Errors.Select(e => e.Message));
+    }
+
+    private void SaveCurrentLens()
+    {
+        if (State.InspectedLens is null)
+            return;
+
+        var updated = new LensSpec
+        {
+            Id = State.InspectedLens.Id,
+            Name = _lensDraftName,
+            Description = State.InspectedLens.Description,
+            AnnotationNamespace = _lensDraftNamespace,
+            MatchQuery = _lensDraftQuery,
+            ExtractorScript = string.IsNullOrWhiteSpace(_lensDraftScript) ? null : _lensDraftScript,
+            RegexExtractors = State.InspectedLens.RegexExtractors,
+            ListChipTemplate = State.InspectedLens.ListChipTemplate,
+            Card = State.InspectedLens.Card
+        };
+
+        var res = State.SaveLens(updated);
+        _lensError = res.IsValid ? null : string.Join("; ", res.Errors.Select(e => e.Message));
+    }
+
+    private string BuildThemeStyle()
+    {
+        return string.Join("; ", State.EffectiveThemeTokens.Select(kv => $"{kv.Key}: {kv.Value}"));
+    }
+
+    public void Dispose()
+    {
+        State.Changed -= OnStateChanged;
+    }
+}

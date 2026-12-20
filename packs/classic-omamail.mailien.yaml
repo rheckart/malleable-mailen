@@ -1,0 +1,151 @@
+specVersion: 1
+metadata:
+  name: Classic Omamail
+  slug: classic-omamail
+  description: Keyboard-first 3-pane desktop layout with single-pane mobile adaptation and live Omarchy theming.
+  version: 1.0.0
+  author: Mailien
+  tags:
+    - starter
+    - classic
+    - omarchy
+    - aot-safe
+theme:
+  source: omarchy
+  density: comfortable
+  fontScale: 1.0
+perspectives:
+  - id: mail
+    title: Mail
+    icon: mail
+    shortcut: Ctrl+1
+    layout:
+      type: split
+      direction: horizontal
+      children:
+        - component: ScopeTree
+          minWidth: 180
+          ratio: 1
+          props:
+            showUnreadCounts: true
+            showPerspectives: true
+        - component: QueryThreadList
+          minWidth: 280
+          ratio: 2
+          props:
+            query: in:inbox
+            title: Inbox
+            showChips: true
+        - component: ThreadReader
+          minWidth: 360
+          ratio: 4
+          props:
+            showLenses: true
+            remoteImages: block
+    mobileLayout:
+      type: stack
+      children:
+        - component: QueryThreadList
+          props:
+            query: in:inbox
+            showChips: true
+  - id: calendar
+    title: Calendar
+    icon: calendar
+    shortcut: Ctrl+2
+    layout:
+      type: split
+      direction: horizontal
+      children:
+        - component: CalendarPane
+          ratio: 4
+          props:
+            mode: month
+            showDeduplicated: true
+  - id: contacts
+    title: Contacts
+    icon: users
+    shortcut: Ctrl+3
+    layout:
+      type: split
+      direction: horizontal
+      children:
+        - component: ContactsPane
+          ratio: 4
+keymaps:
+  - keys: j
+    context: mail
+    description: Next conversation
+    actions: [select_next]
+  - keys: k
+    context: mail
+    description: Previous conversation
+    actions: [select_prev]
+  - keys: e
+    context: mail
+    description: Archive conversation
+    actions: [archive]
+  - keys: "#"
+    context: mail
+    description: Move to Trash
+    actions: [trash]
+  - keys: s
+    context: mail
+    description: Toggle star
+    actions: [toggle_star]
+  - keys: u
+    context: mail
+    description: Toggle unread
+    actions: [toggle_read]
+  - keys: c
+    description: Compose new message
+    actions: [open_compose]
+  - keys: Ctrl+K
+    description: Open AI Workspace Sculptor
+    actions: [open_sculptor]
+rules:
+  - id: quiet-evenings
+    name: Quiet evenings unless sender is known
+    enabled: true
+    on: message.received
+    runOn: both
+    when:
+      after: "21:00"
+      not:
+        senderInContacts: true
+    then:
+      - type: suppress_notification
+lenses:
+  - id: otp-code
+    name: Verification Code
+    description: Extracts 4-8 digit one-time verification codes into a sticky card.
+    annotationNamespace: mailien.otp
+    matchQuery: code OR verification OR OTP
+    regexExtractors:
+      - field: code
+        source: body
+        pattern: "(?:code|OTP|pin|passcode)\\s*(?:is|:)?\\s*(\\d{4,8})"
+        group: 1
+        valueType: string
+    listChipTemplate: "OTP {{code}}"
+    card:
+      title: Verification Code
+      badge: "{{code}}"
+      severity: info
+      fields:
+        - label: Code
+          template: "{{code}}"
+      actions:
+        - label: Copy code
+          action: copy_text
+          params:
+            text: "{{code}}"
+        - label: Copy & delete
+          action: copy_and_trash
+          params:
+            text: "{{code}}"
+declaredCapabilities:
+  - read:contacts
+  - read:mail
+  - write:annotations
+  - action:notify

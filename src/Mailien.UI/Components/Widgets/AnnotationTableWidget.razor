@@ -1,0 +1,103 @@
+@implements IDisposable
+@inject IMailienUiDataAdapter Data
+@inject WorkspaceStateService State
+
+<section class="mln-pane mln-annotation-table" aria-label="Annotation Table">
+    <div class="mln-pane-header">
+        <span>@(_namespace.Length > 0 ? _namespace : "Annotations")</span>
+        <span class="mln-muted">@_rows.Count</span>
+    </div>
+    <div class="mln-pane-body">
+        @if (_rows.Count == 0)
+        {
+            <div class="mln-empty-card">No annotations found for <code>@_namespace</code>.</div>
+        }
+        else
+        {
+            var cols = ResolveColumns();
+            <table class="mln-table">
+                <thead>
+                    <tr>
+                        @foreach (var col in cols)
+                        {
+                            <th>@col</th>
+                        }
+                        <th>Updated</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in _rows)
+                    {
+                        var selected = string.Equals(row.ThreadId, State.SelectedThreadId, StringComparison.Ordinal);
+                        <tr class="@(selected ? "selected" : "")" @onclick="() => State.SelectThread(row.ThreadId)">
+                            @foreach (var col in cols)
+                            {
+                                <td>@(row.Fields.TryGetValue(col, out var val) ? val : "-")</td>
+                            }
+                            <td class="mln-muted">@WidgetHelpers.FormatRelativeTime(row.UpdatedAt)</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+    private IReadOnlyList<UiAnnotationRow> _rows = [];
+    private string _namespace = string.Empty;
+    private IReadOnlyList<string> _columns = [];
+    private string? _query;
+    private string? _sortBy;
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.DataChanged += OnDataChanged;
+        ReadProps();
+        await LoadAsync();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        ReadProps();
+        await LoadAsync();
+    }
+
+    private void ReadProps()
+    {
+        _namespace = WidgetHelpers.GetString(Props, "namespace");
+        _columns = WidgetHelpers.GetStringList(Props, "columns");
+        _query = WidgetHelpers.GetString(Props, "query");
+        _sortBy = WidgetHelpers.GetString(Props, "sortBy");
+    }
+
+    private async Task LoadAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_namespace))
+        {
+            _rows = [];
+            return;
+        }
+        _rows = await Data.QueryAnnotationsAsync(_namespace, string.IsNullOrWhiteSpace(_query) ? null : _query, string.IsNullOrWhiteSpace(_sortBy) ? null : _sortBy);
+    }
+
+    private IReadOnlyList<string> ResolveColumns()
+    {
+        if (_columns.Count > 0)
+            return _columns;
+        return _rows.SelectMany(r => r.Fields.Keys).Distinct(StringComparer.Ordinal).ToList();
+    }
+
+    private void OnDataChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose() => State.DataChanged -= OnDataChanged;
+}

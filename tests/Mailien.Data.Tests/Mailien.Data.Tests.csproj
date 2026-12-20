@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Mailien.Data.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Mailien.Domain\Mailien.Domain.csproj" />
+    <ProjectReference Include="..\..\src\Mailien.Data\Mailien.Data.csproj" />
+    <ProjectReference Include="..\..\src\Mailien.Query\Mailien.Query.csproj" />
+    <ProjectReference Include="..\..\src\Mailien.Crypto\Mailien.Crypto.csproj" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+</Project>

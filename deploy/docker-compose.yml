@@ -1,0 +1,50 @@
+name: mailien-cloud
+
+services:
+  mailien-api:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    image: ${MAILIEN_API_IMAGE:-malleable-mailen-api:latest}
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,size=64m
+    mem_limit: 384m
+    pids_limit: 192
+    env_file:
+      - .env
+    environment:
+      ENABLE_WEB_UI: "${ENABLE_WEB_UI:-false}"
+    healthcheck:
+      test: ["CMD", "dotnet", "/app/Mailien.Server.dll", "--healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - default
+      - postgres
+    labels:
+      - traefik.enable=true
+      - traefik.docker.network=mailien-cloud_default
+      - traefik.http.routers.mailien-api.rule=Host(`mailien-api.caballus.tech`)
+      - traefik.http.routers.mailien-api.entrypoints=websecure
+      - traefik.http.routers.mailien-api.tls.certresolver=letsencrypt
+      - traefik.http.routers.mailien-api.middlewares=mailien-api-headers@docker,mailien-ratelimit@docker
+      - traefik.http.services.mailien-api.loadbalancer.server.port=8080
+      - traefik.http.services.mailien-api.loadbalancer.healthcheck.path=/healthz
+      - traefik.http.services.mailien-api.loadbalancer.healthcheck.interval=15s
+      - traefik.http.middlewares.mailien-api-headers.headers.referrerPolicy=no-referrer
+      - traefik.http.middlewares.mailien-ratelimit.ratelimit.average=60
+      - traefik.http.middlewares.mailien-ratelimit.ratelimit.burst=120
+
+networks:
+  default:
+  postgres:
+    external: true
+    name: pg-mailien

@@ -1,0 +1,168 @@
+@inject WorkspaceStateService State
+
+@if (Node is not null && MatchesBreakpoint(Node.Breakpoint))
+{
+    if (Node.Children.Count > 0)
+    {
+        var layoutType = (Node.Type ?? "stack").ToLowerInvariant();
+        var direction = string.Equals(Node.Direction, "vertical", StringComparison.OrdinalIgnoreCase) ? "vertical" : "horizontal";
+        var visibleChildren = Node.Children.Where(c => MatchesBreakpoint(c.Breakpoint)).ToList();
+
+        switch (layoutType)
+        {
+            case "split":
+                <div class="mln-layout mln-split mln-split-@direction" data-layout-type="split">
+                    @foreach (var child in visibleChildren)
+                    {
+                        <div class="mln-split-pane" style="@BuildPaneStyle(child)">
+                            <SpecNode Node="@child" />
+                        </div>
+                    }
+                </div>
+                break;
+
+            case "stack":
+                <div class="mln-layout mln-stack" data-layout-type="stack">
+                    @foreach (var child in visibleChildren)
+                    {
+                        <div class="mln-stack-item" style="@BuildPaneStyle(child)">
+                            <SpecNode Node="@child" />
+                        </div>
+                    }
+                </div>
+                break;
+
+            case "grid":
+                var columns = WidgetHelpers.GetInt(Node.Props, "columns", 0);
+                var gridStyle = columns > 0
+                    ? $"grid-template-columns: repeat({columns}, minmax(0, 1fr));"
+                    : "grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));";
+                <div class="mln-layout mln-grid" style="@gridStyle" data-layout-type="grid">
+                    @foreach (var child in visibleChildren)
+                    {
+                        <div class="mln-grid-item" style="@BuildPaneStyle(child)">
+                            <SpecNode Node="@child" />
+                        </div>
+                    }
+                </div>
+                break;
+
+            case "tabs":
+                if (_activeTabIndex >= visibleChildren.Count)
+                {
+                    _activeTabIndex = 0;
+                }
+                <div class="mln-layout mln-tabs" data-layout-type="tabs">
+                    <div class="mln-tab-bar" role="tablist">
+                        @for (int i = 0; i < visibleChildren.Count; i++)
+                        {
+                            var idx = i;
+                            var label = GetChildTabTitle(visibleChildren[idx], idx);
+                            <button type="button"
+                                    role="tab"
+                                    aria-selected="@(idx == _activeTabIndex)"
+                                    class="mln-tab-btn @(idx == _activeTabIndex ? "active" : "")"
+                                    @onclick="() => _activeTabIndex = idx">
+                                @label
+                            </button>
+                        }
+                    </div>
+                    <div class="mln-tab-content">
+                        @if (visibleChildren.Count > 0)
+                        {
+                            <SpecNode Node="@visibleChildren[_activeTabIndex]" />
+                        }
+                    </div>
+                </div>
+                break;
+
+            case "drawer":
+                var position = WidgetHelpers.GetString(Node.Props, "position", "right");
+                var drawerTitle = WidgetHelpers.GetString(Node.Props, "title", "Drawer");
+                <div class="mln-layout mln-drawer mln-drawer-@position @(_drawerOpen ? "open" : "collapsed")" data-layout-type="drawer">
+                    <button type="button" class="mln-drawer-toggle" @onclick="() => _drawerOpen = !_drawerOpen">
+                        @(_drawerOpen ? $"Hide {drawerTitle}" : $"Open {drawerTitle}")
+                    </button>
+                    @if (_drawerOpen)
+                    {
+                        <div class="mln-drawer-body">
+                            @foreach (var child in visibleChildren)
+                            {
+                                <SpecNode Node="@child" />
+                            }
+                        </div>
+                    }
+                </div>
+                break;
+
+            default:
+                <div class="mln-layout mln-stack" data-layout-type="@layoutType">
+                    @foreach (var child in visibleChildren)
+                    {
+                        <SpecNode Node="@child" />
+                    }
+                </div>
+                break;
+        }
+    }
+    else if (!string.IsNullOrWhiteSpace(Node.Component))
+    {
+        if (UiComponentRegistry.TryResolve(Node.Component, out var componentType) && componentType is not null)
+        {
+            <div class="mln-widget-host" data-component="@Node.Component">
+                <DynamicComponent Type="@componentType" Parameters="@UiComponentRegistry.BuildParameters(Node.Props)" />
+            </div>
+        }
+        else
+        {
+            <div class="mln-empty-card mln-error-card">
+                <strong>Unknown component:</strong> @Node.Component
+            </div>
+        }
+    }
+}
+
+@code {
+    [Parameter] public LayoutNode? Node { get; set; }
+
+    private int _activeTabIndex;
+    private bool _drawerOpen = true;
+    private LayoutNode? _initializedNode;
+
+    protected override void OnParametersSet()
+    {
+        if (!ReferenceEquals(_initializedNode, Node))
+        {
+            _initializedNode = Node;
+            _activeTabIndex = 0;
+            _drawerOpen = WidgetHelpers.GetBool(Node?.Props, "defaultOpen", true);
+        }
+    }
+
+    private bool MatchesBreakpoint(string? breakpoint)
+    {
+        if (string.IsNullOrWhiteSpace(breakpoint) || string.Equals(breakpoint, "all", StringComparison.OrdinalIgnoreCase))
+            return true;
+        return string.Equals(breakpoint, State.Breakpoint, StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static string BuildPaneStyle(LayoutNode child)
+    {
+        var parts = new List<string>(2);
+        if (child.Ratio is { } ratio && ratio > 0)
+            parts.Add($"flex: {ratio.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture)} 1 0");
+        if (child.MinWidth is { } minWidth && minWidth > 0)
+            parts.Add($"min-width: {minWidth}px");
+        return string.Join("; ", parts);
+    }
+
+    private static string GetChildTabTitle(LayoutNode child, int index)
+    {
+        var title = WidgetHelpers.GetString(child.Props, "title");
+        if (!string.IsNullOrWhiteSpace(title))
+            return title;
+        if (!string.IsNullOrWhiteSpace(child.Component))
+            return child.Component!;
+        return $"Tab {index + 1}";
+    }
+}

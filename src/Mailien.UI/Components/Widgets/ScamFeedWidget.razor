@@ -1,0 +1,88 @@
+@implements IDisposable
+@inject IMailienUiDataAdapter Data
+@inject WorkspaceStateService State
+
+<section class="mln-pane mln-scam-feed" aria-label="Scam Shield Feed">
+    <div class="mln-pane-header">
+        <span>Scam Shield</span>
+        <span class="mln-chip mln-chip-danger">@_alerts.Count flagged</span>
+    </div>
+    <div class="mln-pane-body">
+        @if (_alerts.Count == 0)
+        {
+            <div class="mln-empty-card">No flagged messages above score @_minScore.</div>
+        }
+        else
+        {
+            @foreach (var alert in _alerts)
+            {
+                <article class="mln-scam-card" @onclick="() => State.SelectThread(alert.ThreadId)">
+                    <div class="mln-thread-row-top">
+                        <strong>@alert.SenderName</strong>
+                        <span class="mln-chip mln-chip-danger">Score @alert.LocalScore</span>
+                    </div>
+                    <div class="mln-muted mln-small">@alert.SenderEmail · Domain age: @(alert.DomainAgeDays >= 0 ? $"{alert.DomainAgeDays}d" : "unknown")</div>
+                    <div class="mln-thread-subject">@alert.Subject</div>
+                    @if (!string.IsNullOrWhiteSpace(alert.AiSummary))
+                    {
+                        <div class="mln-small mln-ai-summary">
+                            <strong>AI (@alert.AiVerdict):</strong> @alert.AiSummary
+                        </div>
+                    }
+                    @if (alert.Flags.Count > 0)
+                    {
+                        <div class="mln-tag-row">
+                            @foreach (var flag in alert.Flags)
+                            {
+                                <span class="mln-chip">@flag</span>
+                            }
+                        </div>
+                    }
+                    <div class="mln-action-row" @onclick:stopPropagation="true">
+                        <button type="button" class="mln-btn mln-btn-sm" @onclick='() => MarkVerdictAsync(alert.MessageId, "safe")'>Mark safe</button>
+                        <button type="button" class="mln-btn mln-btn-sm mln-btn-danger" @onclick='() => MarkVerdictAsync(alert.MessageId, "scam")'>Confirm scam</button>
+                    </div>
+                </article>
+            }
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+    private IReadOnlyList<UiScamAlertView> _alerts = [];
+    private int _minScore = 25;
+    private bool _includeTrusted;
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.DataChanged += OnDataChanged;
+        _minScore = WidgetHelpers.GetInt(Props, "minScore", 25);
+        _includeTrusted = WidgetHelpers.GetBool(Props, "includeTrusted", false);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _alerts = await Data.GetScamAlertsAsync(_minScore, _includeTrusted);
+    }
+
+    private async Task MarkVerdictAsync(string messageId, string verdict)
+    {
+        await Data.SetScamVerdictAsync(messageId, verdict);
+        State.Notify($"Marked message as '{verdict}'.");
+        State.RaiseDataChanged();
+    }
+
+    private void OnDataChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose() => State.DataChanged -= OnDataChanged;
+}

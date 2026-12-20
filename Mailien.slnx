@@ -1,0 +1,27 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Mailien.Domain/Mailien.Domain.csproj" />
+    <Project Path="src/Mailien.Specs/Mailien.Specs.csproj" />
+    <Project Path="src/Mailien.Scripting/Mailien.Scripting.csproj" />
+    <Project Path="src/Mailien.AI/Mailien.AI.csproj" />
+    <Project Path="src/Mailien.Data/Mailien.Data.csproj" />
+    <Project Path="src/Mailien.Query/Mailien.Query.csproj" />
+    <Project Path="src/Mailien.Crypto/Mailien.Crypto.csproj" />
+    <Project Path="src/Mailien.Providers/Mailien.Providers.csproj" />
+    <Project Path="src/Mailien.Intelligence/Mailien.Intelligence.csproj" />
+    <Project Path="src/Mailien.Mcp/Mailien.Mcp.csproj" />
+    <Project Path="src/Mailien.UI/Mailien.UI.csproj" />
+    <Project Path="src/Mailien.Desktop/Mailien.Desktop.csproj" />
+    <Project Path="src/Mailien.Server/Mailien.Server.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Mailien.Specs.Tests/Mailien.Specs.Tests.csproj" />
+    <Project Path="tests/Mailien.Scripting.Tests/Mailien.Scripting.Tests.csproj" />
+    <Project Path="tests/Mailien.Data.Tests/Mailien.Data.Tests.csproj" />
+    <Project Path="tests/Mailien.Providers.Tests/Mailien.Providers.Tests.csproj" />
+    <Project Path="tests/Mailien.Mcp.Tests/Mailien.Mcp.Tests.csproj" />
+    <Project Path="tests/Mailien.UI.Tests/Mailien.UI.Tests.csproj" />
+    <Project Path="tests/Mailien.Server.Tests/Mailien.Server.Tests.csproj" />
+    <Project Path="tests/Mailien.Server.Phase4.Tests/Mailien.Server.Phase4.Tests.csproj" />
+  </Folder>
+</Solution>

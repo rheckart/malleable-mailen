@@ -1,0 +1,114 @@
+# Malleable Mailien
+
+A malleable, cross-platform, AI-sculptable communication platform built on **.NET 11 / C#**.
+
+All four phases are implemented and integrated in this repository:
+- **Phase 1:** Declarative workspace specs, defense-in-depth Roslyn C# scripting sandbox, AI-assisted workspace sculpting, and a wire-compatible ASP.NET Core replacement for the Go `mailien-api` cloud server.
+- **Phase 2:** Local SQLite data store (WAL, FTS5, JSON1 annotations, immutable `spec_revisions`), parameterized query compiler, wire-compatible E2EE crypto (`XChaCha20-Poly1305` + `Argon2id` + `HKDF-SHA256` + Crockford recovery key), Fastmail JMAP / Gmail API / IMAP-SMTP / CalDAV / CardDAV providers, Scam Shield + AngleSharp HTML sanitizer + Domain Intel + first-party inspectable Lenses, and full JSON-RPC 2.0 MCP server.
+- **Phase 3:** Shared Blazor RCL (`Mailien.UI`) with all 13 dynamic widgets, Spec Time-Machine undo/redo, Inspect/Fork Lens modal, responsive desktop/mobile layout, sandboxed `iframe` email reader, `Photino.Blazor` Linux desktop host (`Mailien.Desktop`) with live Omarchy theme watching, optional hosted Web UI (`ENABLE_WEB_UI=true`), and .NET MAUI Blazor Hybrid mobile scaffold (`Mailien.Mobile`).
+- **Phase 4:** Always-on server-side `run_on: server` automations (sandboxed + capability-checked), scheduled sends/snooze/cron digests, and hosted remote MCP (`/mcp`) with scoped `mlm_` bearer tokens and metadata-only audit logging.
+
+## Two-Tier Malleability Architecture
+
+- **Tier A — AOT / Mobile-Safe Declarative Runtime (`Mailien.Domain`, `Mailien.Specs`, `Mailien.Data`, `Mailien.Query`, `Mailien.Crypto`)**:
+  Responsive YAML/JSON `WorkspaceSpec` layouts (desktop + mobile), perspectives, keymaps, declarative rules, regex-based Lenses, card templates, and MCP exports. Runs everywhere including iOS (no JIT required).
+- **Tier B — Sandboxed Roslyn C# Runtime (`Mailien.Scripting`)**:
+  Optional C# rule and extractor scripts compiled at runtime with a strict syntax walker, positive `(Namespace, TypeName)` semantic allowlist, loop/lambda budget rewriter, 100 ms regex timeout wrapper, collectible `AssemblyLoadContext`, mechanical capability inference, and a read-only Inbox Simulator. Runs on Desktop JIT and Server.
+
+## Solution Layout
+
+```text
+Mailien.slnx
+├── src/
+│   ├── Mailien.Domain/        # Zero-dependency immutable records, Phase 4 models & contracts (AOT-safe)
+│   ├── Mailien.Specs/         # WorkspaceSpec schema, YAML/JSON codec, ComponentRegistry, validator
+│   ├── Mailien.Scripting/     # Roslyn sandbox, declarative evaluator, InboxSimulator
+│   ├── Mailien.AI/            # Microsoft.Extensions.AI clients, ScamShield analyzer, Spec Sculptor
+│   ├── Mailien.Data/          # SQLite WAL/FTS5/JSON1 LocalDbStore, immutable spec_revisions, 14-key sync
+│   ├── Mailien.Query/         # Parameterized MailienQueryParser, SqliteQueryCompiler, ReactiveQueryService
+│   ├── Mailien.Crypto/        # BouncyCastle Argon2id + HKDF + XChaCha20-Poly1305 E2EE & CloudSyncClient
+│   ├── Mailien.Providers/     # JMAP, Gmail API/PKCE, IMAP/SMTP, CalDAV, CardDAV, iCal, vCard, DemoSeed, SyncEngine
+│   ├── Mailien.Intelligence/  # HtmlEmailSanitizer, DomainIntelChecker, ScamShieldEngine, LensRuntime & built-ins
+│   ├── Mailien.Mcp/           # JSON-RPC 2.0 MCP server (31 core + 4 sculpting + dynamic exports), Stdio/Unix/HTTP
+│   ├── Mailien.UI/            # Blazor RCL with MalleableShell, SpecNode, all 13 widgets, starter packs, CSS
+│   ├── Mailien.Desktop/       # Photino.Blazor Linux desktop host, OmarchyThemeWatcher, D-Bus bridge, --mcp/--demo
+│   ├── Mailien.Server/        # ASP.NET Core (.NET 11) cloud API, Phase 4 automations/jobs/MCP, optional Web UI
+│   └── Mailien.Mobile/        # .NET MAUI Blazor Hybrid scaffold (net11.0-android;net11.0-ios; excluded from .slnx)
+├── packs/                     # Starter packs (classic-omamail, hey-screener, dev-triage, finance-receipts)
+├── deploy/                    # Multi-stage Dockerfile, Traefik & self-hosted Compose files
+└── tests/
+    ├── Mailien.Specs.Tests/
+    ├── Mailien.Scripting.Tests/
+    ├── Mailien.Data.Tests/
+    ├── Mailien.Providers.Tests/
+    ├── Mailien.Mcp.Tests/
+    ├── Mailien.UI.Tests/
+    ├── Mailien.Server.Tests/
+    └── Mailien.Server.Phase4.Tests/
+```
+
+## Build & Test
+
+Requires .NET SDK 11 (`global.json`).
+
+```sh
+dotnet build Mailien.slnx -c Release
+dotnet test Mailien.slnx -c Release --no-build --logger "console;verbosity=minimal"
+```
+
+## Desktop & MCP CLI
+
+```sh
+# Launch Photino.Blazor desktop shell seeded with realistic demo mail/calendar/contacts/scam data
+dotnet run --project src/Mailien.Desktop -- --demo
+
+# Start minimized for tray/background operation
+dotnet run --project src/Mailien.Desktop -- --background
+
+# Run stdio JSON-RPC 2.0 MCP server (31 core tools + 4 sculpting tools + dynamic WorkspaceSpec exports)
+# Diagnostic/audit metadata goes strictly to stderr; stdout carries only JSON-RPC frames.
+dotnet run --project src/Mailien.Desktop -- --mcp --demo
+```
+
+MCP policy flags (`mcp_allow_send`, `mcp_allow_permanent_delete`) default to `false` (least privilege).
+
+## Server Endpoints
+
+Wire-compatible with Mailien Desktop v0.7.x:
+- `GET /healthz`, `GET /readyz` (plus `--healthcheck` CLI probe)
+- `POST /v1/auth/start`, `POST /v1/auth/verify`, `POST /v1/auth/refresh`, `POST /v1/auth/logout`, `GET /v1/auth/me`
+- `POST /v1/billing/checkout`, `POST /v1/billing/portal`, `POST /v1/webhooks/stripe` (`501 billing_disabled` in `SELF_HOSTED=true`)
+- `POST /v1/ai/scam-check` (16 KB cap, 24h verdict dedupe cache, monthly quota, Gemini → OpenRouter fallback)
+- `GET /v1/sync`, `POST /v1/sync`, `DELETE /v1/sync` (XChaCha20-Poly1305 E2EE snapshot + delta sync, schema v1 & v2)
+
+Malleable & Phase 4 endpoints:
+- `POST /v1/ai/sculpt` — zero-email-content workspace spec sculpting with Roslyn diagnostic self-healing loop
+- `GET /v1/packs`, `GET /v1/packs/{slug}`, `POST /v1/packs`, `DELETE /v1/packs/{slug}` — pack registry with verified capability manifests
+- `GET /v1/automations/spec`, `PUT /v1/automations/spec`, `POST /v1/automations/evaluate` — sandboxed `run_on: server` automations
+- `POST /v1/jobs/schedule`, `GET /v1/jobs`, `DELETE /v1/jobs/{id}` — scheduled sends, snooze wakeups, and cron digests
+- `POST /v1/mcp/tokens`, `GET /v1/mcp/tokens`, `DELETE /v1/mcp/tokens/{id}`, `GET /v1/mcp/audit` — scoped `mlm_` tokens and metadata-only audit log
+- `POST /mcp` — hosted Streamable HTTP MCP endpoint (accepts `mlm_` token or Ed25519 JWT)
+- Optional hosted Web UI: set `ENABLE_WEB_UI=true` (defaults to `false`) to serve the interactive Blazor Server `MalleableShell` at `/`.
+
+## Self-Hosting
+
+```sh
+cd deploy
+cp .env.selfhost.example .env   # set POSTGRES_PASSWORD and ALLOWED_EMAILS (optional: ENABLE_WEB_UI=true)
+docker compose -f docker-compose.selfhost.yml up -d
+```
+
+## Mobile Build (`Mailien.Mobile`)
+
+`Mailien.Mobile` is intentionally excluded from `Mailien.slnx` so Linux CI/dev environments do not need Android/iOS workloads installed. On a machine with `.NET MAUI` workloads:
+
+```sh
+# Install MAUI workloads once
+dotnet workload install maui-android maui-ios
+
+# Android APK/AAB
+dotnet build src/Mailien.Mobile/Mailien.Mobile.csproj -f net11.0-android -c Release
+
+# iOS (macOS with Xcode required)
+dotnet build src/Mailien.Mobile/Mailien.Mobile.csproj -f net11.0-ios -c Release
+```

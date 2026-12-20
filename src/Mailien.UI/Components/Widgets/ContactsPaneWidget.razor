@@ -1,0 +1,76 @@
+@implements IDisposable
+@inject IMailienUiDataAdapter Data
+@inject WorkspaceStateService State
+
+<section class="mln-pane mln-contacts-pane" aria-label="Contacts">
+    <div class="mln-pane-header">
+        <span>Contacts</span>
+        <span class="mln-muted">@_contacts.Count</span>
+    </div>
+    <div class="mln-pane-body">
+        <input class="mln-input"
+               placeholder="Filter contacts..."
+               value="@_filter"
+               @oninput="OnFilterChanged" />
+        <div class="mln-contact-list">
+            @foreach (var contact in _contacts)
+            {
+                <div class="mln-contact-card">
+                    <div class="mln-contact-name">@contact.DisplayName</div>
+                    <div class="mln-muted mln-small">@string.Join(", ", contact.Emails)</div>
+                    @if (!string.IsNullOrWhiteSpace(contact.Organization))
+                    {
+                        <div class="mln-small">@contact.Organization</div>
+                    }
+                    @if (contact.Groups.Count > 0)
+                    {
+                        <div class="mln-tag-row">
+                            @foreach (var g in contact.Groups)
+                            {
+                                <span class="mln-chip">@g</span>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+    private IReadOnlyList<UiContactView> _contacts = [];
+    private string _filter = string.Empty;
+    private string? _group;
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.DataChanged += OnDataChanged;
+        _group = WidgetHelpers.GetString(Props, "group");
+        _filter = WidgetHelpers.GetString(Props, "query");
+        await LoadAsync();
+    }
+
+    private async Task OnFilterChanged(ChangeEventArgs e)
+    {
+        _filter = e.Value?.ToString() ?? string.Empty;
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _contacts = await Data.GetContactsAsync(_filter, string.IsNullOrWhiteSpace(_group) ? null : _group);
+    }
+
+    private void OnDataChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose() => State.DataChanged -= OnDataChanged;
+}

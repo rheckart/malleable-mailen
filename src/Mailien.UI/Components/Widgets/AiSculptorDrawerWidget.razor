@@ -1,0 +1,201 @@
+@implements IDisposable
+@inject IServiceProvider Services
+@inject IMailienUiDataAdapter Data
+@inject WorkspaceStateService State
+
+<section class="mln-pane mln-sculptor" aria-label="AI Workspace Sculptor">
+    <div class="mln-pane-header">
+        <span>AI Sculptor</span>
+        <span class="mln-muted mln-small">@State.ActiveSpec.Metadata.Name</span>
+    </div>
+    <div class="mln-pane-body mln-sculptor-body">
+        <label class="mln-field-label" for="mln-sculpt-prompt">Describe the change you want</label>
+        <textarea id="mln-sculpt-prompt"
+                  class="mln-textarea"
+                  rows="3"
+                  placeholder="e.g. Add a Kanban perspective for urgent tickets, or highlight receipts over $100..."
+                  @bind="_prompt"></textarea>
+
+        <div class="mln-action-row">
+            <button type="button"
+                    class="mln-btn mln-btn-accent"
+                    disabled="@_running"
+                    @onclick="ProposeChangeAsync">
+                @(_running ? "Sculpting..." : "Preview Change")
+            </button>
+            <button type="button"
+                    class="mln-btn"
+                    disabled="@(!State.CanUndo)"
+                    @onclick="UndoLast">
+                Undo Spec
+            </button>
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(_error))
+        {
+            <div class="mln-error-box" role="alert">@_error</div>
+        }
+
+        @if (_result is { Success: true })
+        {
+            <div class="mln-sculpt-preview">
+                <div class="mln-section-label">Proposed Diff</div>
+                <p class="mln-small">@_result.DiffSummary</p>
+
+                @if (_simulation is not null)
+                {
+                    <div class="mln-dry-run">
+                        <div class="mln-section-label">Dry-Run Simulation</div>
+                        <div class="mln-small">
+                            Evaluated <strong>@_simulation.Results.Count</strong> emails in <strong>@_simulation.ElapsedMs.ToString("0.0") ms</strong>:
+                            <strong>@_matchedRuleCount</strong> rule matches,
+                            <strong>@_annotationCount</strong> extracted annotations.
+                        </div>
+                        @if (_simulation.RuntimeErrors.Count > 0)
+                        {
+                            <div class="mln-error-text">@_simulation.RuntimeErrors.Count runtime error(s) detected.</div>
+                        }
+                    </div>
+                }
+
+                @if (_result.Capabilities is { } caps)
+                {
+                    <div class="mln-tag-row">
+                        @foreach (var cap in caps.Reads)
+                        {
+                            <span class="mln-chip">@cap</span>
+                        }
+                        @foreach (var cap in caps.Writes)
+                        {
+                            <span class="mln-chip">@cap</span>
+                        }
+                        @foreach (var cap in caps.Actions)
+                        {
+                            <span class="mln-chip">@cap</span>
+                        }
+                        @if (caps.IsAotMobileSafe)
+                        {
+                            <span class="mln-chip mln-chip-accent">AOT-safe</span>
+                        }
+                    </div>
+                }
+
+                @if (_result.Warnings.Count > 0)
+                {
+                    <div class="mln-warning-box">
+                        @foreach (var w in _result.Warnings)
+                        {
+                            <div class="mln-small">@w</div>
+                        }
+                    </div>
+                }
+
+                <div class="mln-action-row">
+                    <button type="button" class="mln-btn mln-btn-accent" @onclick="ApplyProposal">Apply Change</button>
+                    <button type="button" class="mln-btn" @onclick="DiscardProposal">Discard</button>
+                </div>
+            </div>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+    private string _prompt = string.Empty;
+    private bool _running;
+    private string? _error;
+    private SculptResult? _result;
+    private SimulationReport? _simulation;
+    private int _matchedRuleCount;
+    private int _annotationCount;
+
+    protected override void OnInitialized()
+    {
+        State.Changed += OnStateChanged;
+    }
+
+    private async Task ProposeChangeAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_prompt))
+        {
+            _error = "Enter a workspace sculpting request first.";
+            return;
+        }
+
+        var chatClient = Services.GetService(typeof(IChatClient)) as IChatClient;
+        if (chatClient is null)
+        {
+            _error = "No AI provider configured. Register an IChatClient to enable natural-language sculpting.";
+            return;
+        }
+
+        _error = null;
+        _result = null;
+        _simulation = null;
+        _running = true;
+        try
+        {
+            var sculptor = new WorkspaceSculptorService(chatClient);
+            var res = await sculptor.SculptAsync(new SculptRequest(State.ActiveSpecYaml, _prompt));
+            _result = res;
+
+            if (!res.Success || string.IsNullOrWhiteSpace(res.ProposedSpecYaml))
+            {
+                _error = res.Diagnostics.Count > 0
+                    ? string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}"))
+                    : "Sculptor failed to produce a valid WorkspaceSpec.";
+                return;
+            }
+
+            var candidateSpec = WorkspaceSpecCodec.DeserializeYaml(res.ProposedSpecYaml);
+            var sample = await Data.GetSimulationSampleAsync();
+            var simulator = new InboxSimulator();
+            _simulation = simulator.Simulate(candidateSpec, sample, DateTimeOffset.UtcNow);
+            _matchedRuleCount = _simulation.Results.Sum(r => r.MatchedRules.Count);
+            _annotationCount = _simulation.Results.Sum(r => r.ExtractedAnnotations.Count);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _running = false;
+        }
+    }
+
+    private void ApplyProposal()
+    {
+        if (_result?.ProposedSpecYaml is null)
+            return;
+
+        var summary = string.IsNullOrWhiteSpace(_result.DiffSummary) ? "Applied AI sculpted change" : _result.DiffSummary!;
+        var validation = State.ApplySpecYaml(_result.ProposedSpecYaml, summary, source: "ai-sculptor");
+        if (!validation.IsValid)
+        {
+            _error = string.Join("; ", validation.Errors.Select(e => e.Message));
+            return;
+        }
+
+        _result = null;
+        _simulation = null;
+        _prompt = string.Empty;
+    }
+
+    private void DiscardProposal()
+    {
+        _result = null;
+        _simulation = null;
+        _error = null;
+    }
+
+    private void UndoLast()
+    {
+        State.Undo();
+    }
+
+    private void OnStateChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => State.Changed -= OnStateChanged;
+}

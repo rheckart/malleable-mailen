@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.Razor">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <RootNamespace>Mailien.Desktop</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Mailien.UI\Mailien.UI.csproj" />
+    <ProjectReference Include="..\Mailien.Domain\Mailien.Domain.csproj" />
+    <ProjectReference Include="..\Mailien.Specs\Mailien.Specs.csproj" />
+    <ProjectReference Include="..\Mailien.Scripting\Mailien.Scripting.csproj" />
+    <ProjectReference Include="..\Mailien.AI\Mailien.AI.csproj" />
+    <ProjectReference Include="..\Mailien.Data\Mailien.Data.csproj" />
+    <ProjectReference Include="..\Mailien.Query\Mailien.Query.csproj" />
+    <ProjectReference Include="..\Mailien.Crypto\Mailien.Crypto.csproj" />
+    <ProjectReference Include="..\Mailien.Providers\Mailien.Providers.csproj" />
+    <ProjectReference Include="..\Mailien.Intelligence\Mailien.Intelligence.csproj" />
+    <ProjectReference Include="..\Mailien.Mcp\Mailien.Mcp.csproj" />
+    <PackageReference Include="Photino.Blazor" />
+    <PackageReference Include="Tmds.DBus.Protocol" />
+  </ItemGroup>
+</Project>

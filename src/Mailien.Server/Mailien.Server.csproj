@@ -1,0 +1,21 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <PropertyGroup>
+    <RootNamespace>Mailien.Server</RootNamespace>
+    <AssemblyName>Mailien.Server</AssemblyName>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Mailien.Domain\Mailien.Domain.csproj" />
+    <ProjectReference Include="..\Mailien.Specs\Mailien.Specs.csproj" />
+    <ProjectReference Include="..\Mailien.Scripting\Mailien.Scripting.csproj" />
+    <ProjectReference Include="..\Mailien.AI\Mailien.AI.csproj" />
+    <ProjectReference Include="..\Mailien.UI\Mailien.UI.csproj" />
+    <PackageReference Include="Npgsql" />
+    <PackageReference Include="Stripe.net" />
+    <PackageReference Include="BouncyCastle.Cryptography" />
+    <PackageReference Include="Cronos" />
+    <PackageReference Include="MailKit" />
+  </ItemGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="Migrations\*.sql" />
+  </ItemGroup>
+</Project>

@@ -1,0 +1,64 @@
+@implements IDisposable
+@inject IMailienUiDataAdapter Data
+@inject WorkspaceStateService State
+
+<section class="mln-pane mln-kanban" aria-label="Kanban Board">
+    <div class="mln-pane-header">
+        <span>Workflow Board</span>
+    </div>
+    <div class="mln-pane-body mln-kanban-cols">
+        @foreach (var col in _columns)
+        {
+            var items = _columnItems.TryGetValue(col.Title, out var list) ? list : [];
+            <div class="mln-kanban-col">
+                <div class="mln-kanban-col-head">
+                    <strong>@col.Title</strong>
+                    <span class="mln-badge">@items.Count</span>
+                </div>
+                <div class="mln-kanban-col-body">
+                    @foreach (var item in items)
+                    {
+                        <div class="mln-kanban-card" role="button" tabindex="0" @onclick="() => State.SelectThread(item.Id)">
+                            <div class="mln-thread-sender">@item.SenderName</div>
+                            <div class="mln-small"><strong>@item.Subject</strong></div>
+                            <div class="mln-muted mln-small">@item.Snippet</div>
+                        </div>
+                    }
+                </div>
+            </div>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+    private IReadOnlyList<WidgetHelpers.KanbanColumnConfig> _columns = [];
+    private Dictionary<string, IReadOnlyList<UiThreadSummary>> _columnItems = new(StringComparer.Ordinal);
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.DataChanged += OnDataChanged;
+        _columns = WidgetHelpers.GetKanbanColumns(Props);
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        var map = new Dictionary<string, IReadOnlyList<UiThreadSummary>>(StringComparer.Ordinal);
+        foreach (var col in _columns)
+            map[col.Title] = await Data.QueryThreadsAsync(col.Query);
+        _columnItems = map;
+    }
+
+    private void OnDataChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose() => State.DataChanged -= OnDataChanged;
+}

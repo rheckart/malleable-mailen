@@ -1,0 +1,125 @@
+specVersion: 1
+metadata:
+  name: Dev Triage & Incidents
+  slug: dev-triage
+  description: Built for engineers handling GitHub PRs, CI noise, and production outage alerts with custom Roslyn rules and MCP exports.
+  version: 1.0.0
+  author: Mailien
+  tags:
+    - engineering
+    - github
+    - incidents
+    - roslyn
+theme:
+  source: omarchy
+  density: compact
+  fontScale: 0.95
+perspectives:
+  - id: triage
+    title: Dev Triage
+    icon: terminal
+    shortcut: Ctrl+1
+    layout:
+      type: split
+      direction: horizontal
+      children:
+        - component: QueryThreadList
+          ratio: 2
+          minWidth: 280
+          props:
+            query: in:inbox
+            title: Engineering Inbox
+            showChips: true
+        - component: ThreadReader
+          ratio: 4
+          minWidth: 360
+          props:
+            showLenses: true
+        - component: CorrespondentDossier
+          ratio: 1
+          minWidth: 220
+          props:
+            showMeetings: true
+            showDomainIntel: true
+  - id: security
+    title: Scam & Alerts
+    icon: shield
+    shortcut: Ctrl+2
+    layout:
+      type: split
+      direction: horizontal
+      children:
+        - component: ScamFeed
+          ratio: 2
+          props:
+            minScore: 25
+        - component: ThreadReader
+          ratio: 3
+rules:
+  - id: wake-for-outages
+    name: Wake me for critical outages
+    enabled: true
+    on: message.received
+    runOn: both
+    script: |
+      Message.Subject.Contains("Critical", StringComparison.OrdinalIgnoreCase) &&
+      (Message.FromDomain.Contains("pagerduty") || Message.Subject.Contains("OUTAGE", StringComparison.OrdinalIgnoreCase))
+    then:
+      - type: label
+        params:
+          label: Outages
+      - type: notify_urgent
+  - id: auto-archive-merged-prs
+    name: Auto-archive merged GitHub PR notifications
+    enabled: true
+    on: message.received
+    runOn: both
+    script: |
+      if (Message.FromDomain == "github.com" && Regex.IsMatch(Message.BodyText, @"Merged #\d+"))
+      {
+          Actions.AddLabel("GitHub/Merged").MarkRead().Archive();
+      }
+  - id: risky-new-domain-archive
+    name: Flag newly registered domains sending ZIP or HTML attachments
+    enabled: true
+    on: message.received
+    runOn: both
+    script: |
+      if (Domain.AgeDays >= 0 && Domain.AgeDays < 14 && Message.Attachments.Any(a => a.Ext == ".zip" || a.Ext == ".html"))
+      {
+          Actions.AddScamScore(60, "Newly registered domain with archive or HTML attachment").EscalateToAi();
+      }
+lenses:
+  - id: github-pr
+    name: GitHub PR Status
+    description: Extracts repository and PR number from GitHub notifications.
+    annotationNamespace: dev.github_pr
+    matchQuery: from:github.com
+    extractorScript: |
+      var prNum = Regex.MatchGroup(Message.Subject, @"#(\d+)", 1);
+      if (!string.IsNullOrEmpty(prNum))
+      {
+          Extract.Set("prNumber", prNum);
+          Extract.Set("merged", Regex.IsMatch(Message.BodyText, @"Merged #\d+"));
+      }
+    listChipTemplate: "PR #{{prNumber}}"
+    card:
+      title: "Pull Request #{{prNumber}}"
+      severity: info
+      fields:
+        - label: Merged
+          template: "{{merged}}"
+mcpExports:
+  - id: active-outages
+    kind: resource
+    name: active_outages
+    description: Returns currently open critical outage threads.
+    query: label:Outages unread:true
+    readOnly: true
+declaredCapabilities:
+  - read:domain_intel
+  - read:mail
+  - write:annotations
+  - write:mail_state
+  - write:scam_shield
+  - action:notify

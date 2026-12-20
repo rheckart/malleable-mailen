@@ -1,0 +1,77 @@
+@implements IDisposable
+@inject IMailienUiDataAdapter Data
+@inject WorkspaceStateService State
+
+<section class="mln-pane mln-calendar-pane" aria-label="Calendar">
+    <div class="mln-pane-header">
+        <span>Calendar (@_mode)</span>
+        <div class="mln-action-row">
+            @foreach (var mode in Modes)
+            {
+                <button type="button"
+                        class="mln-btn mln-btn-sm @(string.Equals(_mode, mode, StringComparison.OrdinalIgnoreCase) ? "mln-btn-accent" : "")"
+                        @onclick="() => _mode = mode">
+                    @mode
+                </button>
+            }
+        </div>
+    </div>
+    <div class="mln-pane-body">
+        @if (_events.Count == 0)
+        {
+            <div class="mln-empty-card">No upcoming events.</div>
+        }
+        else
+        {
+            var shown = _showDeduplicated ? _events.Where(e => !e.IsDuplicate).ToList() : _events;
+            <div class="mln-event-list">
+                @foreach (var evt in shown)
+                {
+                    <div class="mln-event-card">
+                        <div class="mln-event-time">@evt.Start.ToString("ddd, MMM d · HH:mm") — @evt.End.ToString("HH:mm")</div>
+                        <div class="mln-event-title">@evt.Title</div>
+                        <div class="mln-tag-row">
+                            <span class="mln-chip">@evt.CalendarName</span>
+                            @if (!string.IsNullOrWhiteSpace(evt.Location))
+                            {
+                                <span class="mln-chip">@evt.Location</span>
+                            }
+                            @if (evt.AttendeeEmails.Count > 0)
+                            {
+                                <span class="mln-muted mln-small">@string.Join(", ", evt.AttendeeEmails)</span>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+    private static readonly string[] Modes = ["day", "week", "month", "agenda"];
+    private IReadOnlyList<UiCalendarEventView> _events = [];
+    private string _mode = "month";
+    private bool _showDeduplicated = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.DataChanged += OnDataChanged;
+        _mode = WidgetHelpers.GetString(Props, "mode", "month");
+        _showDeduplicated = WidgetHelpers.GetBool(Props, "showDeduplicated", true);
+        _events = await Data.GetCalendarEventsAsync(_mode);
+    }
+
+    private void OnDataChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            _events = await Data.GetCalendarEventsAsync(_mode);
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose() => State.DataChanged -= OnDataChanged;
+}

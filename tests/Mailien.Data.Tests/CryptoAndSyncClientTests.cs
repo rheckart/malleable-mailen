@@ -1,0 +1,284 @@
+using System.Net;
+using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using Mailien.Crypto;
+using Mailien.Domain;
+using Xunit;
+
+namespace Mailien.Data.Tests;
+
+public sealed class CryptoAndSyncClientTests
+{
+    private static readonly DateTimeOffset T0 = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000);
+    private static readonly string TestUserId = "11111111-2222-3333-4444-555555555555";
+
+    private static SyncableStateSnapshot SampleSnapshot(string theme, DateTimeOffset ts, string packSlug = "dev-triage") => new()
+    {
+        SchemaVersion = SyncableStateSnapshot.SchemaVersionV2,
+        ExportedAtMs = ts.ToUnixTimeMilliseconds(),
+        ScamTrustedSenders = [new ScamTrustedSender("alice@example.com", ts)],
+        ScamBlockedEntries = [new ScamBlockedEntry("domain", "bad.test", "phish", ts, RemoteRuleId: "must-strip")],
+        RemoteImageAllowlist = [new RemoteImageAllowEntry("sender", "news@good.org", ts)],
+        ScamUserVerdicts = [new ScamUserVerdictEntry("m1", "t1", "acc-1", "safe", ts)],
+        Preferences = new Dictionary<string, string>
+        {
+            ["theme_mode"] = theme,
+            ["openai_api_key"] = "sk-NEVER-SYNC"
+        },
+        WorkspaceSpecs = [new SpecRevisionRecord("rev-1", "name: demo", "sha1", "user", "init", ts, IsActive: true)],
+        InstalledPacks = [new SyncedPackRef(packSlug, "1.0.0", "sha-p", true, ts)],
+        Keymaps = new Dictionary<string, string> { ["archive"] = "e" },
+        Annotations = [new AnnotationRecord("message", "m1", "receipt", """{"amount": 42}""", ts)]
+    };
+
+    [Fact]
+    public void RecoveryKey_GenerationAndCrockfordNormalization()
+    {
+        var key = CloudCrypto.GenerateRecoveryKey();
+        var groups = key.Split('-');
+        Assert.Equal(6, groups.Length);
+        Assert.All(groups, g => Assert.Equal(5, g.Length));
+        Assert.DoesNotContain('I', key);
+        Assert.DoesNotContain('L', key);
+        Assert.DoesNotContain('O', key);
+        Assert.DoesNotContain('U', key);
+
+        // Forgiving normalization: lowercase, spaces, no hyphens, O->0, I/L->1.
+        var canonical = "01234-56789-ABCDE-FGHJK-MNPQR-STVWX";
+        var messy = "o1234  i6789 lbcde-fghjk mnpqr stvwx";
+        Assert.Equal("01234-16789-1BCDE-FGHJK-MNPQR-STVWX", CloudCrypto.NormalizeRecoveryKeyOrPassphrase(messy));
+        Assert.Equal(canonical, CloudCrypto.NormalizeRecoveryKeyOrPassphrase(canonical.ToLowerInvariant().Replace("-", " ")));
+
+        // Arbitrary passphrases preserved verbatim (trimmed).
+        Assert.Equal("correct horse battery staple!", CloudCrypto.NormalizeRecoveryKeyOrPassphrase("  correct horse battery staple!  "));
+    }
+
+    [Fact]
+    public void KeyDerivation_AadAndDefaultParams()
+    {
+        var salt = CloudCrypto.GenerateSalt();
+        Assert.Equal(16, salt.Length);
+
+        var key1 = CloudCrypto.DeriveMasterKey("01234-56789-ABCDE-FGHJK-MNPQR-STVWX", salt, KdfParams.FastForTests);
+        var key2 = CloudCrypto.DeriveMasterKey("oI234 56789 abcde-fghjk mnpqr stvwx", salt, KdfParams.FastForTests);
+        // O->0 and I->1 match!
+        Assert.Equal(key1, key2);
+        Assert.Equal(32, key1.Length);
+
+        var encKey1 = CloudCrypto.DeriveEncryptionKey(key1);
+        var encKey2 = CloudCrypto.DeriveEncryptionKey(key2, Encoding.UTF8.GetBytes("mailien-sync-enc-v1"));
+        Assert.Equal(encKey1, encKey2);
+        Assert.Equal(32, encKey1.Length);
+
+        // Verify default 64 MiB Argon2id parameters execute cleanly once.
+        var defaultMsk = CloudCrypto.DeriveMasterKey("passphrase", salt, KdfParams.Default);
+        Assert.Equal(32, defaultMsk.Length);
+
+        Assert.Equal(
+            Encoding.UTF8.GetBytes("user-123|2|1|delta"),
+            CloudCrypto.BuildAad("user-123", 2, 1, "delta"));
+    }
+
+    [Fact]
+    public void SyncPayload_RoundTripTamperAndWrongAadDetection()
+    {
+        var salt = CloudCrypto.GenerateSalt();
+        var msk = CloudCrypto.DeriveMasterKey("my recovery passphrase", salt, KdfParams.FastForTests);
+        var snap = SampleSnapshot("dark", T0);
+
+        var (nonce, ct) = CloudCrypto.EncryptSyncPayload(msk, snap, TestUserId, 2, 1, "delta");
+        Assert.Equal(24, nonce.Length);
+        Assert.True(ct.Length > 16);
+
+        var dec = CloudCrypto.DecryptSyncPayload(msk, nonce, ct, TestUserId, 2, 1, "delta");
+        Assert.Equal("dark", dec.Preferences["theme_mode"]);
+        Assert.False(dec.Preferences.ContainsKey("openai_api_key"));
+        Assert.Null(Assert.Single(dec.ScamBlockedEntries).RemoteRuleId);
+        Assert.Equal("dev-triage", Assert.Single(dec.InstalledPacks).Slug);
+        Assert.Equal("rev-1", Assert.Single(dec.WorkspaceSpecs).Id);
+        Assert.Equal("e", dec.Keymaps["archive"]);
+        Assert.Equal("""{"amount": 42}""", Assert.Single(dec.Annotations).JsonPayload);
+
+        // Tampered ciphertext rejected.
+        var badCt = (byte[])ct.Clone();
+        badCt[0] ^= 0x01;
+        Assert.Throws<CryptographicException>(() =>
+            CloudCrypto.DecryptSyncPayload(msk, nonce, badCt, TestUserId, 2, 1, "delta"));
+
+        // Tampered nonce rejected.
+        var badNonce = (byte[])nonce.Clone();
+        badNonce[^1] ^= 0x80;
+        Assert.Throws<CryptographicException>(() =>
+            CloudCrypto.DecryptSyncPayload(msk, badNonce, ct, TestUserId, 2, 1, "delta"));
+
+        // Wrong AAD components all rejected.
+        Assert.Throws<CryptographicException>(() => CloudCrypto.DecryptSyncPayload(msk, nonce, ct, "other-user", 2, 1, "delta"));
+        Assert.Throws<CryptographicException>(() => CloudCrypto.DecryptSyncPayload(msk, nonce, ct, TestUserId, 1, 1, "delta"));
+        Assert.Throws<CryptographicException>(() => CloudCrypto.DecryptSyncPayload(msk, nonce, ct, TestUserId, 2, 2, "delta"));
+        Assert.Throws<CryptographicException>(() => CloudCrypto.DecryptSyncPayload(msk, nonce, ct, TestUserId, 2, 1, "snapshot"));
+    }
+
+    [Fact]
+    public void GzipDecompress_RejectsDecompressionBomb()
+    {
+        var bombPlain = new byte[2 * 1024 * 1024]; // 2 MiB of zeros compresses tiny
+        var gz = CloudCrypto.GzipCompress(bombPlain);
+        Assert.True(gz.Length < 10_000);
+
+        Assert.Throws<InvalidDataException>(() => CloudCrypto.GzipDecompress(gz, maxBytes: 64 * 1024));
+
+        var msk = CloudCrypto.DeriveMasterKey("pw", CloudCrypto.GenerateSalt(), KdfParams.FastForTests);
+        var (nonce, ct) = CloudCrypto.EncryptSyncPayloadJson(msk, bombPlain, TestUserId, 2, 1, "delta");
+        Assert.Throws<InvalidDataException>(() =>
+            CloudCrypto.DecryptSyncPayloadJson(msk, nonce, ct, TestUserId, 2, 1, "delta", maxDecompressedBytes: 64 * 1024));
+    }
+
+    [Fact]
+    public async Task CloudSyncClient_PullPushConflictMergeRetryAndCompaction()
+    {
+        var salt = CloudCrypto.GenerateSalt();
+        var msk = CloudCrypto.DeriveMasterKey("sync-test-secret", salt, KdfParams.FastForTests);
+        var deviceA = Guid.NewGuid();
+        var deviceB = Guid.NewGuid();
+        var remoteDelta = SampleSnapshot("dark", T0.AddMinutes(5), packSlug: "finance-receipts");
+        var (remoteNonce, remoteCt) = CloudCrypto.EncryptSyncPayload(msk, remoteDelta, TestUserId, 2, 1, "delta");
+
+        var requests = new List<(HttpMethod Method, string Path, JsonElement? Body)>();
+        var postCall = 0;
+
+        using var handler = new StubHttpMessageHandler(async req =>
+        {
+            JsonElement? body = null;
+            if (req.Content is not null)
+            {
+                var raw = await req.Content.ReadAsStringAsync();
+                body = JsonDocument.Parse(raw).RootElement.Clone();
+            }
+            requests.Add((req.Method, req.RequestUri!.PathAndQuery, body));
+
+            if (req.Method == HttpMethod.Get && req.RequestUri.PathAndQuery.StartsWith("/v1/sync", StringComparison.Ordinal))
+            {
+                return JsonResponse(HttpStatusCode.OK, new
+                {
+                    latest_seq = 5,
+                    key_version = 1,
+                    kdf_salt_b64 = Convert.ToBase64String(salt),
+                    snapshot = (object?)null,
+                    deltas = new[]
+                    {
+                        new
+                        {
+                            seq = 5,
+                            device_id = deviceB.ToString(),
+                            schema_version = 2,
+                            key_version = 1,
+                            alg = "xchacha20-poly1305",
+                            nonce_b64 = Convert.ToBase64String(remoteNonce),
+                            ciphertext_b64 = Convert.ToBase64String(remoteCt),
+                            created_at = T0.AddMinutes(5).ToUnixTimeMilliseconds()
+                        }
+                    }
+                });
+            }
+
+            if (req.Method == HttpMethod.Post && req.RequestUri.AbsolutePath == "/v1/sync")
+            {
+                postCall++;
+                if (postCall == 1)
+                {
+                    // First attempt: 409 Conflict with deviceB's missed delta at seq 5.
+                    return JsonResponse(HttpStatusCode.Conflict, new
+                    {
+                        error = new { code = "sync_conflict", message = "behind" },
+                        latest_seq = 5,
+                        key_version = 1,
+                        kdf_salt_b64 = Convert.ToBase64String(salt),
+                        deltas = new[]
+                        {
+                            new
+                            {
+                                seq = 5,
+                                device_id = deviceB.ToString(),
+                                schema_version = 2,
+                                key_version = 1,
+                                alg = "xchacha20-poly1305",
+                                nonce_b64 = Convert.ToBase64String(remoteNonce),
+                                ciphertext_b64 = Convert.ToBase64String(remoteCt),
+                                created_at = T0.AddMinutes(5).ToUnixTimeMilliseconds()
+                            }
+                        }
+                    });
+                }
+
+                if (postCall == 2)
+                {
+                    // Retry delta succeeds and triggers server-requested snapshot compaction.
+                    return JsonResponse(HttpStatusCode.OK, new { new_seq = 6, needs_compaction = true });
+                }
+
+                // Follow-up compaction snapshot succeeds.
+                return JsonResponse(HttpStatusCode.OK, new { new_seq = 7, needs_compaction = false });
+            }
+
+            if (req.Method == HttpMethod.Delete && req.RequestUri.AbsolutePath == "/v1/sync")
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://cloud.example.com") };
+        var client = new CloudSyncClient(http, new CloudSyncOptions(TestUserId, deviceA, msk, salt));
+
+        // 1. Pull
+        var pulled = await client.PullAsync(sinceSeq: 4, includeSnapshot: true);
+        Assert.True(pulled.Ok);
+        Assert.Equal(5, pulled.LatestSeq);
+        Assert.NotNull(pulled.MergedSnapshot);
+        Assert.Equal("finance-receipts", Assert.Single(pulled.MergedSnapshot.InstalledPacks).Slug);
+
+        // 2. Push delta with baseSeq=4 -> 409 merge-retry -> 200 needs_compaction -> snapshot push at base_seq=6.
+        var localState = SampleSnapshot("light", T0, packSlug: "dev-triage");
+        var pushed = await client.PushAsync(localState, baseSeq: 4);
+        Assert.True(pushed.Ok);
+        Assert.False(pushed.Conflict);
+        Assert.Equal(7, pushed.LatestSeq);
+        Assert.False(pushed.NeedsCompaction);
+        Assert.NotNull(pushed.MergedSnapshot);
+        Assert.Equal("dark", pushed.MergedSnapshot.Preferences["theme_mode"]); // newer remote wins LWW
+        Assert.False(pushed.MergedSnapshot.Preferences.ContainsKey("openai_api_key")); // secret stripped
+        Assert.Equal(2, pushed.MergedSnapshot.InstalledPacks.Count); // both packs merged!
+
+        var posts = requests.Where(r => r.Method == HttpMethod.Post).ToList();
+        Assert.Equal(3, posts.Count);
+        Assert.Equal("delta", posts[0].Body!.Value.GetProperty("kind").GetString());
+        Assert.Equal(4, posts[0].Body!.Value.GetProperty("base_seq").GetInt64());
+        Assert.Equal("delta", posts[1].Body!.Value.GetProperty("kind").GetString());
+        Assert.Equal(5, posts[1].Body!.Value.GetProperty("base_seq").GetInt64());
+        Assert.Equal("snapshot", posts[2].Body!.Value.GetProperty("kind").GetString());
+        Assert.Equal(6, posts[2].Body!.Value.GetProperty("base_seq").GetInt64());
+
+        // 3. Verify server-side ciphertext decrypts cleanly & contains no secret preference keys.
+        var snapNonce = Convert.FromBase64String(posts[2].Body!.Value.GetProperty("nonce_b64").GetString()!);
+        var snapCt = Convert.FromBase64String(posts[2].Body!.Value.GetProperty("ciphertext_b64").GetString()!);
+        var decryptedCompacted = CloudCrypto.DecryptSyncPayload(msk, snapNonce, snapCt, TestUserId, 2, 1, "snapshot");
+        Assert.Equal(2, decryptedCompacted.InstalledPacks.Count);
+        Assert.False(decryptedCompacted.Preferences.ContainsKey("openai_api_key"));
+
+        // 4. Delete vault
+        await client.DeleteVaultAsync();
+        Assert.Contains(requests, r => r.Method == HttpMethod.Delete && r.Path == "/v1/sync");
+    }
+
+    private static HttpResponseMessage JsonResponse(HttpStatusCode status, object payload) => new(status)
+    {
+        Content = JsonContent.Create(payload)
+    };
+
+    private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responder) : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => responder(request);
+    }
+}

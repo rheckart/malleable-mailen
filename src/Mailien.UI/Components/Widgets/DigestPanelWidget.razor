@@ -1,0 +1,64 @@
+@implements IDisposable
+@inject IMailienUiDataAdapter Data
+@inject WorkspaceStateService State
+
+<section class="mln-pane mln-digest-panel" aria-label="@_title">
+    <div class="mln-pane-header">
+        <span>@_title</span>
+        <span class="mln-chip">@_since</span>
+    </div>
+    <div class="mln-pane-body">
+        @if (_threads.Count == 0)
+        {
+            <div class="mln-empty-card">No digest items for <code>@_query</code>.</div>
+        }
+        else
+        {
+            @foreach (var item in _threads)
+            {
+                <div class="mln-digest-item" role="button" tabindex="0" @onclick="() => State.SelectThread(item.Id)">
+                    <div class="mln-thread-row-top">
+                        <strong>@item.SenderName</strong>
+                        <span class="mln-muted mln-small">@WidgetHelpers.FormatRelativeTime(item.LastMessageAt)</span>
+                    </div>
+                    <div class="mln-thread-subject">@item.Subject</div>
+                    <div class="mln-muted mln-small">@item.Snippet</div>
+                </div>
+            }
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+    private IReadOnlyList<UiThreadSummary> _threads = [];
+    private string _title = "Digest";
+    private string _since = "24h";
+    private string _query = "has:unsubscribe";
+
+    protected override async Task OnInitializedAsync()
+    {
+        State.DataChanged += OnDataChanged;
+        _title = WidgetHelpers.GetString(Props, "title", "Digest");
+        _since = WidgetHelpers.GetString(Props, "since", "24h");
+        _query = WidgetHelpers.GetString(Props, "query", "has:unsubscribe");
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _threads = await Data.QueryThreadsAsync(_query);
+    }
+
+    private void OnDataChanged()
+    {
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            StateHasChanged();
+        });
+    }
+
+    public void Dispose() => State.DataChanged -= OnDataChanged;
+}

@@ -1,0 +1,16 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <IsPackable>false</IsPackable>
+    <RootNamespace>Mailien.Server.Phase4.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Mailien.Server\Mailien.Server.csproj" />
+    <ProjectReference Include="..\..\src\Mailien.Domain\Mailien.Domain.csproj" />
+    <ProjectReference Include="..\..\src\Mailien.Specs\Mailien.Specs.csproj" />
+    <ProjectReference Include="..\..\src\Mailien.Scripting\Mailien.Scripting.csproj" />
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+</Project>

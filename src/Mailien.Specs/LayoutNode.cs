@@ -1,0 +1,13 @@
+namespace Mailien.Specs;
+
+public sealed class LayoutNode
+{
+    public string? Type { get; set; }
+    public string? Direction { get; set; }
+    public string? Component { get; set; }
+    public double? Ratio { get; set; }
+    public int? MinWidth { get; set; }
+    public string Breakpoint { get; set; } = "all";
+    public Dictionary<string, object?> Props { get; set; } = new(StringComparer.Ordinal);
+    public List<LayoutNode> Children { get; set; } = [];
+}
