@@ -196,6 +196,26 @@ public static partial class WorkspaceSpecValidator
                 errors.Add(new("MLNSPEC063", $"{basePath}.name", "MCP export name is required."));
         }
 
+        // Context Menus
+        foreach (var (menuName, items) in spec.ContextMenus)
+        {
+            if (string.IsNullOrWhiteSpace(menuName))
+            {
+                errors.Add(new("MLNSPEC070", "contextMenus", "Context menu name must not be empty."));
+                continue;
+            }
+
+            for (int i = 0; i < items.Count; i++)
+            {
+                var item = items[i];
+                var itemPath = $"contextMenus.{menuName}[{i}]";
+                if (string.IsNullOrWhiteSpace(item.Label))
+                    errors.Add(new("MLNSPEC071", $"{itemPath}.label", "Context menu item label is required."));
+                if (string.IsNullOrWhiteSpace(item.Action) && item.MacroSteps.Count == 0)
+                    errors.Add(new("MLNSPEC072", itemPath, "Context menu item must specify 'action' or at least one entry in 'macroSteps'."));
+            }
+        }
+
         return new SpecValidationResult(errors.Count == 0, errors, warnings);
     }
 

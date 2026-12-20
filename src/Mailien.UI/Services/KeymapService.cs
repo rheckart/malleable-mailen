@@ -86,7 +86,7 @@ public sealed class KeymapService
             return _state.SelectPerspectiveByIndex(candidate[5] - '0');
         }
 
-        // 5. Built-in Spec Time-Machine and Sculptor shortcuts.
+        // 5. Built-in Spec Time-Machine, Sculptor, and Settings shortcuts.
         if (ChordsEqual(candidate, "Ctrl+Z"))
             return _state.Undo();
         if (ChordsEqual(candidate, "Ctrl+Shift+Z") || ChordsEqual(candidate, "Ctrl+Y"))
@@ -94,6 +94,11 @@ public sealed class KeymapService
         if (ChordsEqual(candidate, "Ctrl+K"))
         {
             _state.ToggleSculptor();
+            return true;
+        }
+        if (ChordsEqual(candidate, "Ctrl+,"))
+        {
+            _state.OpenSettings();
             return true;
         }
 
@@ -139,6 +144,15 @@ public sealed class KeymapService
             return true;
         }
 
+        if (action.StartsWith("snooze:", StringComparison.OrdinalIgnoreCase) && _state.SelectedThreadId is { } snzThread)
+        {
+            var hours = action["snooze:".Length..].Trim();
+            await _data.ApplyThreadActionAsync(snzThread, "snooze", string.IsNullOrEmpty(hours) ? "16" : hours, ct);
+            _state.Notify($"Snoozed thread for {(string.IsNullOrEmpty(hours) ? "16" : hours)}h.");
+            _state.RaiseDataChanged();
+            return true;
+        }
+
         switch (action.ToLowerInvariant())
         {
             case "select_next":
@@ -149,10 +163,14 @@ public sealed class KeymapService
                 return true;
             case "archive":
             case "trash":
+            case "purge":
+            case "star":
+            case "unstar":
             case "toggle_star":
             case "toggle_read":
             case "mark_read":
             case "mark_unread":
+            case "scam_check":
                 if (_state.SelectedThreadId is { } threadId)
                 {
                     await _data.ApplyThreadActionAsync(threadId, action.ToLowerInvariant(), ct: ct);
@@ -161,6 +179,23 @@ public sealed class KeymapService
                     return true;
                 }
                 return false;
+            case "snooze":
+                if (_state.SelectedThreadId is { } snoozeThreadId)
+                {
+                    await _data.ApplyThreadActionAsync(snoozeThreadId, "snooze", "16", ct);
+                    _state.Notify("Snoozed thread until tomorrow.");
+                    _state.RaiseDataChanged();
+                    return true;
+                }
+                return false;
+            case "open_dossier":
+                if (_state.ActiveSpec.Perspectives.FirstOrDefault(p => LayoutContainsComponent(p.Layout, "CorrespondentDossier")) is { } dossierPerspective)
+                {
+                    _state.SetPerspective(dossierPerspective.Id);
+                    return true;
+                }
+                _state.Notify("Showing sender details for selected thread.");
+                return true;
             case "open_compose":
                 _state.ToggleCompose(true);
                 return true;
@@ -170,6 +205,9 @@ public sealed class KeymapService
             case "open_pack_picker":
                 _state.TogglePackPicker(true);
                 return true;
+            case "open_settings":
+                _state.OpenSettings();
+                return true;
             case "undo_spec":
                 return _state.Undo();
             case "redo_spec":
@@ -178,6 +216,18 @@ public sealed class KeymapService
                 _state.Notify($"Action '{action}' queued.");
                 return true;
         }
+    }
+
+    private static bool LayoutContainsComponent(LayoutNode node, string component)
+    {
+        if (string.Equals(node.Component, component, StringComparison.OrdinalIgnoreCase))
+            return true;
+        foreach (var child in node.Children)
+        {
+            if (LayoutContainsComponent(child, component))
+                return true;
+        }
+        return false;
     }
 
     private async Task MoveSelectionAsync(int delta, CancellationToken ct)

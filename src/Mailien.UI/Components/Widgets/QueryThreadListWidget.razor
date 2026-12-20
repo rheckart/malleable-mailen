@@ -22,7 +22,10 @@
                      role="button"
                      tabindex="0"
                      data-thread-id="@thread.Id"
-                     @onclick="() => State.SelectThread(thread.Id)">
+                     @onclick="() => State.SelectThread(thread.Id)"
+                     @oncontextmenu="(e) => OnThreadContextMenu(e, thread)"
+                     @oncontextmenu:preventDefault="true"
+                     @oncontextmenu:stopPropagation="true">
                     <div class="mln-thread-row-top">
                         <span class="mln-thread-sender">@thread.SenderName</span>
                         <span class="mln-thread-time">@WidgetHelpers.FormatRelativeTime(thread.LastMessageAt)</span>
@@ -125,6 +128,12 @@
             await LoadAsync();
             StateHasChanged();
         });
+    }
+
+    private void OnThreadContextMenu(MouseEventArgs e, UiThreadSummary thread)
+    {
+        State.SelectThread(thread.Id);
+        State.OpenThreadContextMenu(thread, e.ClientX, e.ClientY);
     }
 
     public void Dispose()

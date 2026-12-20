@@ -1,0 +1,204 @@
+@using System.Globalization
+@implements IDisposable
+@inject WorkspaceStateService State
+@inject KeymapService Keymaps
+@inject IMailienUiDataAdapter Data
+
+@if (State.ContextMenu is { } menu)
+{
+    var items = ResolveMenuItems();
+    var leftPx = Math.Max(8, menu.ClientX).ToString("0.#", CultureInfo.InvariantCulture);
+    var topPx = Math.Max(8, menu.ClientY).ToString("0.#", CultureInfo.InvariantCulture);
+
+    <div class="mln-context-backdrop"
+         @onclick="Close"
+         @oncontextmenu="Close"
+         @oncontextmenu:preventDefault="true">
+        <div class="mln-context-menu"
+             role="menu"
+             aria-label="Thread actions"
+             style="left: min(@(leftPx)px, calc(100vw - 248px)); top: min(@(topPx)px, calc(100vh - 380px));"
+             @onclick:stopPropagation="true"
+             @oncontextmenu:preventDefault="true"
+             @oncontextmenu:stopPropagation="true">
+
+            <div class="mln-context-header mln-truncate" title="@menu.Thread.Subject">
+                @menu.Thread.Subject
+            </div>
+
+            @foreach (var item in items)
+            {
+                if (item.SeparatorBefore)
+                {
+                    <div class="mln-context-sep" role="separator"></div>
+                }
+
+                var displayLabel = ResolveLabel(item, menu.Thread);
+                <button type="button"
+                        role="menuitem"
+                        class="mln-context-item @(item.Danger ? "mln-context-danger" : "")"
+                        data-menu-item-id="@item.Id"
+                        @onclick="() => ExecuteItemAsync(item, menu.Thread)">
+                    <span class="mln-context-label">@displayLabel</span>
+                    @if (!string.IsNullOrWhiteSpace(item.Shortcut))
+                    {
+                        <span class="mln-context-shortcut">@item.Shortcut</span>
+                    }
+                </button>
+            }
+
+            @if (_showLabelPrompt)
+            {
+                <div class="mln-context-sep" role="separator"></div>
+                <div class="mln-context-label-box">
+                    <div class="mln-small mln-muted">Apply or remove label</div>
+                    <div class="mln-context-label-row">
+                        <input class="mln-input mln-input-sm"
+                               placeholder="Label name..."
+                               @bind="_labelInput"
+                               @bind:event="oninput"
+                               @onkeydown="OnLabelKeyDown" />
+                        <button type="button"
+                                class="mln-btn mln-btn-sm mln-btn-accent"
+                                @onclick="() => ApplyCustomLabelAsync(menu.Thread)">
+                            Add
+                        </button>
+                    </div>
+                    <div class="mln-tag-row">
+                        @foreach (var lbl in QuickLabels(menu.Thread))
+                        {
+                            var hasIt = menu.Thread.Labels.Contains(lbl, StringComparer.OrdinalIgnoreCase);
+                            <button type="button"
+                                    class="mln-chip mln-chip-btn @(hasIt ? "mln-chip-accent" : "")"
+                                    @onclick="() => ToggleQuickLabelAsync(menu.Thread, lbl, hasIt)">
+                                @(hasIt ? $"× {lbl}" : $"+ {lbl}")
+                            </button>
+                        }
+                    </div>
+                </div>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    private static readonly string[] DefaultQuickLabels = ["VIP", "Work", "PaperTrail", "FollowUp"];
+
+    private bool _showLabelPrompt;
+    private string _labelInput = string.Empty;
+    private UiThreadContextMenuState? _lastMenu;
+
+    protected override void OnInitialized()
+    {
+        State.Changed += OnStateChanged;
+    }
+
+    private void OnStateChanged()
+    {
+        if (!ReferenceEquals(_lastMenu, State.ContextMenu))
+        {
+            _lastMenu = State.ContextMenu;
+            _showLabelPrompt = false;
+            _labelInput = string.Empty;
+        }
+        _ = InvokeAsync(StateHasChanged);
+    }
+
+    private IReadOnlyList<ContextMenuItemSpec> ResolveMenuItems()
+    {
+        if (State.ActiveSpec.ContextMenus.TryGetValue(ContextMenuDefaults.ThreadRowMenuKey, out var custom) &&
+            custom.Count > 0)
+        {
+            return custom;
+        }
+        return ContextMenuDefaults.ThreadRow();
+    }
+
+    private static string ResolveLabel(ContextMenuItemSpec item, UiThreadSummary thread)
+    {
+        if (string.IsNullOrWhiteSpace(item.AltLabel))
+            return item.Label;
+
+        return item.Action.ToLowerInvariant() switch
+        {
+            "toggle_star" => thread.IsStarred ? item.AltLabel! : item.Label,
+            "toggle_read" => thread.UnreadCount > 0 ? item.Label : item.AltLabel!,
+            _ => item.Label
+        };
+    }
+
+    private async Task ExecuteItemAsync(ContextMenuItemSpec item, UiThreadSummary thread)
+    {
+        State.SelectThread(thread.Id);
+
+        if (item.MacroSteps.Count > 0)
+        {
+            await Keymaps.ExecuteActionsAsync(item.MacroSteps);
+            State.RaiseDataChanged();
+            State.Notify($"Ran '{item.Label}' on thread.");
+            Close();
+            return;
+        }
+
+        var action = item.Action.Trim().ToLowerInvariant();
+        if (action == "prompt_label")
+        {
+            _showLabelPrompt = !_showLabelPrompt;
+            return;
+        }
+
+        string effectiveAction = item.Action.Trim();
+        if (action == "snooze" && item.Params.TryGetValue("hours", out var rawHours) && rawHours is not null)
+            effectiveAction = $"snooze:{Convert.ToString(rawHours, CultureInfo.InvariantCulture)}";
+
+        await Keymaps.ExecuteActionsAsync([effectiveAction]);
+        State.RaiseDataChanged();
+        Close();
+    }
+
+    private async Task ApplyCustomLabelAsync(UiThreadSummary thread)
+    {
+        var label = _labelInput.Trim();
+        if (string.IsNullOrEmpty(label))
+            return;
+
+        await Data.ApplyThreadActionAsync(thread.Id, "label", label);
+        State.Notify($"Added label '{label}'.");
+        State.RaiseDataChanged();
+        Close();
+    }
+
+    private async Task ToggleQuickLabelAsync(UiThreadSummary thread, string label, bool currentlyPresent)
+    {
+        await Data.ApplyThreadActionAsync(thread.Id, currentlyPresent ? "remove_label" : "label", label);
+        State.Notify(currentlyPresent ? $"Removed label '{label}'." : $"Added label '{label}'.");
+        State.RaiseDataChanged();
+        Close();
+    }
+
+    private async Task OnLabelKeyDown(KeyboardEventArgs e)
+    {
+        if (string.Equals(e.Key, "Enter", StringComparison.Ordinal) && State.ContextMenu is { } menu)
+            await ApplyCustomLabelAsync(menu.Thread);
+    }
+
+    private static IReadOnlyList<string> QuickLabels(UiThreadSummary thread)
+    {
+        var builtIns = new HashSet<string>(["Inbox", "Archive", "Trash", "Sent", "Drafts", "Starred", "Snoozed"], StringComparer.OrdinalIgnoreCase);
+        return thread.Labels
+            .Where(l => !builtIns.Contains(l))
+            .Concat(DefaultQuickLabels)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(8)
+            .ToList();
+    }
+
+    private void Close()
+    {
+        _showLabelPrompt = false;
+        _labelInput = string.Empty;
+        State.CloseContextMenu();
+    }
+
+    public void Dispose() => State.Changed -= OnStateChanged;
+}

@@ -265,6 +265,27 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
                 case "trash":
                     foreach (var m in msgs) { m.Labels.Remove("Inbox"); m.Labels.Add("Trash"); }
                     break;
+                case "purge":
+                    _messages.RemoveAll(m => string.Equals(m.ThreadId, threadId, StringComparison.Ordinal));
+                    break;
+                case "snooze":
+                    var hours = 16;
+                    if (int.TryParse(value, out var parsedHours) && parsedHours > 0)
+                        hours = parsedHours;
+                    foreach (var m in msgs) { m.Labels.Remove("Inbox"); m.Labels.Add("Snoozed"); }
+                    _annotations.RemoveAll(a => string.Equals(a.ThreadId, threadId, StringComparison.Ordinal) && string.Equals(a.Namespace, "mailien.snooze", StringComparison.OrdinalIgnoreCase));
+                    _annotations.Add(new UiAnnotationRow(
+                        EntityId: threadId,
+                        ThreadId: threadId,
+                        Namespace: "mailien.snooze",
+                        UpdatedAt: DateTimeOffset.UtcNow,
+                        Fields: new Dictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["until"] = DateTimeOffset.UtcNow.AddHours(hours).ToString("O")
+                        }));
+                    break;
+                case "scam_check":
+                    break;
                 case "mark_read":
                     foreach (var m in msgs) m.IsRead = true;
                     break;
@@ -275,11 +296,18 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
                     bool targetRead = msgs.Any(m => !m.IsRead);
                     foreach (var m in msgs) m.IsRead = targetRead;
                     break;
+                case "star":
+                    foreach (var m in msgs) m.IsStarred = true;
+                    break;
+                case "unstar":
+                    foreach (var m in msgs) m.IsStarred = false;
+                    break;
                 case "toggle_star":
                     bool targetStar = !msgs.Any(m => m.IsStarred);
                     foreach (var m in msgs) m.IsStarred = targetStar;
                     break;
                 case "label":
+                case "add_label":
                     if (!string.IsNullOrWhiteSpace(value))
                         foreach (var m in msgs) m.Labels.Add(value.Trim());
                     break;

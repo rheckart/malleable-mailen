@@ -18,4 +18,9 @@
     <PackageReference Include="Photino.Blazor" />
     <PackageReference Include="Tmds.DBus.Protocol" />
   </ItemGroup>
+  <Target Name="CopyPhotinoWwwroot" AfterTargets="Build">
+    <MakeDir Directories="$(OutputPath)wwwroot;$(OutputPath)wwwroot\_content\Mailien.UI" />
+    <Copy SourceFiles="wwwroot\index.html" DestinationFiles="$(OutputPath)wwwroot\index.html" SkipUnchangedFiles="true" />
+    <Copy SourceFiles="..\Mailien.UI\wwwroot\mailien.css" DestinationFiles="$(OutputPath)wwwroot\_content\Mailien.UI\mailien.css" SkipUnchangedFiles="true" />
+  </Target>
 </Project>

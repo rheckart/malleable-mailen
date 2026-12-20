@@ -1,0 +1,236 @@
+using System.Net;
+using System.Text;
+using System.Text.Json;
+using Bunit;
+using Mailien.AI;
+using Mailien.Data;
+using Mailien.Desktop;
+using Mailien.Domain.Contracts;
+using Mailien.Providers;
+using Mailien.UI.Components;
+using Mailien.UI.Components.Widgets;
+using Mailien.UI.Services;
+using Microsoft.AspNetCore.Components.Web;
+using Microsoft.Extensions.AI;
+using Microsoft.Extensions.DependencyInjection;
+using Xunit;
+
+namespace Mailien.UI.Tests;
+
+public sealed class SettingsAndAiClientTests : BunitContext
+{
+    private sealed class StubHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, string?, HttpResponseMessage> _handler;
+
+        public StubHttpMessageHandler(Func<HttpRequestMessage, string?, HttpResponseMessage> handler) => _handler = handler;
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+            return _handler(request, body);
+        }
+    }
+
+    [Fact]
+    public void SettingsModal_OpensViaButtonAndShortcut_NavigatesAllTabs_AndClosesOnEscape()
+    {
+        Services.AddMailienUiServices();
+        var cut = Render<MalleableShell>();
+
+        // Open via topbar button
+        cut.FindAll("button").First(b => b.TextContent.Trim() == "Settings").Click();
+        Assert.NotNull(cut.Find(".mln-settings-modal"));
+        Assert.Contains("Provider", cut.Find(".mln-settings-modal").TextContent, StringComparison.Ordinal);
+
+        // Navigate all 4 tabs
+        cut.Find("[data-settings-tab='accounts']").Click();
+        Assert.Contains("Add Fastmail", cut.Find(".mln-settings-modal").TextContent, StringComparison.Ordinal);
+        Assert.Contains("Add Gmail", cut.Find(".mln-settings-modal").TextContent, StringComparison.Ordinal);
+
+        cut.Find("[data-settings-tab='cloud']").Click();
+        Assert.Contains("Cloud Sync Server URL", cut.Find(".mln-settings-modal").TextContent, StringComparison.Ordinal);
+
+        cut.Find("[data-settings-tab='security']").Click();
+        Assert.Contains("mailien --mcp", cut.Find(".mln-settings-modal").TextContent, StringComparison.Ordinal);
+
+        // Close on Escape
+        cut.Find(".mln-shell").KeyDown(new KeyboardEventArgs { Key = "Escape" });
+        Assert.Empty(cut.FindAll(".mln-settings-modal"));
+
+        // Re-open via Ctrl+,
+        cut.Find(".mln-shell").KeyDown(new KeyboardEventArgs { Key = ",", CtrlKey = true });
+        Assert.NotNull(cut.Find(".mln-settings-modal"));
+    }
+
+    [Fact]
+    public async Task LocalDesktopSettingsService_StoresSecretsOnlyInSecretStore_AndHotSwapsSculptorWithoutRestart()
+    {
+        await using var store = new LocalDbStore(":memory:");
+        await store.InitializeAsync();
+        var secrets = new InMemorySecretStore();
+        var configurable = new ConfigurableChatClient();
+        var syncEngine = new SyncEngine(store, []);
+        var settingsService = new LocalDesktopSettingsService(store, secrets, configurable, syncEngine);
+
+        Services.AddSingleton(configurable);
+        Services.AddSingleton<IChatClient>(configurable);
+        Services.AddSingleton<ISettingsService>(settingsService);
+        Services.AddMailienUiServices();
+
+        var sculptorCut = Render<AiSculptorDrawerWidget>();
+        Assert.Contains("Configure AI Client", sculptorCut.Markup, StringComparison.Ordinal);
+        Assert.Equal("unconfigured", sculptorCut.Find("[data-ai-status]").GetAttribute("data-ai-status"));
+
+        const string secretKey = "sk-super-secret-test-key-999";
+        await settingsService.SaveAiConfigAsync(
+            new AiClientConfig(AiProviderKind.OpenAi, "gpt-4.1-mini", "https://api.openai.com/v1", Enabled: true),
+            apiKeyOverride: secretKey);
+
+        // Hot-swap updates sculptor immediately without restart
+        sculptorCut.WaitForAssertion(() =>
+        {
+            Assert.Equal("ready", sculptorCut.Find("[data-ai-status]").GetAttribute("data-ai-status"));
+            Assert.Contains("gpt-4.1-mini", sculptorCut.Markup, StringComparison.Ordinal);
+        });
+
+        // Verify secret exists ONLY in ISecretStore and never in SQLite settings
+        Assert.Equal(secretKey, await secrets.GetAsync(LocalDesktopSettingsService.AiSecretKey(AiProviderKind.OpenAi)));
+        var rawValues = await store.ExecuteReadAsync(async (conn, ct) =>
+        {
+            var list = new List<string>();
+            await using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT key, value FROM settings;";
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+                list.Add($"{reader.GetString(0)}={reader.GetString(1)}");
+            return list;
+        });
+        Assert.Contains(rawValues, v => v == "ai.provider=openai");
+        Assert.DoesNotContain(rawValues, v => v.Contains(secretKey, StringComparison.Ordinal));
+
+        // Verify cold reload restores active client from SQLite + Secret Store
+        using var reloadedClient = new ConfigurableChatClient();
+        var reloadedSettings = new LocalDesktopSettingsService(store, secrets, reloadedClient, syncEngine);
+        await reloadedSettings.LoadAndApplySavedAiConfigAsync();
+        Assert.True(reloadedClient.IsConfigured);
+        Assert.Equal(AiProviderKind.OpenAi, reloadedClient.CurrentConfig.Provider);
+
+        // Verify account secrets also stay in ISecretStore only
+        var acct = await settingsService.AddAccountAsync(new UiAddAccountRequest("rob@fastmail.com", "Rob", "jmap", "fmu1-secret-token", "https://api.fastmail.com/jmap/session"));
+        Assert.Equal("fmu1-secret-token", await secrets.GetAsync(LocalDesktopSettingsService.AccountJmapTokenKey(acct.Id)));
+        await settingsService.RemoveAccountAsync(acct.Id);
+        Assert.Null(await secrets.GetAsync(LocalDesktopSettingsService.AccountJmapTokenKey(acct.Id)));
+    }
+
+    [Fact]
+    public async Task ConfigurableChatClient_TestConnection_SupportsGeminiOpenAiAnthropicAndOllama()
+    {
+        var seenRequests = new List<(Uri Uri, string? Body, string? GoogKey, string? Bearer, string? AnthropicKey, string? AnthropicVersion)>();
+        using var handler = new StubHttpMessageHandler((req, body) =>
+        {
+            seenRequests.Add((
+                req.RequestUri!,
+                body,
+                req.Headers.TryGetValues("x-goog-api-key", out var g) ? g.FirstOrDefault() : null,
+                req.Headers.Authorization?.ToString(),
+                req.Headers.TryGetValues("x-api-key", out var a) ? a.FirstOrDefault() : null,
+                req.Headers.TryGetValues("anthropic-version", out var v) ? v.FirstOrDefault() : null));
+
+            string json = req.RequestUri!.Host switch
+            {
+                "generativelanguage.googleapis.com" => JsonSerializer.Serialize(new
+                {
+                    candidates = new[] { new { content = new { parts = new[] { new { text = "{\"pong\":true}" } } } } },
+                    usageMetadata = new { promptTokenCount = 5, candidatesTokenCount = 3 }
+                }),
+                "api.anthropic.com" => JsonSerializer.Serialize(new
+                {
+                    content = new[] { new { type = "text", text = "{\"pong\":true}" } },
+                    usage = new { input_tokens = 11, output_tokens = 7 }
+                }),
+                _ => JsonSerializer.Serialize(new
+                {
+                    choices = new[] { new { message = new { content = "{\"pong\":true}" } } },
+                    usage = new { prompt_tokens = 6, completion_tokens = 4 }
+                })
+            };
+
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            };
+        });
+
+        using var client = new ConfigurableChatClient(() => new HttpClient(handler, disposeHandler: false));
+
+        var gemini = await client.TestConnectionAsync(new AiClientConfig(AiProviderKind.Gemini, "gemini-2.5-flash", "", true), "gem-key");
+        Assert.True(gemini.Ok);
+
+        var openai = await client.TestConnectionAsync(new AiClientConfig(AiProviderKind.OpenAi, "gpt-4.1-mini", "", true), "oa-key");
+        Assert.True(openai.Ok);
+
+        var anthropic = await client.TestConnectionAsync(new AiClientConfig(AiProviderKind.Anthropic, "claude-sonnet-4-20250514", "", true), "ant-key");
+        Assert.True(anthropic.Ok);
+
+        var ollama = await client.TestConnectionAsync(new AiClientConfig(AiProviderKind.Ollama, "qwen2.5:7b", "", true), null);
+        Assert.True(ollama.Ok);
+
+        Assert.Equal("gem-key", seenRequests[0].GoogKey);
+        Assert.Equal("Bearer oa-key", seenRequests[1].Bearer);
+        Assert.DoesNotContain("data_collection", seenRequests[1].Body ?? string.Empty, StringComparison.Ordinal);
+        Assert.Equal("ant-key", seenRequests[2].AnthropicKey);
+        Assert.Equal("2023-06-01", seenRequests[2].AnthropicVersion);
+        Assert.Null(seenRequests[3].Bearer);
+        Assert.DoesNotContain("data_collection", seenRequests[3].Body ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task AnthropicChatClient_SeparatesSystemPrompt_AndParsesUsageTokens()
+    {
+        string? capturedBody = null;
+        string? capturedApiKey = null;
+        string? capturedVersion = null;
+        Uri? capturedUri = null;
+
+        using var handler = new StubHttpMessageHandler((req, body) =>
+        {
+            capturedUri = req.RequestUri;
+            capturedBody = body;
+            capturedApiKey = req.Headers.GetValues("x-api-key").Single();
+            capturedVersion = req.Headers.GetValues("anthropic-version").Single();
+
+            var responseJson = JsonSerializer.Serialize(new
+            {
+                content = new[] { new { type = "text", text = "{\"verdict\":\"safe\"}" } },
+                usage = new { input_tokens = 21, output_tokens = 9 }
+            });
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(responseJson, Encoding.UTF8, "application/json")
+            };
+        });
+
+        using var http = new HttpClient(handler);
+        using var anthropic = new AnthropicChatClient(http, "ant-secret", "claude-sonnet-4-20250514", "https://api.anthropic.com");
+
+        var response = await anthropic.GetResponseAsync(
+        [
+            new ChatMessage(ChatRole.System, "Return JSON only."),
+            new ChatMessage(ChatRole.User, "Hello")
+        ],
+        new ChatOptions { Temperature = 0.2f });
+
+        Assert.Equal("https://api.anthropic.com/v1/messages", capturedUri?.ToString());
+        Assert.Equal("ant-secret", capturedApiKey);
+        Assert.Equal("2023-06-01", capturedVersion);
+        Assert.Equal("{\"verdict\":\"safe\"}", response.Text);
+        Assert.Equal(21, response.Usage?.InputTokenCount);
+        Assert.Equal(9, response.Usage?.OutputTokenCount);
+        Assert.Equal(30, response.Usage?.TotalTokenCount);
+
+        using var doc = JsonDocument.Parse(capturedBody!);
+        Assert.Equal("Return JSON only.", doc.RootElement.GetProperty("system").GetString());
+        Assert.Single(doc.RootElement.GetProperty("messages").EnumerateArray());
+    }
+}

@@ -19,6 +19,9 @@ public sealed class WorkspaceStateService
     private bool _isPackPickerOpen;
     private bool _isSculptorOpen;
     private bool _isComposeOpen;
+    private bool _isSettingsOpen;
+    private string _activeSettingsTab = "ai";
+    private UiThreadContextMenuState? _contextMenu;
     private LensSpec? _inspectedLens;
     private string? _statusMessage;
 
@@ -56,6 +59,9 @@ public sealed class WorkspaceStateService
     public bool IsPackPickerOpen => _isPackPickerOpen;
     public bool IsSculptorOpen => _isSculptorOpen;
     public bool IsComposeOpen => _isComposeOpen;
+    public bool IsSettingsOpen => _isSettingsOpen;
+    public string ActiveSettingsTab => _activeSettingsTab;
+    public UiThreadContextMenuState? ContextMenu => _contextMenu;
     public LensSpec? InspectedLens => _inspectedLens;
     public string? StatusMessage => _statusMessage;
     public ThemePalette ThemePalette => _themePalette;
@@ -338,6 +344,39 @@ public sealed class WorkspaceStateService
     public void ToggleCompose(bool? open = null)
     {
         _isComposeOpen = open ?? !_isComposeOpen;
+        Changed?.Invoke();
+    }
+
+    public void OpenSettings(string tab = "ai")
+    {
+        _activeSettingsTab = string.IsNullOrWhiteSpace(tab) ? "ai" : tab.Trim().ToLowerInvariant();
+        _isSettingsOpen = true;
+        _contextMenu = null;
+        Changed?.Invoke();
+    }
+
+    public void ToggleSettings(bool? open = null, string? tab = null)
+    {
+        if (!string.IsNullOrWhiteSpace(tab))
+            _activeSettingsTab = tab.Trim().ToLowerInvariant();
+        _isSettingsOpen = open ?? !_isSettingsOpen;
+        if (_isSettingsOpen)
+            _contextMenu = null;
+        Changed?.Invoke();
+    }
+
+    public void OpenThreadContextMenu(UiThreadSummary thread, double clientX, double clientY)
+    {
+        ArgumentNullException.ThrowIfNull(thread);
+        _contextMenu = new UiThreadContextMenuState(thread, clientX, clientY);
+        Changed?.Invoke();
+    }
+
+    public void CloseContextMenu()
+    {
+        if (_contextMenu is null)
+            return;
+        _contextMenu = null;
         Changed?.Invoke();
     }
 

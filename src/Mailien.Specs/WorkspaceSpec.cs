@@ -10,6 +10,7 @@ public sealed class WorkspaceSpec
     public List<RuleSpec> Rules { get; set; } = [];
     public List<LensSpec> Lenses { get; set; } = [];
     public List<McpExportSpec> McpExports { get; set; } = [];
+    public Dictionary<string, List<ContextMenuItemSpec>> ContextMenus { get; set; } = new(StringComparer.Ordinal);
     public List<string> DeclaredCapabilities { get; set; } = [];
 }
 

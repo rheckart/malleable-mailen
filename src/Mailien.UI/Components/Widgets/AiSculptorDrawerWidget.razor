@@ -6,9 +6,28 @@
 <section class="mln-pane mln-sculptor" aria-label="AI Workspace Sculptor">
     <div class="mln-pane-header">
         <span>AI Sculptor</span>
-        <span class="mln-muted mln-small">@State.ActiveSpec.Metadata.Name</span>
+        @if (IsAiReady)
+        {
+            <span class="mln-chip mln-chip-accent" data-ai-status="ready">@ActiveAiLabel</span>
+        }
+        else
+        {
+            <span class="mln-muted mln-small" data-ai-status="unconfigured">Not configured</span>
+        }
     </div>
     <div class="mln-pane-body mln-sculptor-body">
+        @if (!IsAiReady)
+        {
+            <div class="mln-warning-box" data-ai-setup-banner="true">
+                <div class="mln-small">Configure an AI provider (Gemini, OpenAI, OpenRouter, Anthropic, or Ollama) to sculpt your workspace in plain English.</div>
+                <div class="mln-action-row">
+                    <button type="button" class="mln-btn mln-btn-sm mln-btn-accent" @onclick='() => State.OpenSettings("ai")'>
+                        Configure AI Client →
+                    </button>
+                </div>
+            </div>
+        }
+
         <label class="mln-field-label" for="mln-sculpt-prompt">Describe the change you want</label>
         <textarea id="mln-sculpt-prompt"
                   class="mln-textarea"
@@ -109,10 +128,31 @@
     private SimulationReport? _simulation;
     private int _matchedRuleCount;
     private int _annotationCount;
+    private ConfigurableChatClient? _configurableClient;
+
+    private IChatClient? ResolvedChatClient => Services.GetService(typeof(IChatClient)) as IChatClient;
+
+    private bool IsAiReady => ResolvedChatClient switch
+    {
+        ConfigurableChatClient cfg => cfg.IsConfigured,
+        not null => true,
+        null => false
+    };
+
+    private string ActiveAiLabel => ResolvedChatClient switch
+    {
+        ConfigurableChatClient cfg when cfg.IsConfigured =>
+            $"{AiProviderKind.DisplayName(cfg.CurrentConfig.Provider)} · {cfg.CurrentConfig.Model}",
+        not null => "Custom AI",
+        null => "Not configured"
+    };
 
     protected override void OnInitialized()
     {
         State.Changed += OnStateChanged;
+        _configurableClient = Services.GetService(typeof(ConfigurableChatClient)) as ConfigurableChatClient;
+        if (_configurableClient is not null)
+            _configurableClient.ConfigurationChanged += OnAiConfigurationChanged;
     }
 
     private async Task ProposeChangeAsync()
@@ -123,10 +163,10 @@
             return;
         }
 
-        var chatClient = Services.GetService(typeof(IChatClient)) as IChatClient;
-        if (chatClient is null)
+        var chatClient = ResolvedChatClient;
+        if (chatClient is null || (chatClient is ConfigurableChatClient cfg && !cfg.IsConfigured))
         {
-            _error = "No AI provider configured. Register an IChatClient to enable natural-language sculpting.";
+            _error = "AI client is not configured. Open Settings -> AI Client to choose a provider.";
             return;
         }
 
@@ -195,7 +235,14 @@
         State.Undo();
     }
 
+    private void OnAiConfigurationChanged() => _ = InvokeAsync(StateHasChanged);
+
     private void OnStateChanged() => _ = InvokeAsync(StateHasChanged);
 
-    public void Dispose() => State.Changed -= OnStateChanged;
+    public void Dispose()
+    {
+        State.Changed -= OnStateChanged;
+        if (_configurableClient is not null)
+            _configurableClient.ConfigurationChanged -= OnAiConfigurationChanged;
+    }
 }

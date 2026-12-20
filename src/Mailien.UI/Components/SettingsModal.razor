@@ -1,0 +1,475 @@
+@inject WorkspaceStateService State
+@inject ISettingsService Settings
+
+@if (State.IsSettingsOpen)
+{
+    <div class="mln-modal-backdrop" @onclick="Close">
+        <div class="mln-modal mln-modal-wide mln-settings-modal"
+             role="dialog"
+             aria-modal="true"
+             aria-label="Settings"
+             @onclick:stopPropagation="true">
+            <div class="mln-modal-header">
+                <strong>Settings</strong>
+                <button type="button" class="mln-btn mln-btn-sm" @onclick="Close">Close</button>
+            </div>
+
+            <div class="mln-settings-tabs" role="tablist">
+                <button type="button" role="tab" class="mln-settings-tab @(_activeTab == "ai" ? "active" : "")"
+                        aria-selected="@(_activeTab == "ai")"
+                        data-settings-tab="ai"
+                        @onclick='() => SetTab("ai")'>AI Client</button>
+                <button type="button" role="tab" class="mln-settings-tab @(_activeTab == "accounts" ? "active" : "")"
+                        aria-selected="@(_activeTab == "accounts")"
+                        data-settings-tab="accounts"
+                        @onclick='() => SetTab("accounts")'>Accounts</button>
+                <button type="button" role="tab" class="mln-settings-tab @(_activeTab == "cloud" ? "active" : "")"
+                        aria-selected="@(_activeTab == "cloud")"
+                        data-settings-tab="cloud"
+                        @onclick='() => SetTab("cloud")'>Cloud &amp; Sync</button>
+                <button type="button" role="tab" class="mln-settings-tab @(_activeTab == "security" ? "active" : "")"
+                        aria-selected="@(_activeTab == "security")"
+                        data-settings-tab="security"
+                        @onclick='() => SetTab("security")'>Scam &amp; MCP</button>
+            </div>
+
+            <div class="mln-settings-body">
+                @if (_activeTab == "ai")
+                {
+                    <div class="mln-settings-section">
+                        <label class="mln-field-label" for="mln-ai-provider">Provider</label>
+                        <select id="mln-ai-provider" class="mln-input" value="@_aiProvider" @onchange="OnProviderChanged">
+                            @foreach (var p in AiProviderKind.All)
+                            {
+                                <option value="@p">@AiProviderKind.DisplayName(p)</option>
+                            }
+                        </select>
+
+                        <label class="mln-settings-check">
+                            <input type="checkbox" @bind="_aiEnabled" disabled="@(_aiProvider == AiProviderKind.None)" />
+                            <span>Enable AI features (Workspace Sculptor &amp; Scam Shield escalation)</span>
+                        </label>
+
+                        <div class="mln-settings-field-group">
+                            <label class="mln-field-label" for="mln-ai-model">Model</label>
+                            <div class="mln-settings-row">
+                                <input id="mln-ai-model" class="mln-input" @bind="_aiModel" placeholder="@AiProviderDefaults.DefaultModel(_aiProvider)" />
+                                <button type="button" class="mln-btn mln-btn-sm" @onclick="UseDefaultModel">Use Default</button>
+                            </div>
+                        </div>
+
+                        <div class="mln-settings-field-group">
+                            <label class="mln-field-label" for="mln-ai-baseurl">Base URL</label>
+                            <div class="mln-settings-row">
+                                <input id="mln-ai-baseurl" class="mln-input" @bind="_aiBaseUrl" placeholder="@AiProviderDefaults.DefaultBaseUrl(_aiProvider)" />
+                                <button type="button" class="mln-btn mln-btn-sm" @onclick="UseDefaultBaseUrl">Use Default</button>
+                            </div>
+                        </div>
+
+                        <div class="mln-settings-field-group">
+                            <div class="mln-settings-row mln-space-between">
+                                <label class="mln-field-label" for="mln-ai-key">API Key</label>
+                                @if (_aiHasSavedKey && !_clearApiKey)
+                                {
+                                    <span class="mln-chip mln-chip-accent">Stored securely in Secret Store</span>
+                                }
+                            </div>
+                            <div class="mln-settings-row">
+                                <input id="mln-ai-key"
+                                       type="password"
+                                       class="mln-input"
+                                       autocomplete="off"
+                                       placeholder="@(_aiHasSavedKey && !_clearApiKey ? "Leave blank to keep stored key" : (AiProviderDefaults.RequiresApiKey(_aiProvider) ? "Paste API key..." : "Optional for local provider"))"
+                                       @bind="_aiApiKeyInput" />
+                                @if (_aiHasSavedKey && !_clearApiKey)
+                                {
+                                    <button type="button" class="mln-btn mln-btn-sm" @onclick="MarkClearKey">Clear Key</button>
+                                }
+                            </div>
+                            @if (_clearApiKey)
+                            {
+                                <div class="mln-small mln-muted">Stored API key will be removed when you save.</div>
+                            }
+                        </div>
+
+                        @if (_testResult is not null)
+                        {
+                            <div class="@(_testResult.Ok ? "mln-success-box" : "mln-error-box")" role="status">
+                                <span>@_testResult.Message</span>
+                            </div>
+                        }
+
+                        @if (!string.IsNullOrWhiteSpace(_feedback))
+                        {
+                            <div class="mln-success-box" role="status">@_feedback</div>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(_error))
+                        {
+                            <div class="mln-error-box" role="alert">@_error</div>
+                        }
+
+                        <div class="mln-action-row">
+                            <button type="button" class="mln-btn" disabled="@_busy" @onclick="TestConnectionAsync">
+                                @(_busy ? "Testing..." : "Test Connection")
+                            </button>
+                            <button type="button" class="mln-btn mln-btn-accent" disabled="@_busy" @onclick="SaveAiAsync">
+                                Save AI Settings
+                            </button>
+                        </div>
+                    </div>
+                }
+                else if (_activeTab == "accounts")
+                {
+                    <div class="mln-settings-section">
+                        <div class="mln-section-label">Connected Accounts</div>
+                        @if (_accounts.Count == 0)
+                        {
+                            <div class="mln-empty-card">No mail accounts configured yet. Add Fastmail or Gmail below.</div>
+                        }
+                        else
+                        {
+                            @foreach (var acct in _accounts)
+                            {
+                                <div class="mln-account-row">
+                                    <div>
+                                        <strong>@acct.DisplayName</strong>
+                                        <div class="mln-small mln-muted">@acct.Email · @acct.Provider</div>
+                                        @if (!string.IsNullOrWhiteSpace(acct.LastError))
+                                        {
+                                            <div class="mln-error-text">@acct.LastError</div>
+                                        }
+                                    </div>
+                                    <div class="mln-action-row">
+                                        <button type="button" class="mln-btn mln-btn-sm" @onclick="() => SyncAccountAsync(acct.Id)">Sync</button>
+                                        <button type="button" class="mln-btn mln-btn-sm" @onclick="() => RemoveAccountAsync(acct.Id)">Remove</button>
+                                    </div>
+                                </div>
+                            }
+                        }
+
+                        <div class="mln-settings-divider"></div>
+                        <div class="mln-section-label">Add Fastmail (JMAP)</div>
+                        <div class="mln-settings-grid">
+                            <input class="mln-input" placeholder="Email (you@fastmail.com)" @bind="_fmEmail" />
+                            <input class="mln-input" placeholder="Display name" @bind="_fmName" />
+                            <input type="password" class="mln-input" placeholder="JMAP API token (stored in Secret Store)" @bind="_fmToken" />
+                            <button type="button" class="mln-btn mln-btn-accent" @onclick="AddFastmailAsync">Add Fastmail</button>
+                        </div>
+
+                        <div class="mln-settings-divider"></div>
+                        <div class="mln-section-label">Add Gmail (IMAP + App Password)</div>
+                        <div class="mln-settings-grid">
+                            <input class="mln-input" placeholder="Email (you@gmail.com)" @bind="_gmEmail" />
+                            <input class="mln-input" placeholder="Display name" @bind="_gmName" />
+                            <input type="password" class="mln-input" placeholder="16-char App Password (stored in Secret Store)" @bind="_gmAppPassword" />
+                            <button type="button" class="mln-btn mln-btn-accent" @onclick="AddGmailAsync">Add Gmail</button>
+                        </div>
+
+                        @if (!string.IsNullOrWhiteSpace(_feedback))
+                        {
+                            <div class="mln-success-box" role="status">@_feedback</div>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(_error))
+                        {
+                            <div class="mln-error-box" role="alert">@_error</div>
+                        }
+                    </div>
+                }
+                else if (_activeTab == "cloud")
+                {
+                    <div class="mln-settings-section">
+                        <div class="mln-settings-field-group">
+                            <label class="mln-field-label" for="mln-cloud-url">Cloud Sync Server URL</label>
+                            <div class="mln-settings-row">
+                                <input id="mln-cloud-url" class="mln-input" @bind="_cloudServerUrl" placeholder="@UiCloudSettings.DefaultServerUrl" />
+                                <button type="button" class="mln-btn mln-btn-sm" @onclick="ResetCloudUrl">Reset Default</button>
+                            </div>
+                            <p class="mln-small mln-muted">
+                                Point to the hosted Mailien Cloud or your own self-hosted <code>Mailien.Server</code> instance. Sync blobs stay end-to-end encrypted.
+                            </p>
+                        </div>
+
+                        @if (!string.IsNullOrWhiteSpace(_feedback))
+                        {
+                            <div class="mln-success-box" role="status">@_feedback</div>
+                        }
+                        <div class="mln-action-row">
+                            <button type="button" class="mln-btn mln-btn-accent" @onclick="SaveCloudAsync">Save Cloud Settings</button>
+                        </div>
+                    </div>
+                }
+                else if (_activeTab == "security")
+                {
+                    <div class="mln-settings-section">
+                        <label class="mln-settings-check">
+                            <input type="checkbox" @bind="_scamShieldEnabled" />
+                            <span>Enable Scam Shield local heuristics</span>
+                        </label>
+                        <label class="mln-settings-check">
+                            <input type="checkbox" @bind="_scamAiEscalation" />
+                            <span>Allow Scam Shield to escalate suspicious mail to the configured AI client</span>
+                        </label>
+                        <label class="mln-settings-check">
+                            <input type="checkbox" @bind="_mcpEnabled" />
+                            <span>Enable local MCP server (<code>mailien --mcp</code>)</span>
+                        </label>
+
+                        <div class="mln-action-row">
+                            <button type="button" class="mln-btn mln-btn-accent" @onclick="SaveSecurityAsync">Save Security &amp; MCP Settings</button>
+                        </div>
+
+                        @if (!string.IsNullOrWhiteSpace(_feedback))
+                        {
+                            <div class="mln-success-box" role="status">@_feedback</div>
+                        }
+
+                        <div class="mln-settings-divider"></div>
+                        <div class="mln-section-label">MCP Client Configuration (stdio)</div>
+                        <pre class="mln-code-block"><code>@McpSnippetJson</code></pre>
+                    </div>
+                }
+            </div>
+        </div>
+    </div>
+}
+
+@code {
+    private const string McpSnippetJson = """
+{
+  "mcpServers": {
+    "mailien": {
+      "command": "mailien",
+      "args": ["--mcp"]
+    }
+  }
+}
+""";
+
+    private string _activeTab = "ai";
+    private bool _busy;
+    private string? _feedback;
+    private string? _error;
+
+    private string _aiProvider = AiProviderKind.None;
+    private string _aiModel = string.Empty;
+    private string _aiBaseUrl = string.Empty;
+    private bool _aiEnabled;
+    private bool _aiHasSavedKey;
+    private string _aiApiKeyInput = string.Empty;
+    private bool _clearApiKey;
+    private AiConnectionTestResult? _testResult;
+
+    private IReadOnlyList<UiAccountSummary> _accounts = [];
+    private string _fmEmail = string.Empty;
+    private string _fmName = string.Empty;
+    private string _fmToken = string.Empty;
+    private string _gmEmail = string.Empty;
+    private string _gmName = string.Empty;
+    private string _gmAppPassword = string.Empty;
+
+    private string _cloudServerUrl = UiCloudSettings.DefaultServerUrl;
+
+    private bool _scamShieldEnabled = true;
+    private bool _scamAiEscalation = true;
+    private bool _mcpEnabled = true;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _activeTab = State.ActiveSettingsTab;
+        await LoadAllAsync();
+    }
+
+    private async Task LoadAllAsync()
+    {
+        var ai = await Settings.GetAiConfigAsync();
+        _aiProvider = AiProviderKind.Normalize(ai.Provider);
+        _aiModel = ai.Model;
+        _aiBaseUrl = ai.BaseUrl;
+        _aiEnabled = ai.Enabled;
+        _aiHasSavedKey = ai.HasApiKey;
+        _aiApiKeyInput = string.Empty;
+        _clearApiKey = false;
+
+        _accounts = await Settings.GetAccountsAsync();
+
+        var cloud = await Settings.GetCloudSettingsAsync();
+        _cloudServerUrl = cloud.ServerUrl;
+
+        var sec = await Settings.GetSecurityMcpSettingsAsync();
+        _scamShieldEnabled = sec.ScamShieldEnabled;
+        _scamAiEscalation = sec.ScamShieldAiEscalationEnabled;
+        _mcpEnabled = sec.McpEnabled;
+    }
+
+    private void SetTab(string tab)
+    {
+        _activeTab = tab;
+        _feedback = null;
+        _error = null;
+        State.ToggleSettings(open: true, tab: tab);
+    }
+
+    private void OnProviderChanged(ChangeEventArgs e)
+    {
+        _aiProvider = AiProviderKind.Normalize(e.Value?.ToString());
+        _aiModel = AiProviderDefaults.DefaultModel(_aiProvider);
+        _aiBaseUrl = AiProviderDefaults.DefaultBaseUrl(_aiProvider);
+        _aiEnabled = _aiProvider != AiProviderKind.None;
+        _testResult = null;
+        _clearApiKey = false;
+        _feedback = null;
+        _error = null;
+    }
+
+    private void UseDefaultModel() => _aiModel = AiProviderDefaults.DefaultModel(_aiProvider);
+    private void UseDefaultBaseUrl() => _aiBaseUrl = AiProviderDefaults.DefaultBaseUrl(_aiProvider);
+    private void MarkClearKey()
+    {
+        _clearApiKey = true;
+        _aiApiKeyInput = string.Empty;
+    }
+
+    private async Task TestConnectionAsync()
+    {
+        _busy = true;
+        _feedback = null;
+        _error = null;
+        _testResult = null;
+        try
+        {
+            var cfg = BuildDraftAiConfig();
+            var overrideKey = string.IsNullOrWhiteSpace(_aiApiKeyInput) ? null : _aiApiKeyInput;
+            _testResult = await Settings.TestAiConnectionAsync(cfg, overrideKey);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SaveAiAsync()
+    {
+        _busy = true;
+        _feedback = null;
+        _error = null;
+        try
+        {
+            var cfg = BuildDraftAiConfig();
+            var overrideKey = string.IsNullOrWhiteSpace(_aiApiKeyInput) ? null : _aiApiKeyInput;
+            await Settings.SaveAiConfigAsync(cfg, overrideKey, _clearApiKey);
+            var reloaded = await Settings.GetAiConfigAsync();
+            _aiProvider = AiProviderKind.Normalize(reloaded.Provider);
+            _aiModel = reloaded.Model;
+            _aiBaseUrl = reloaded.BaseUrl;
+            _aiEnabled = reloaded.Enabled;
+            _aiHasSavedKey = reloaded.HasApiKey;
+            _aiApiKeyInput = string.Empty;
+            _clearApiKey = false;
+            _feedback = _aiEnabled
+                ? $"Saved {AiProviderKind.DisplayName(_aiProvider)} ({_aiModel}). Active immediately."
+                : "AI client disabled.";
+            State.Notify(_feedback);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private AiClientConfig BuildDraftAiConfig() => new(
+        Provider: _aiProvider,
+        Model: _aiModel,
+        BaseUrl: _aiBaseUrl,
+        Enabled: _aiEnabled && _aiProvider != AiProviderKind.None,
+        HasApiKey: _aiHasSavedKey && !_clearApiKey);
+
+    private async Task AddFastmailAsync()
+    {
+        _feedback = null;
+        _error = null;
+        if (string.IsNullOrWhiteSpace(_fmEmail) || string.IsNullOrWhiteSpace(_fmToken))
+        {
+            _error = "Fastmail email and JMAP API token are required.";
+            return;
+        }
+
+        try
+        {
+            var acct = await Settings.AddAccountAsync(new UiAddAccountRequest(_fmEmail, _fmName, "jmap", _fmToken, "https://api.fastmail.com/jmap/session"));
+            _fmEmail = string.Empty;
+            _fmName = string.Empty;
+            _fmToken = string.Empty;
+            _accounts = await Settings.GetAccountsAsync();
+            _feedback = $"Added Fastmail account {acct.Email}.";
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task AddGmailAsync()
+    {
+        _feedback = null;
+        _error = null;
+        if (string.IsNullOrWhiteSpace(_gmEmail) || string.IsNullOrWhiteSpace(_gmAppPassword))
+        {
+            _error = "Gmail address and app password are required.";
+            return;
+        }
+
+        try
+        {
+            var acct = await Settings.AddAccountAsync(new UiAddAccountRequest(_gmEmail, _gmName, "imap", _gmAppPassword, "imap.gmail.com"));
+            _gmEmail = string.Empty;
+            _gmName = string.Empty;
+            _gmAppPassword = string.Empty;
+            _accounts = await Settings.GetAccountsAsync();
+            _feedback = $"Added Gmail account {acct.Email}.";
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+    }
+
+    private async Task RemoveAccountAsync(string accountId)
+    {
+        await Settings.RemoveAccountAsync(accountId);
+        _accounts = await Settings.GetAccountsAsync();
+        _feedback = "Account removed.";
+    }
+
+    private async Task SyncAccountAsync(string accountId)
+    {
+        var message = await Settings.SyncAccountAsync(accountId);
+        _accounts = await Settings.GetAccountsAsync();
+        _feedback = message;
+    }
+
+    private void ResetCloudUrl() => _cloudServerUrl = UiCloudSettings.DefaultServerUrl;
+
+    private async Task SaveCloudAsync()
+    {
+        await Settings.SaveCloudSettingsAsync(new UiCloudSettings(_cloudServerUrl));
+        _feedback = "Cloud sync URL saved.";
+        State.Notify(_feedback);
+    }
+
+    private async Task SaveSecurityAsync()
+    {
+        await Settings.SaveSecurityMcpSettingsAsync(new UiSecurityMcpSettings(_scamShieldEnabled, _scamAiEscalation, _mcpEnabled));
+        _feedback = "Security and MCP settings saved.";
+        State.Notify(_feedback);
+    }
+
+    private void Close() => State.ToggleSettings(false);
+}

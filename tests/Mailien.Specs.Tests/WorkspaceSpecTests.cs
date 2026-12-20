@@ -92,6 +92,65 @@ public sealed class WorkspaceSpecTests
     }
 
     [Fact]
+    public void ContextMenus_RoundTripAndValidate()
+    {
+        var spec = new WorkspaceSpec
+        {
+            SpecVersion = 1,
+            Perspectives =
+            [
+                new PerspectiveSpec { Id = "main", Title = "Main", Layout = new LayoutNode { Component = "QueryThreadList" } }
+            ],
+            ContextMenus = new(StringComparer.Ordinal)
+            {
+                [ContextMenuDefaults.ThreadRowMenuKey] = ContextMenuDefaults.ThreadRow()
+            }
+        };
+
+        spec.ContextMenus[ContextMenuDefaults.ThreadRowMenuKey].Add(new ContextMenuItemSpec
+        {
+            Id = "vip-triage",
+            Label = "Mark Read + VIP + Archive",
+            MacroSteps = ["mark_read", "label:VIP", "archive"]
+        });
+
+        var yaml = WorkspaceSpecCodec.SerializeYaml(spec);
+        var parsed = WorkspaceSpecCodec.DeserializeYaml(yaml);
+        var valid = WorkspaceSpecValidator.Validate(parsed);
+        Assert.True(valid.IsValid, string.Join("\n", valid.Errors.Select(e => $"{e.Code}: {e.Message}")));
+
+        var items = parsed.ContextMenus[ContextMenuDefaults.ThreadRowMenuKey];
+        Assert.Equal(ContextMenuDefaults.ThreadRow().Count + 1, items.Count);
+        Assert.Equal("Unstar", items.First(i => i.Id == "star").AltLabel);
+        Assert.Equal(["mark_read", "label:VIP", "archive"], items.First(i => i.Id == "vip-triage").MacroSteps);
+
+        // Invalid context menu cases: MLNSPEC070 (empty name), MLNSPEC071 (empty label), MLNSPEC072 (empty action & macroSteps)
+        var invalid = new WorkspaceSpec
+        {
+            SpecVersion = 1,
+            Perspectives =
+            [
+                new PerspectiveSpec { Id = "main", Title = "Main", Layout = new LayoutNode { Component = "QueryThreadList" } }
+            ],
+            ContextMenus = new(StringComparer.Ordinal)
+            {
+                [""] = [new ContextMenuItemSpec { Id = "empty-key", Label = "X", Action = "archive" }],
+                ["threadRow"] =
+                [
+                    new ContextMenuItemSpec { Id = "no-label", Label = "", Action = "archive" },
+                    new ContextMenuItemSpec { Id = "no-action", Label = "Do nothing" }
+                ]
+            }
+        };
+
+        var invalidResult = WorkspaceSpecValidator.Validate(invalid);
+        Assert.False(invalidResult.IsValid);
+        Assert.Contains(invalidResult.Errors, e => e.Code == "MLNSPEC070");
+        Assert.Contains(invalidResult.Errors, e => e.Code == "MLNSPEC071");
+        Assert.Contains(invalidResult.Errors, e => e.Code == "MLNSPEC072");
+    }
+
+    [Fact]
     public void Validator_CatchesSchemaErrors()
     {
         var deepNode = new LayoutNode { Component = "ThreadReader" };

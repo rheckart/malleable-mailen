@@ -53,6 +53,8 @@ public sealed class AiSculptorAndThemeTests : BunitContext
 
         var proposedSpec = WorkspaceSpecCodec.DeserializeYaml(tempState.ActiveSpecYaml);
         proposedSpec.Metadata.Name = "Sculpted Workspace";
+        // Remove the starter pack's time-of-day rule (after: "21:00") so the assertion is deterministic at any UTC hour.
+        proposedSpec.Rules.RemoveAll(r => r.Id == "quiet-evenings");
         proposedSpec.Rules.Add(new RuleSpec
         {
             Id = "tag-outages",

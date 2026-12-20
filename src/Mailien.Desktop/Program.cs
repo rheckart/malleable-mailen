@@ -1,9 +1,11 @@
+using Mailien.AI;
 using Mailien.Data;
 using Mailien.Domain.Contracts;
 using Mailien.Intelligence;
 using Mailien.Providers;
 using Mailien.Query;
 using Mailien.UI.Services;
+using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Photino.Blazor;
@@ -94,12 +96,21 @@ public static class Program
         services.TryAddSingleton(_ => new LocalDbStore(ResolveDatabasePath(options)));
         services.TryAddSingleton<ILocalStore>(sp => sp.GetRequiredService<LocalDbStore>());
         services.TryAddSingleton<IQueryEngine>(sp => new ReactiveQueryService(sp.GetRequiredService<LocalDbStore>()));
+        services.TryAddSingleton<ISecretStore>(_ => new LinuxSecretServiceStore(new InMemorySecretStore()));
+        services.TryAddSingleton<ConfigurableChatClient>();
+        services.TryAddSingleton<IChatClient>(sp => sp.GetRequiredService<ConfigurableChatClient>());
+        services.TryAddSingleton(sp => new ScamShieldAiAnalyzer(sp.GetRequiredService<IChatClient>()));
         services.TryAddSingleton<IHtmlEmailSanitizer, HtmlEmailSanitizer>();
         services.TryAddSingleton<IDomainIntelChecker>(sp => new DomainIntelChecker(sp.GetRequiredService<ILocalStore>(), new HttpClient()));
-        services.TryAddSingleton<IScamShieldEngine>(sp => new ScamShieldEngine(sp.GetRequiredService<ILocalStore>(), sp.GetRequiredService<IDomainIntelChecker>()));
+        services.TryAddSingleton<IScamShieldEngine>(sp => new ScamShieldEngine(
+            sp.GetRequiredService<ILocalStore>(),
+            sp.GetRequiredService<IDomainIntelChecker>(),
+            sp.GetRequiredService<ScamShieldAiAnalyzer>()));
         services.TryAddSingleton<LensRuntime>();
         services.TryAddSingleton<ILensRuntime>(sp => sp.GetRequiredService<LensRuntime>());
         services.TryAddSingleton<ISyncEngine>(sp => new SyncEngine(sp.GetRequiredService<ILocalStore>(), []));
+        services.TryAddSingleton<LocalDesktopSettingsService>();
+        services.TryAddSingleton<ISettingsService>(sp => sp.GetRequiredService<LocalDesktopSettingsService>());
         services.TryAddSingleton<IMailienUiDataAdapter, LocalCoreUiDataAdapter>();
         services.AddMailienUiServices();
         services.TryAddSingleton<IMcpStdioRunner, LocalCoreMcpStdioRunner>();
@@ -139,9 +150,13 @@ public static class Program
             .SetUseOsDefaultSize(false)
             .SetSize(1280, 820)
             .Center();
+        app.MainWindow.ContextMenuEnabled = false;
 
         if (options.Background)
             app.MainWindow.SetMinimized(true);
+
+        var settingsService = app.Services.GetRequiredService<LocalDesktopSettingsService>();
+        settingsService.LoadAndApplySavedAiConfigAsync().GetAwaiter().GetResult();
 
         var themeWatcher = app.Services.GetRequiredService<OmarchyThemeWatcher>();
         var workspaceState = app.Services.GetRequiredService<WorkspaceStateService>();

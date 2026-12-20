@@ -64,6 +64,7 @@
             <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.TogglePackPicker()">Packs</button>
             <button type="button" class="mln-btn mln-btn-sm mln-btn-accent" @onclick="() => State.ToggleSculptor()">Sculpt</button>
             <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.ToggleCompose()">Compose</button>
+            <button type="button" class="mln-btn mln-btn-sm" title="Settings (Ctrl+,)" @onclick="() => State.OpenSettings()">Settings</button>
             <button type="button"
                     class="mln-btn mln-btn-sm"
                     title="Toggle desktop/mobile layout preview"
@@ -109,6 +110,7 @@
             }
             <button type="button" class="mln-mobile-nav-btn" @onclick="() => State.ToggleSculptor()">Sculpt</button>
             <button type="button" class="mln-mobile-nav-btn" @onclick="() => State.ToggleCompose()">Compose</button>
+            <button type="button" class="mln-mobile-nav-btn" @onclick="() => State.OpenSettings()">Settings</button>
         </nav>
     }
 
@@ -201,6 +203,13 @@
             </div>
         </div>
     }
+
+    @if (State.IsSettingsOpen)
+    {
+        <SettingsModal />
+    }
+
+    <ThreadContextMenu />
 </div>
 
 @code {
@@ -255,9 +264,27 @@
 
     private async Task HandleKeyDown(KeyboardEventArgs e)
     {
+        if (string.Equals(e.Key, "Escape", StringComparison.Ordinal))
+        {
+            if (State.ContextMenu is not null) { State.CloseContextMenu(); return; }
+            if (State.IsSettingsOpen) { State.ToggleSettings(false); return; }
+            if (State.InspectedLens is not null) { State.CloseLensInspector(); return; }
+            if (State.IsComposeOpen) { State.ToggleCompose(false); return; }
+            if (State.IsPackPickerOpen) { State.TogglePackPicker(false); return; }
+            if (State.IsSculptorOpen) { State.ToggleSculptor(false); return; }
+            return;
+        }
+
         var chord = KeymapService.NormalizeKeyChord(e.Key, e.CtrlKey, e.ShiftKey, e.AltKey, e.MetaKey);
-        if (!string.IsNullOrWhiteSpace(chord))
-            await Keymaps.TryDispatchKeyAsync(chord);
+        if (string.IsNullOrWhiteSpace(chord))
+            return;
+
+        var modalOpen = State.IsSettingsOpen || State.IsComposeOpen || State.IsPackPickerOpen ||
+                        State.InspectedLens is not null || State.ContextMenu is not null;
+        if (modalOpen && !e.CtrlKey && !e.MetaKey)
+            return;
+
+        await Keymaps.TryDispatchKeyAsync(chord);
     }
 
     private void ForkCurrentLens()

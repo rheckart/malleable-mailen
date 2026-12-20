@@ -127,6 +127,8 @@ public static class ComponentRegistry
         sb.AppendLine($"RunOn targets: {string.Join(", ", RunOnTargets.Order(StringComparer.Ordinal))}");
         sb.AppendLine($"Rule actions: {string.Join(", ", ActionTypes.Order(StringComparer.Ordinal))}");
         sb.AppendLine($"Theme sources: {string.Join(", ", ThemeSources.Order(StringComparer.Ordinal))}; densities: {string.Join(", ", ThemeDensities.Order(StringComparer.Ordinal))}");
+        sb.AppendLine("Context menus: contextMenus.threadRow is a list of { id, label, altLabel?, action, params?, shortcut?, danger?, separatorBefore?, macroSteps? }.");
+        sb.AppendLine("  Actions: toggle_star, toggle_read, star, unstar, mark_read, mark_unread, archive, prompt_label, label:<name>, snooze (params.hours), scam_check, open_dossier, trash, purge.");
         return sb.ToString();
     }
 }

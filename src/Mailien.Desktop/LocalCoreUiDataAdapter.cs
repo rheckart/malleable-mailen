@@ -376,14 +376,40 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             "mark_read" => new(accountId, MailMutationKind.MarkRead, ids, ThreadId: threadId),
             "mark_unread" => new(accountId, MailMutationKind.MarkUnread, ids, ThreadId: threadId),
             "toggle_read" => new(accountId, msgs.Any(m => !m.IsRead) ? MailMutationKind.MarkRead : MailMutationKind.MarkUnread, ids, ThreadId: threadId),
+            "star" => new(accountId, MailMutationKind.Star, ids, ThreadId: threadId),
+            "unstar" => new(accountId, MailMutationKind.Unstar, ids, ThreadId: threadId),
             "toggle_star" => new(accountId, msgs.Any(m => !m.IsStarred) ? MailMutationKind.Star : MailMutationKind.Unstar, ids, ThreadId: threadId),
-            "add_label" when !string.IsNullOrWhiteSpace(value) => new(accountId, MailMutationKind.AddLabel, ids, Label: value.Trim(), ThreadId: threadId),
+            "label" or "add_label" when !string.IsNullOrWhiteSpace(value) => new(accountId, MailMutationKind.AddLabel, ids, Label: value.Trim(), ThreadId: threadId),
             "remove_label" when !string.IsNullOrWhiteSpace(value) => new(accountId, MailMutationKind.RemoveLabel, ids, Label: value.Trim(), ThreadId: threadId),
             _ => null
         };
 
         if (req is not null)
+        {
             await _syncEngine.EnqueueMutationAsync(req, ct).ConfigureAwait(false);
+            return;
+        }
+
+        if (string.Equals(action, "snooze", StringComparison.OrdinalIgnoreCase))
+        {
+            var hours = 16;
+            if (int.TryParse(value, out var parsedHours) && parsedHours > 0)
+                hours = parsedHours;
+            await _syncEngine.EnqueueMutationAsync(new(accountId, MailMutationKind.RemoveLabel, ids, Label: "Inbox", ThreadId: threadId), ct).ConfigureAwait(false);
+            await _syncEngine.EnqueueMutationAsync(new(accountId, MailMutationKind.AddLabel, ids, Label: "Snoozed", ThreadId: threadId), ct).ConfigureAwait(false);
+            var until = DateTimeOffset.UtcNow.AddHours(hours);
+            await _store.UpsertAnnotationAsync(new AnnotationRecord(
+                "thread",
+                threadId,
+                "mailien.snooze",
+                JsonSerializer.Serialize(new { until = until.ToString("O") }),
+                DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+        }
+        else if (string.Equals(action, "scam_check", StringComparison.OrdinalIgnoreCase))
+        {
+            var latest = msgs.OrderByDescending(m => m.Date).First();
+            await _scamShield.AssessMessageAsync(latest, allowRemoteAi: true, ct: ct).ConfigureAwait(false);
+        }
     }
 
     public async Task AllowRemoteImagesForSenderAsync(string senderEmail, CancellationToken ct = default)
