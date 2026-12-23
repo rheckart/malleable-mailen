@@ -260,27 +260,155 @@ public sealed class LocalDesktopSettingsService : ISettingsService
         }
     }
 
-    public async Task<string> SyncAllAccountsAsync(CancellationToken ct = default)
+    public async Task<string> SyncAllAccountsAsync(CancellationToken ct = default) =>
+        (await SyncAllAccountsDetailedAsync(ct).ConfigureAwait(false)).Summary;
+
+    public async Task<UiSyncSummary> SyncAllAccountsDetailedAsync(CancellationToken ct = default)
     {
         await _store.InitializeAsync(ct).ConfigureAwait(false);
         var accounts = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
         var enabledCount = accounts.Count(a => a.Enabled);
         if (enabledCount == 0)
-            return "No enabled accounts to sync.";
+            return new UiSyncSummary(true, 0, 0, "No enabled accounts to sync.");
 
         try
         {
             await _syncEngine.SyncAllAccountsAsync(ct).ConfigureAwait(false);
             var updated = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
-            var failedCount = updated.Count(a => a.Enabled && !string.IsNullOrWhiteSpace(a.LastError));
-            return failedCount == 0
+            var failing = updated.Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.LastError)).ToList();
+            var summary = failing.Count == 0
                 ? $"Synced {enabledCount} account(s)."
-                : $"Synced {enabledCount} account(s) ({failedCount} with errors).";
+                : $"Synced {enabledCount} account(s) ({failing.Count} with errors).";
+            return new UiSyncSummary(failing.Count == 0, enabledCount, failing.Count, summary, failing.FirstOrDefault()?.LastError);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            return $"Sync failed: {ex.Message}";
+            return new UiSyncSummary(false, enabledCount, enabledCount, $"Sync failed: {ex.Message}", ex.Message);
         }
+    }
+
+    public async Task<(bool Ok, string Message)> UpdateAccountCredentialsAsync(UiUpdateAccountCredentialsRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await _store.InitializeAsync(ct).ConfigureAwait(false);
+        var account = await _store.GetAccountAsync(request.AccountId, ct).ConfigureAwait(false);
+        if (account is null)
+            return (false, $"Account '{request.AccountId}' not found.");
+
+        var provider = AccountSecretKeys.CanonicalizeMailProvider(account.Provider);
+        var isJmap = provider == AccountSecretKeys.FastmailJmap;
+        var isGmailOAuth = provider == AccountSecretKeys.GmailOAuth;
+
+        string? parsedClientId = null;
+        string? parsedClientSecret = null;
+        if (!string.IsNullOrWhiteSpace(request.OAuthClientJson))
+        {
+            try
+            {
+                (parsedClientId, parsedClientSecret) = GmailOAuthPkceHelper.ParseClientJson(request.OAuthClientJson.Trim());
+            }
+            catch (Exception ex) when (ex is System.Text.Json.JsonException or FormatException)
+            {
+                return (false, $"Invalid OAuth client JSON: {ex.Message}");
+            }
+        }
+
+        var updatedAny = false;
+        if (!string.IsNullOrWhiteSpace(request.Secret))
+        {
+            var secret = request.Secret.Trim();
+            if (isJmap)
+            {
+                await _secrets.SetAsync(AccountJmapTokenKey(account.Id), secret, ct).ConfigureAwait(false);
+                await _secrets.SetAsync(AccountSecretKeys.JmapToken(account.Id), secret, ct).ConfigureAwait(false);
+            }
+            else if (isGmailOAuth)
+            {
+                await _secrets.SetAsync(AccountOAuthAccessTokenKey(account.Id), secret, ct).ConfigureAwait(false);
+                await _secrets.SetAsync(AccountSecretKeys.OAuthAccessToken(account.Id), secret, ct).ConfigureAwait(false);
+            }
+            else
+            {
+                await _secrets.SetAsync(AccountAppPasswordKey(account.Id), secret, ct).ConfigureAwait(false);
+                await _secrets.SetAsync(AccountSecretKeys.ImapPassword(account.Id), secret, ct).ConfigureAwait(false);
+            }
+            updatedAny = true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.DavSecret))
+        {
+            var dav = request.DavSecret.Trim();
+            await _secrets.SetAsync(AccountCalDavPasswordKey(account.Id), dav, ct).ConfigureAwait(false);
+            await _secrets.SetAsync(AccountCardDavPasswordKey(account.Id), dav, ct).ConfigureAwait(false);
+            await _secrets.SetAsync(AccountSecretKeys.CalDavPassword(account.Id), dav, ct).ConfigureAwait(false);
+            await _secrets.SetAsync(AccountSecretKeys.CardDavPassword(account.Id), dav, ct).ConfigureAwait(false);
+            updatedAny = true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.RefreshToken))
+        {
+            var refresh = request.RefreshToken.Trim();
+            await _secrets.SetAsync(AccountOAuthRefreshTokenKey(account.Id), refresh, ct).ConfigureAwait(false);
+            await _secrets.SetAsync(AccountSecretKeys.OAuthRefreshToken(account.Id), refresh, ct).ConfigureAwait(false);
+            updatedAny = true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(parsedClientId))
+        {
+            await _secrets.SetAsync(AccountSecretKeys.DesktopOAuthClientId(account.Id), parsedClientId, ct).ConfigureAwait(false);
+            await _secrets.SetAsync(AccountSecretKeys.OAuthClientId(account.Id), parsedClientId, ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(parsedClientSecret))
+            {
+                await _secrets.SetAsync(AccountSecretKeys.DesktopOAuthClientSecret(account.Id), parsedClientSecret, ct).ConfigureAwait(false);
+                await _secrets.SetAsync(AccountSecretKeys.OAuthClientSecret(account.Id), parsedClientSecret, ct).ConfigureAwait(false);
+            }
+            updatedAny = true;
+        }
+
+        if (!updatedAny)
+            return (false, "Enter at least one credential field to update.");
+
+        await _store.UpsertAccountAsync(account with { LastError = null, UpdatedAt = DateTimeOffset.UtcNow }, ct).ConfigureAwait(false);
+        var suffix = _secrets is LinuxSecretServiceStore { IsAvailable: false }
+            ? " (stored in memory — OS keyring unavailable)"
+            : string.Empty;
+        return (true, $"Updated credentials for {account.Email}.{suffix}");
+    }
+
+    public async Task<IReadOnlyList<UiErrorLogItem>> GetErrorLogsAsync(int limit = 200, CancellationToken ct = default)
+    {
+        await _store.InitializeAsync(ct).ConfigureAwait(false);
+        var entries = await _store.ListErrorLogsAsync(limit, 0, ct).ConfigureAwait(false);
+        return entries
+            .Select(e => new UiErrorLogItem(e.Id, e.Scope, e.Message, e.Detail, e.CreatedAt, e.AccountId, e.Severity))
+            .ToList();
+    }
+
+    public async Task ClearErrorLogsAsync(CancellationToken ct = default)
+    {
+        await _store.InitializeAsync(ct).ConfigureAwait(false);
+        await _store.ClearErrorLogsAsync(ct).ConfigureAwait(false);
+    }
+
+    public async Task<UiSecretStoreDiagnostics> GetSecretStoreDiagnosticsAsync(CancellationToken ct = default)
+    {
+        if (_secrets is LinuxSecretServiceStore linux)
+        {
+            try
+            {
+                _ = await linux.GetAsync("_mailien_keyring_probe", ct).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                return new UiSecretStoreDiagnostics("Linux Secret Service (libsecret)", false, ex.Message);
+            }
+            return new UiSecretStoreDiagnostics("Linux Secret Service (libsecret)", linux.IsAvailable, linux.LastError);
+        }
+
+        if (_secrets is InMemorySecretStore)
+            return new UiSecretStoreDiagnostics("In-memory (ephemeral)", true);
+
+        return new UiSecretStoreDiagnostics(_secrets.GetType().Name, true);
     }
 
     public async Task<(bool Ok, string Message)> TestAccountConnectionAsync(string accountId, CancellationToken ct = default)

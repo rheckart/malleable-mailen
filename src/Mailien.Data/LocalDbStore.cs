@@ -402,7 +402,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 SELECT id, account_id, thread_id, from_name, from_email, to_json, cc_json,
                        subject, snippet, body_text, date_ms, is_read, is_starred,
                        has_list_unsubscribe, auth_results, labels_json, attachments_json,
-                       link_hosts_json, local_scam_score
+                       link_hosts_json, local_scam_score, body_html
                 FROM messages WHERE id = @id;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
@@ -418,7 +418,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 SELECT id, account_id, thread_id, from_name, from_email, to_json, cc_json,
                        subject, snippet, body_text, date_ms, is_read, is_starred,
                        has_list_unsubscribe, auth_results, labels_json, attachments_json,
-                       link_hosts_json, local_scam_score
+                       link_hosts_json, local_scam_score, body_html
                 FROM messages WHERE thread_id = @thread_id
                 ORDER BY date_ms ASC, id ASC;
                 """;
@@ -449,12 +449,12 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             const string upsertMsgSql = """
                 INSERT INTO messages(
                     id, account_id, thread_id, from_name, from_email, to_json, cc_json,
-                    subject, snippet, body_text, date_ms, is_read, is_starred,
+                    subject, snippet, body_text, body_html, date_ms, is_read, is_starred,
                     has_list_unsubscribe, has_attachments, auth_results, labels_json,
                     attachments_json, link_hosts_json, local_scam_score)
                 VALUES (
                     @id, @account_id, @thread_id, @from_name, @from_email, @to_json, @cc_json,
-                    @subject, @snippet, @body_text, @date_ms, @is_read, @is_starred,
+                    @subject, @snippet, @body_text, @body_html, @date_ms, @is_read, @is_starred,
                     @has_list_unsubscribe, @has_attachments, @auth_results, @labels_json,
                     @attachments_json, @link_hosts_json, @local_scam_score)
                 ON CONFLICT(id) DO UPDATE SET
@@ -467,6 +467,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     subject = excluded.subject,
                     snippet = excluded.snippet,
                     body_text = excluded.body_text,
+                    body_html = excluded.body_html,
                     date_ms = excluded.date_ms,
                     is_read = excluded.is_read,
                     is_starred = excluded.is_starred,
@@ -516,6 +517,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     mCmd.Parameters.AddWithValue("@subject", m.Subject);
                     mCmd.Parameters.AddWithValue("@snippet", m.Snippet);
                     mCmd.Parameters.AddWithValue("@body_text", m.BodyText);
+                    mCmd.Parameters.AddWithValue("@body_html", DbVal(m.BodyHtml));
                     mCmd.Parameters.AddWithValue("@date_ms", m.Date.ToUnixTimeMilliseconds());
                     mCmd.Parameters.AddWithValue("@is_read", m.IsRead ? 1 : 0);
                     mCmd.Parameters.AddWithValue("@is_starred", m.IsStarred ? 1 : 0);
@@ -2556,7 +2558,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         DeserializeStrings(r.GetString(15)),
         JsonSerializer.Deserialize(r.GetString(16), DataJsonContext.Default.IReadOnlyListAttachmentRecord) ?? [],
         DeserializeStrings(r.GetString(17)),
-        (int)r.GetInt64(18));
+        (int)r.GetInt64(18),
+        ReadOptString(r, 19));
 
     private static ThreadRecord ReadThread(SqliteDataReader r) => new(
         r.GetString(0),

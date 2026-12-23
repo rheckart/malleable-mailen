@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using AwAUI.Shadcn;
 using AwAUI.UI;
+using Mailien.Intelligence;
 using Mailien.Specs;
 using Mailien.UI.Services;
 using Input = AwAUI.Shadcn.Input;
@@ -330,8 +331,18 @@ public sealed class QueryThreadListView : MailienWidgetBase
 
 public sealed class ThreadReaderView : MailienWidgetBase
 {
+    private enum EmailViewMode
+    {
+        Starling,
+        Native,
+        PlainText
+    }
+
     private MailienAwAuiHost? _host;
     private string? _loadedThreadId;
+    private bool _allowRemoteImagesOnce;
+    private bool _darkCanvasMode;
+    private readonly Dictionary<string, EmailViewMode> _viewModeByMessageId = new(StringComparer.Ordinal);
     private IReadOnlyList<UiMessageView> _messages = [];
     private IReadOnlyList<UiLensCardView> _lensCards = [];
 
@@ -371,7 +382,13 @@ public sealed class ThreadReaderView : MailienWidgetBase
 
     private async Task LoadAsync(MailienAwAuiHost host)
     {
-        _loadedThreadId = host.State.SelectedThreadId;
+        var nextThreadId = host.State.SelectedThreadId;
+        if (!string.Equals(_loadedThreadId, nextThreadId, StringComparison.Ordinal))
+        {
+            _allowRemoteImagesOnce = false;
+            _loadedThreadId = nextThreadId;
+        }
+
         if (string.IsNullOrWhiteSpace(_loadedThreadId))
         {
             _messages = [];
@@ -380,7 +397,7 @@ public sealed class ThreadReaderView : MailienWidgetBase
             return;
         }
 
-        _messages = await host.Data.GetThreadMessagesAsync(_loadedThreadId).ConfigureAwait(false);
+        _messages = await host.Data.GetThreadMessagesAsync(_loadedThreadId, _allowRemoteImagesOnce).ConfigureAwait(false);
         _lensCards = WidgetHelpers.GetBool(Props, "showLenses", true)
             ? await host.Data.GetLensCardsAsync(_loadedThreadId).ConfigureAwait(false)
             : [];
@@ -443,29 +460,125 @@ public sealed class ThreadReaderView : MailienWidgetBase
 
         foreach (var msg in _messages)
         {
+            var mode = _viewModeByMessageId.TryGetValue(msg.Id, out var savedMode)
+                ? savedMode
+                : EmailViewMode.Starling;
+            var headActions = new List<Node>();
+            if (msg.HasHtmlBody)
+            {
+                headActions.Add(UiHelpers.Btn(
+                    "Starling",
+                    () =>
+                    {
+                        _viewModeByMessageId[msg.Id] = EmailViewMode.Starling;
+                        Invalidate();
+                    },
+                    mode == EmailViewMode.Starling ? ButtonVariant.Secondary : ButtonVariant.Ghost,
+                    ButtonSize.Xs));
+
+                headActions.Add(UiHelpers.Btn(
+                    "Native",
+                    () =>
+                    {
+                        _viewModeByMessageId[msg.Id] = EmailViewMode.Native;
+                        Invalidate();
+                    },
+                    mode == EmailViewMode.Native ? ButtonVariant.Secondary : ButtonVariant.Ghost,
+                    ButtonSize.Xs));
+
+                headActions.Add(UiHelpers.Btn(
+                    "Plain Text",
+                    () =>
+                    {
+                        _viewModeByMessageId[msg.Id] = EmailViewMode.PlainText;
+                        Invalidate();
+                    },
+                    mode == EmailViewMode.PlainText ? ButtonVariant.Secondary : ButtonVariant.Ghost,
+                    ButtonSize.Xs));
+
+                if (mode != EmailViewMode.PlainText)
+                {
+                    headActions.Add(UiHelpers.Btn(
+                        _darkCanvasMode ? "Paper" : "Dark",
+                        () =>
+                        {
+                            _darkCanvasMode = !_darkCanvasMode;
+                            Invalidate();
+                        },
+                        ButtonVariant.Ghost,
+                        ButtonSize.Xs));
+                }
+            }
+
+            headActions.Add(msg.LocalScamScore >= 25
+                ? UiHelpers.Chip($"Scam risk {msg.LocalScamScore}", BadgeVariant.Destructive)
+                : UiHelpers.Chip("Verified", BadgeVariant.Outline));
+
             var msgNodes = new List<Node>
             {
                 UiHelpers.Box("mln-aw-message-head",
                     UiHelpers.Box("mln-aw-col",
                         UiHelpers.Label($"{msg.From.Name} <{msg.From.Email}>", "mln-aw-thread-sender"),
                         UiHelpers.Label(msg.Date.ToLocalTime().ToString("g", CultureInfo.InvariantCulture), "mln-aw-muted")),
-                    msg.LocalScamScore >= 25
-                        ? UiHelpers.Chip($"Scam risk {msg.LocalScamScore}", BadgeVariant.Destructive)
-                        : UiHelpers.Chip("Verified", BadgeVariant.Outline))
+                    UiHelpers.Box("mln-aw-row", headActions))
             };
 
             if (msg.HasBlockedRemoteImages)
             {
                 msgNodes.Add(UiHelpers.Box("mln-aw-banner-warn",
                     UiHelpers.Label($"Blocked {msg.BlockedImageUrls.Count} remote tracking image(s)."),
-                    UiHelpers.Btn("Trust Sender Images", () => _ = host.RunUiAsync(Root, async () =>
-                    {
-                        await host.Data.AllowRemoteImagesForSenderAsync(msg.From.Email).ConfigureAwait(false);
-                        await LoadAsync(host).ConfigureAwait(false);
-                    }, Invalidate), ButtonVariant.Outline, ButtonSize.Xs)));
+                    UiHelpers.Box("mln-aw-row",
+                        UiHelpers.Btn("Load Images", () => _ = host.RunUiAsync(Root, async () =>
+                        {
+                            _allowRemoteImagesOnce = true;
+                            await LoadAsync(host).ConfigureAwait(false);
+                        }, Invalidate), ButtonVariant.Outline, ButtonSize.Xs),
+                        UiHelpers.Btn("Trust Sender Images", () => _ = host.RunUiAsync(Root, async () =>
+                        {
+                            await host.Data.AllowRemoteImagesForSenderAsync(msg.From.Email).ConfigureAwait(false);
+                            await LoadAsync(host).ConfigureAwait(false);
+                        }, Invalidate), ButtonVariant.Outline, ButtonSize.Xs))));
             }
 
-            msgNodes.Add(UiHelpers.Label(msg.BodyText, "mln-aw-message-body"));
+            if (msg.HasHtmlBody && mode == EmailViewMode.Starling)
+            {
+                msgNodes.Add(new StarlingEmailView
+                {
+                    Key = $"starling-{msg.Id}",
+                    Html = !string.IsNullOrWhiteSpace(msg.RichHtmlDocument) ? msg.RichHtmlDocument! : msg.SanitizedHtml,
+                    FallbackNativeHtml = msg.SanitizedHtml,
+                    AllowRemoteImages = !msg.HasBlockedRemoteImages,
+                    PaperSurface = !_darkCanvasMode,
+                    Renderer = host.StarlingRenderer,
+                    FallbackImageLoader = host.ImageLoader,
+                    OnOpenLink = url =>
+                    {
+                        if (!HtmlEmailView.TryOpenExternalUrl(url, out var err))
+                            host.ShowToast("Could not open link", err ?? "Blocked URL scheme.", ToastVariant.Error);
+                    }
+                });
+            }
+            else if (msg.HasHtmlBody && mode == EmailViewMode.Native && !string.IsNullOrWhiteSpace(msg.SanitizedHtml))
+            {
+                msgNodes.Add(new HtmlEmailView
+                {
+                    Key = $"html-{msg.Id}",
+                    Html = msg.SanitizedHtml,
+                    PaperSurface = !_darkCanvasMode,
+                    ImageLoader = host.ImageLoader,
+                    OnOpenLink = url =>
+                    {
+                        if (!HtmlEmailView.TryOpenExternalUrl(url, out var err))
+                            host.ShowToast("Could not open link", err ?? "Blocked URL scheme.", ToastVariant.Error);
+                    }
+                });
+            }
+            else
+            {
+                msgNodes.Add(UiHelpers.Label(
+                    HtmlEmailDocumentParser.StripLeadingMimeHeaders(msg.BodyText),
+                    "mln-aw-message-body"));
+            }
 
             if (msg.Attachments.Count > 0)
             {
@@ -476,11 +589,14 @@ public sealed class ThreadReaderView : MailienWidgetBase
             body.Add(UiHelpers.Box("mln-aw-message-card", msgNodes));
         }
 
+        var paneBody = UiHelpers.Box("mln-aw-pane-body", body);
+        paneBody.Key = $"reader-body-{threadId}";
+
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header",
                 UiHelpers.Label(latest.Subject, "mln-aw-reader-subject"),
                 UiHelpers.Label($"{_messages.Count} msg", "mln-aw-muted")),
-            UiHelpers.Box("mln-aw-pane-body", body));
+            paneBody);
     }
 
     private async Task ThreadActionAsync(MailienAwAuiHost host, string threadId, string action)

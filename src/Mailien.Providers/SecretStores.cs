@@ -77,11 +77,30 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
 
         try
         {
-            var items = await SearchItemPathsAsync(key).ConfigureAwait(false);
-            if (items.Count == 0)
-                return null;
+            var canonical = await SearchByAttributesAsync(new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["app"] = AppAttribute,
+                [KeyAttribute] = key
+            }).ConfigureAwait(false);
 
-            return await ReadItemSecretAsync(items[0]).ConfigureAwait(false);
+            var targetPath = await ResolveUnlockedItemAsync(canonical).ConfigureAwait(false);
+            if (targetPath is not null)
+                return await ReadItemSecretAsync(targetPath.Value).ConfigureAwait(false);
+
+            if (TryParseLegacyAccountKey(key, out var accountId, out var kind))
+            {
+                var legacy = await SearchByAttributesAsync(new Dictionary<string, string>(StringComparer.Ordinal)
+                {
+                    ["account_id"] = accountId,
+                    ["kind"] = kind
+                }).ConfigureAwait(false);
+
+                var legacyPath = await ResolveUnlockedItemAsync(legacy).ConfigureAwait(false);
+                if (legacyPath is not null)
+                    return await ReadItemSecretAsync(legacyPath.Value).ConfigureAwait(false);
+            }
+
+            return null;
         }
         catch (Exception ex)
         {
@@ -124,8 +143,14 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
 
         try
         {
-            var items = await SearchItemPathsAsync(key).ConfigureAwait(false);
-            foreach (var itemPath in items)
+            var (unlocked, locked) = await SearchByAttributesAsync(new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["app"] = AppAttribute,
+                [KeyAttribute] = key
+            }).ConfigureAwait(false);
+            foreach (var itemPath in unlocked)
+                await DeleteItemAsync(itemPath).ConfigureAwait(false);
+            foreach (var itemPath in locked)
                 await DeleteItemAsync(itemPath).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -149,6 +174,17 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
 
             _initialized = true;
             var address = DBusAddress.Session;
+            if (string.IsNullOrWhiteSpace(address))
+            {
+                var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+                if (!string.IsNullOrWhiteSpace(runtimeDir))
+                {
+                    var busPath = Path.Combine(runtimeDir, "bus");
+                    if (File.Exists(busPath))
+                        address = $"unix:path={busPath}";
+                }
+            }
+
             if (string.IsNullOrWhiteSpace(address))
             {
                 LastError = "DBUS_SESSION_BUS_ADDRESS is not set.";
@@ -240,10 +276,46 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
             null);
     }
 
-    private Task<List<ObjectPath>> SearchItemPathsAsync(string key)
+    public static bool TryParseLegacyAccountKey(string key, out string accountId, out string kind)
+    {
+        accountId = string.Empty;
+        kind = string.Empty;
+        if (string.IsNullOrWhiteSpace(key))
+            return false;
+
+        var trimmed = key.Trim();
+        if (trimmed.StartsWith("account_secret:", StringComparison.Ordinal))
+            trimmed = trimmed["account_secret:".Length..];
+
+        var sep = trimmed.LastIndexOf(':');
+        if (sep <= 0 || sep >= trimmed.Length - 1)
+            return false;
+
+        accountId = trimmed[..sep];
+        kind = trimmed[(sep + 1)..];
+        return !string.IsNullOrWhiteSpace(accountId) && !string.IsNullOrWhiteSpace(kind);
+    }
+
+    private async Task<ObjectPath?> ResolveUnlockedItemAsync((List<ObjectPath> Unlocked, List<ObjectPath> Locked) found)
+    {
+        if (found.Unlocked.Count > 0)
+            return found.Unlocked[0];
+
+        if (found.Locked.Count == 0)
+            return null;
+
+        var newlyUnlocked = await UnlockItemsAsync(found.Locked).ConfigureAwait(false);
+        if (newlyUnlocked.Count > 0)
+            return newlyUnlocked[0];
+
+        LastError = "OS keyring item is locked — unlock your login keyring.";
+        return null;
+    }
+
+    private Task<(List<ObjectPath> Unlocked, List<ObjectPath> Locked)> SearchByAttributesAsync(IReadOnlyDictionary<string, string> attrs)
     {
         var conn = _connection!;
-        static MessageBuffer BuildRequest(DBusConnection c, string itemKey)
+        static MessageBuffer BuildRequest(DBusConnection c, IReadOnlyDictionary<string, string> searchAttrs)
         {
             using var writer = c.GetMessageWriter();
             writer.WriteMethodCallHeader(
@@ -253,27 +325,55 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
                 signature: "a{ss}",
                 member: "SearchItems");
             var dictStart = writer.WriteDictionaryStart();
-            writer.WriteDictionaryEntryStart();
-            writer.WriteString("app");
-            writer.WriteString(AppAttribute);
-            writer.WriteDictionaryEntryStart();
-            writer.WriteString(KeyAttribute);
-            writer.WriteString(itemKey);
+            foreach (var pair in searchAttrs)
+            {
+                writer.WriteDictionaryEntryStart();
+                writer.WriteString(pair.Key);
+                writer.WriteString(pair.Value);
+            }
             writer.WriteDictionaryEnd(dictStart);
             return writer.CreateMessage();
         }
 
         return conn.CallMethodAsync(
-            BuildRequest(conn, key),
+            BuildRequest(conn, attrs),
             static (Message message, object? _) =>
             {
                 var reader = message.GetBodyReader();
                 var unlocked = reader.ReadArrayOfObjectPath();
                 var locked = reader.ReadArrayOfObjectPath();
-                var list = new List<ObjectPath>(unlocked.Length + locked.Length);
-                list.AddRange(unlocked);
-                list.AddRange(locked);
-                return list;
+                return (Unlocked: new List<ObjectPath>(unlocked), Locked: new List<ObjectPath>(locked));
+            },
+            null);
+    }
+
+    private Task<List<ObjectPath>> UnlockItemsAsync(IReadOnlyList<ObjectPath> lockedPaths)
+    {
+        var conn = _connection!;
+        static MessageBuffer BuildRequest(DBusConnection c, IReadOnlyList<ObjectPath> paths)
+        {
+            using var writer = c.GetMessageWriter();
+            writer.WriteMethodCallHeader(
+                destination: ServiceBusName,
+                path: ServicePath,
+                @interface: ServiceInterface,
+                signature: "ao",
+                member: "Unlock");
+            var arrStart = writer.WriteArrayStart(DBusType.ObjectPath);
+            foreach (var p in paths)
+                writer.WriteObjectPath(p);
+            writer.WriteArrayEnd(arrStart);
+            return writer.CreateMessage();
+        }
+
+        return conn.CallMethodAsync(
+            BuildRequest(conn, lockedPaths),
+            static (Message message, object? _) =>
+            {
+                var reader = message.GetBodyReader();
+                var unlocked = reader.ReadArrayOfObjectPath();
+                _ = reader.ReadObjectPath(); // prompt path
+                return new List<ObjectPath>(unlocked);
             },
             null);
     }

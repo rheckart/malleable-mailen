@@ -152,14 +152,24 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         {
             var senderAllowed = await _store.IsRemoteImageAllowedAsync("sender", m.From.Email, ct).ConfigureAwait(false);
             var allow = allowRemoteImages || threadAllowed || senderAllowed;
-            var rawHtml = FormatMessageHtml(m.BodyText);
+            var hasHtml = !string.IsNullOrWhiteSpace(m.BodyHtml) || HtmlTagRegex().IsMatch(m.BodyText);
+            var rawHtml = !string.IsNullOrWhiteSpace(m.BodyHtml) ? m.BodyHtml! : FormatMessageHtml(m.BodyText);
             var sanitized = _sanitizer.Sanitize(rawHtml, allow);
+            var rich = hasHtml ? HtmlEmailSanitizer.SanitizeForWebEngine(rawHtml, allow) : null;
+
+            var hasBlocked = sanitized.HasBlockedRemoteImages || (rich?.HasBlockedRemoteImages ?? false);
+            var blockedUrls = rich is { BlockedImageUrls.Count: > 0 }
+                ? sanitized.BlockedImageUrls
+                    .Concat(rich.BlockedImageUrls)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList()
+                : sanitized.BlockedImageUrls;
 
             result.Add(new UiMessageView(
                 m.Id, m.ThreadId, m.From, m.To, m.Cc, m.Subject, m.BodyText,
                 sanitized.Html, m.Date, m.IsRead, m.IsStarred, m.HasListUnsubscribe,
-                m.AuthResults, sanitized.HasBlockedRemoteImages, sanitized.BlockedImageUrls,
-                m.Attachments, m.Labels, m.LocalScamScore));
+                m.AuthResults, hasBlocked, blockedUrls,
+                m.Attachments, m.Labels, m.LocalScamScore, hasHtml, rich?.Html));
         }
 
         return result;

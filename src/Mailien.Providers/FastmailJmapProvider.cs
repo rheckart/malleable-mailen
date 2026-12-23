@@ -822,7 +822,8 @@ public sealed class FastmailJmapProvider : IMailProvider
             AuthResults: authResults,
             Labels: labels,
             Attachments: attachments,
-            LinkHosts: ProviderHttpHelpers.ExtractLinkHosts(bodyText, bodyHtml));
+            LinkHosts: ProviderHttpHelpers.ExtractLinkHosts(bodyText, bodyHtml),
+            BodyHtml: string.IsNullOrWhiteSpace(bodyHtml) ? null : bodyHtml);
     }
 
     private static string ExtractBodyValue(JsonElement em, string partListProp)

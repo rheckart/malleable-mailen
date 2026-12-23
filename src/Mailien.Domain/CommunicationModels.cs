@@ -32,7 +32,8 @@ public sealed record MessageRecord(
     IReadOnlyList<string> Labels,
     IReadOnlyList<AttachmentRecord> Attachments,
     IReadOnlyList<string> LinkHosts,
-    int LocalScamScore = 0);
+    int LocalScamScore = 0,
+    string? BodyHtml = null);
 
 public sealed record ThreadRecord(
     string Id,

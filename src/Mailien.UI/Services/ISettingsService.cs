@@ -13,7 +13,23 @@ public interface ISettingsService
     Task RemoveAccountAsync(string accountId, CancellationToken ct = default);
     Task<string> SyncAccountAsync(string accountId, CancellationToken ct = default);
     Task<string> SyncAllAccountsAsync(CancellationToken ct = default) => Task.FromResult("Sync unavailable.");
+    async Task<UiSyncSummary> SyncAllAccountsDetailedAsync(CancellationToken ct = default)
+    {
+        var summary = await SyncAllAccountsAsync(ct).ConfigureAwait(false);
+        var accounts = await GetAccountsAsync(ct).ConfigureAwait(false);
+        var enabled = accounts.Count(a => a.Enabled);
+        var failing = accounts.Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.LastError)).ToList();
+        var ok = failing.Count == 0 && !summary.StartsWith("Sync failed:", StringComparison.OrdinalIgnoreCase);
+        return new UiSyncSummary(ok, enabled, failing.Count, summary, failing.FirstOrDefault()?.LastError);
+    }
     Task<(bool Ok, string Message)> TestAccountConnectionAsync(string accountId, CancellationToken ct = default) => Task.FromResult((false, "Connection test unavailable."));
+    Task<(bool Ok, string Message)> UpdateAccountCredentialsAsync(UiUpdateAccountCredentialsRequest request, CancellationToken ct = default) =>
+        Task.FromResult((false, "Credential updates unavailable."));
+    Task<IReadOnlyList<UiErrorLogItem>> GetErrorLogsAsync(int limit = 200, CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<UiErrorLogItem>>([]);
+    Task ClearErrorLogsAsync(CancellationToken ct = default) => Task.CompletedTask;
+    Task<UiSecretStoreDiagnostics> GetSecretStoreDiagnosticsAsync(CancellationToken ct = default) =>
+        Task.FromResult(new UiSecretStoreDiagnostics("unknown", true));
 
     Task<UiCloudSettings> GetCloudSettingsAsync(CancellationToken ct = default);
     Task SaveCloudSettingsAsync(UiCloudSettings settings, CancellationToken ct = default);
@@ -31,6 +47,8 @@ public sealed class InMemorySettingsService : ISettingsService
     private AiClientConfig _aiConfig = new();
     private string? _apiKey;
     private readonly List<UiAccountSummary> _accounts = [];
+    private readonly List<UiErrorLogItem> _errorLogs = [];
+    private long _nextErrorLogId = 1;
     private UiCloudSettings _cloud = new();
     private string? _cloudPassphrase;
     private string? _cloudAuthToken;
@@ -166,6 +184,89 @@ public sealed class InMemorySettingsService : ISettingsService
             return Task.FromResult((true, $"Connected to {account.Email}."));
         }
     }
+
+    public void AddErrorLog(UiErrorLogItem entry)
+    {
+        ArgumentNullException.ThrowIfNull(entry);
+        lock (_gate)
+        {
+            var id = entry.Id > 0 ? entry.Id : _nextErrorLogId++;
+            if (entry.Id >= _nextErrorLogId)
+                _nextErrorLogId = entry.Id + 1;
+            _errorLogs.Add(entry with { Id = id });
+        }
+    }
+
+    public Task<UiSyncSummary> SyncAllAccountsDetailedAsync(CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            if (_accounts.Count == 0)
+                return Task.FromResult(new UiSyncSummary(true, 0, 0, "No accounts configured."));
+
+            var now = DateTimeOffset.UtcNow;
+            var synced = 0;
+            var failed = 0;
+            string? firstError = null;
+            for (var i = 0; i < _accounts.Count; i++)
+            {
+                if (!_accounts[i].Enabled)
+                    continue;
+                synced++;
+                if (!string.IsNullOrWhiteSpace(_accounts[i].LastError))
+                {
+                    failed++;
+                    firstError ??= _accounts[i].LastError;
+                }
+                else
+                {
+                    _accounts[i] = _accounts[i] with { LastSyncedAt = now };
+                }
+            }
+
+            var summary = failed == 0
+                ? $"Synced {synced} account(s)."
+                : $"Synced {synced} account(s) ({failed} with errors).";
+            return Task.FromResult(new UiSyncSummary(failed == 0, synced, failed, summary, firstError));
+        }
+    }
+
+    public Task<(bool Ok, string Message)> UpdateAccountCredentialsAsync(UiUpdateAccountCredentialsRequest request, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        lock (_gate)
+        {
+            var idx = _accounts.FindIndex(a => string.Equals(a.Id, request.AccountId, StringComparison.Ordinal));
+            if (idx < 0)
+                return Task.FromResult((false, "Account not found."));
+
+            _accounts[idx] = _accounts[idx] with { LastError = null };
+            return Task.FromResult((true, $"Updated credentials for {_accounts[idx].Email}."));
+        }
+    }
+
+    public Task<IReadOnlyList<UiErrorLogItem>> GetErrorLogsAsync(int limit = 200, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            var items = _errorLogs
+                .OrderByDescending(e => e.CreatedAt)
+                .ThenByDescending(e => e.Id)
+                .Take(Math.Max(0, limit))
+                .ToList();
+            return Task.FromResult<IReadOnlyList<UiErrorLogItem>>(items);
+        }
+    }
+
+    public Task ClearErrorLogsAsync(CancellationToken ct = default)
+    {
+        lock (_gate)
+            _errorLogs.Clear();
+        return Task.CompletedTask;
+    }
+
+    public Task<UiSecretStoreDiagnostics> GetSecretStoreDiagnosticsAsync(CancellationToken ct = default) =>
+        Task.FromResult(new UiSecretStoreDiagnostics("in-memory", true));
 
     public Task<UiCloudSettings> GetCloudSettingsAsync(CancellationToken ct = default)
     {

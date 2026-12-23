@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -474,5 +475,54 @@ public sealed class DesktopSyncWiringTests
             Subject: "Demo only",
             BodyText: "Local only"));
         Assert.Empty(provider.SentRequests);
+    }
+
+    [Fact]
+    public void ResolveLinuxDisplayFallback_HandlesExistingEnvWaylandLockPreferenceX11AndEmptyDirs()
+    {
+        var tempRoot = Path.Combine(Path.GetTempPath(), $"mailien-display-test-{Guid.NewGuid():N}");
+        var runtimeDir = Path.Combine(tempRoot, "runtime");
+        var x11Dir = Path.Combine(tempRoot, "x11");
+        Directory.CreateDirectory(runtimeDir);
+        Directory.CreateDirectory(x11Dir);
+
+        try
+        {
+            // Leaves environment untouched when WAYLAND_DISPLAY or DISPLAY is already set.
+            Assert.Equal((null, null), DesktopCoreServices.ResolveLinuxDisplayFallback("wayland-0", null, runtimeDir, x11Dir));
+            Assert.Equal((null, null), DesktopCoreServices.ResolveLinuxDisplayFallback(null, ":1", runtimeDir, x11Dir));
+
+            // Empty dirs return (null, null).
+            Assert.Equal((null, null), DesktopCoreServices.ResolveLinuxDisplayFallback(null, null, runtimeDir, x11Dir));
+
+            // X11 fallback picks numeric X0 and ignores X0_.
+            File.WriteAllText(Path.Combine(x11Dir, "X0_"), string.Empty);
+            File.WriteAllText(Path.Combine(x11Dir, "X2"), string.Empty);
+            File.WriteAllText(Path.Combine(x11Dir, "X0"), string.Empty);
+            Assert.Equal(("DISPLAY", ":0"), DesktopCoreServices.ResolveLinuxDisplayFallback(null, null, runtimeDir, x11Dir));
+
+            // Wayland socket ignores .lock files and prefers a socket with a matching .lock file over a stale one.
+            File.WriteAllText(Path.Combine(runtimeDir, "wayland-0"), string.Empty);
+            File.WriteAllText(Path.Combine(runtimeDir, "wayland-1"), string.Empty);
+            File.WriteAllText(Path.Combine(runtimeDir, "wayland-1.lock"), string.Empty);
+            Assert.Equal(("WAYLAND_DISPLAY", "wayland-1"), DesktopCoreServices.ResolveLinuxDisplayFallback(null, null, runtimeDir, x11Dir));
+            Assert.Equal(("wayland-1", ":0"), DesktopCoreServices.ResolveLinuxDisplayFallbacks(null, null, runtimeDir, x11Dir));
+        }
+        finally
+        {
+            if (Directory.Exists(tempRoot))
+                Directory.Delete(tempRoot, recursive: true);
+        }
+    }
+
+    [Fact]
+    public async Task ServiceProvider_AsyncDisposal_DisposesAsyncOnlyServicesCleanly()
+    {
+        var services = new ServiceCollection();
+        DesktopCoreServices.RegisterCoreServices(services, new DesktopLaunchOptions(Demo: true, Mcp: false, Background: false));
+        await using var provider = services.BuildServiceProvider();
+
+        _ = provider.GetRequiredService<LinuxDesktopBridge>();
+        _ = provider.GetRequiredService<ISecretStore>();
     }
 }

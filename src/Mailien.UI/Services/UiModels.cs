@@ -47,7 +47,9 @@ public sealed record UiMessageView(
     IReadOnlyList<string> BlockedImageUrls,
     IReadOnlyList<AttachmentRecord> Attachments,
     IReadOnlyList<string> Labels,
-    int LocalScamScore);
+    int LocalScamScore,
+    bool HasHtmlBody = false,
+    string? RichHtmlDocument = null);
 
 public sealed record UiLensCardView(
     string LensId,

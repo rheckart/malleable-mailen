@@ -5,6 +5,9 @@ using AwAUI.Desktop;
 using Mailien.Providers;
 using Mailien.UI.Services;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Logging.Abstractions;
+using Starling.Engine;
 
 namespace Mailien.Desktop;
 
@@ -18,33 +21,36 @@ public static class Program
             return RunMcpModeAsync(options).GetAwaiter().GetResult();
 
         var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        services.AddStarlingEngine();
         DesktopCoreServices.RegisterCoreServices(services, options);
 
-        using var provider = services.BuildServiceProvider();
-        var dataAdapter = provider.GetRequiredService<IMailienUiDataAdapter>();
-        if (dataAdapter is LocalCoreUiDataAdapter localAdapter)
-            localAdapter.EnsureInitializedAsync().GetAwaiter().GetResult();
-
-        var workspaceState = provider.GetRequiredService<WorkspaceStateService>();
-        workspaceState.LoadPersistedRevisionsAsync().GetAwaiter().GetResult();
-
-        var settingsService = provider.GetRequiredService<LocalDesktopSettingsService>();
-        settingsService.LoadAndApplySavedAiConfigAsync().GetAwaiter().GetResult();
-
-        var themeWatcher = provider.GetRequiredService<OmarchyThemeWatcher>();
-        themeWatcher.AttachToWorkspace(workspaceState);
-
-        var syncEngine = provider.GetService<SyncEngine>();
+        var provider = services.BuildServiceProvider();
         EventHandler<SyncEngineEventArgs>? onSyncEvent = null;
-        if (syncEngine is not null)
-        {
-            onSyncEvent = (_, _) => workspaceState.RaiseDataChanged();
-            syncEngine.DataChanged += onSyncEvent;
-            syncEngine.SyncCompleted += onSyncEvent;
-        }
-
+        SyncEngine? syncEngine = null;
         try
         {
+            var dataAdapter = provider.GetRequiredService<IMailienUiDataAdapter>();
+            if (dataAdapter is LocalCoreUiDataAdapter localAdapter)
+                localAdapter.EnsureInitializedAsync().GetAwaiter().GetResult();
+
+            var workspaceState = provider.GetRequiredService<WorkspaceStateService>();
+            workspaceState.LoadPersistedRevisionsAsync().GetAwaiter().GetResult();
+
+            var settingsService = provider.GetRequiredService<LocalDesktopSettingsService>();
+            settingsService.LoadAndApplySavedAiConfigAsync().GetAwaiter().GetResult();
+
+            var themeWatcher = provider.GetRequiredService<OmarchyThemeWatcher>();
+            themeWatcher.AttachToWorkspace(workspaceState);
+
+            syncEngine = provider.GetService<SyncEngine>();
+            if (syncEngine is not null)
+            {
+                onSyncEvent = (_, _) => workspaceState.RaiseDataChanged();
+                syncEngine.DataChanged += onSyncEvent;
+                syncEngine.SyncCompleted += onSyncEvent;
+            }
+
             var desktopBridge = provider.GetRequiredService<LinuxDesktopBridge>();
             _ = desktopBridge.TryConnectAsync();
 
@@ -53,11 +59,12 @@ public static class Program
 
             if (!options.Demo && syncEngine is not null)
             {
+                var bgSyncEngine = syncEngine;
                 _ = Task.Run(async () =>
                 {
                     try
                     {
-                        await syncEngine.SyncAllAccountsAsync().ConfigureAwait(false);
+                        await bgSyncEngine.SyncAllAccountsAsync().ConfigureAwait(false);
                     }
                     catch
                     {
@@ -66,9 +73,20 @@ public static class Program
                 });
             }
 
-            return AwAppBuilder.Create()
-                .UseDevToolsPanel()
-                .RunApplication(new MailienAwAuiApp(host), awArgs);
+            DesktopCoreServices.EnsureLinuxDisplayEnvironment();
+
+            try
+            {
+                return AwAppBuilder.Create()
+                    .UseDevToolsPanel()
+                    .RunApplication(new MailienAwAuiApp(host), awArgs);
+            }
+            catch (PlatformNotSupportedException ex)
+            {
+                Console.Error.WriteLine($"Unable to initialize desktop display: {ex.Message}");
+                Console.Error.WriteLine("Set WAYLAND_DISPLAY (e.g. wayland-1) or DISPLAY (e.g. :0), or run with --mcp for headless stdio mode.");
+                return 1;
+            }
         }
         finally
         {
@@ -77,6 +95,7 @@ public static class Program
                 syncEngine.DataChanged -= onSyncEvent;
                 syncEngine.SyncCompleted -= onSyncEvent;
             }
+            provider.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
     }
 

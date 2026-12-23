@@ -235,6 +235,96 @@ public sealed class ProvidersTests
     }
 
     [Fact]
+    public void LinuxSecretServiceStore_TryParseLegacyAccountKey_ParsesCanonicalAndDesktopKeys()
+    {
+        Assert.True(LinuxSecretServiceStore.TryParseLegacyAccountKey("acct-1:jmap_token", out var id1, out var k1));
+        Assert.Equal("acct-1", id1);
+        Assert.Equal("jmap_token", k1);
+
+        Assert.True(LinuxSecretServiceStore.TryParseLegacyAccountKey("account_secret:acct-2:oauth_access_token", out var id2, out var k2));
+        Assert.Equal("acct-2", id2);
+        Assert.Equal("oauth_access_token", k2);
+
+        Assert.True(LinuxSecretServiceStore.TryParseLegacyAccountKey("ns:acct-3:gmail_oauth_client", out var id3, out var k3));
+        Assert.Equal("ns:acct-3", id3);
+        Assert.Equal("gmail_oauth_client", k3);
+
+        Assert.False(LinuxSecretServiceStore.TryParseLegacyAccountKey("_mailien_keyring_probe", out _, out _));
+        Assert.False(LinuxSecretServiceStore.TryParseLegacyAccountKey("account_secret:", out _, out _));
+        Assert.False(LinuxSecretServiceStore.TryParseLegacyAccountKey(":jmap_token", out _, out _));
+        Assert.False(LinuxSecretServiceStore.TryParseLegacyAccountKey("acct-1:", out _, out _));
+    }
+
+    [Fact]
+    public async Task AccountSecretKeys_LegacyGmailKeys_And_OAuthClientJsonFallback()
+    {
+        var secrets = new InMemorySecretStore();
+        await secrets.SetAsync("gm-legacy:gmail_access_token", "legacy-access");
+        await secrets.SetAsync("gm-legacy:gmail_refresh_token", "legacy-refresh");
+        await secrets.SetAsync("gm-legacy:gmail_app_password", "legacy-app-pw");
+        await secrets.SetAsync("gm-legacy:gmail_oauth_client", """{"installed":{"client_id":"legacy-cid","client_secret":"legacy-csec"}}""");
+
+        Assert.Contains("gm-legacy:gmail_access_token", AccountSecretKeys.OAuthAccessTokenKeys("gm-legacy"));
+        Assert.Contains("gm-legacy:gmail_refresh_token", AccountSecretKeys.OAuthRefreshTokenKeys("gm-legacy"));
+        Assert.Contains("gm-legacy:gmail_app_password", AccountSecretKeys.ImapPasswordKeys("gm-legacy"));
+
+        Assert.Equal("legacy-access", await AccountSecretKeys.GetFirstSecretAsync(secrets, default, AccountSecretKeys.OAuthAccessTokenKeys("gm-legacy")));
+        Assert.Equal("legacy-refresh", await AccountSecretKeys.GetFirstSecretAsync(secrets, default, AccountSecretKeys.OAuthRefreshTokenKeys("gm-legacy")));
+        Assert.Equal("legacy-app-pw", await AccountSecretKeys.GetFirstSecretAsync(secrets, default, AccountSecretKeys.ImapPasswordKeys("gm-legacy")));
+
+        var (cid, csec) = await AccountSecretKeys.GetOAuthClientCredentialsAsync(secrets, "gm-legacy");
+        Assert.Equal("legacy-cid", cid);
+        Assert.Equal("legacy-csec", csec);
+
+        // Invalid JSON degrades cleanly to nulls.
+        await secrets.SetAsync("gm-bad:gmail_oauth_client", "{not-json");
+        var (badId, badSec) = await AccountSecretKeys.GetOAuthClientCredentialsAsync(secrets, "gm-bad");
+        Assert.Null(badId);
+        Assert.Null(badSec);
+    }
+
+    [Fact]
+    public async Task GmailApiProvider_Refreshes401_UsingLegacyRefreshTokenAndOAuthClientJson()
+    {
+        var secrets = new InMemorySecretStore();
+        await secrets.SetAsync("gm-leg:gmail_access_token", "expired-token");
+        await secrets.SetAsync("gm-leg:gmail_refresh_token", "legacy-refresh-tok");
+        await secrets.SetAsync("gm-leg:gmail_oauth_client", """{"installed":{"client_id":"cid-leg","client_secret":"csec-leg"}}""");
+
+        var handler = new MockHttpMessageHandler((req, body) =>
+        {
+            if (req.RequestUri!.Host == "oauth2.googleapis.com" && req.RequestUri.AbsolutePath == "/token")
+            {
+                Assert.Contains("refresh_token=legacy-refresh-tok", body);
+                Assert.Contains("client_id=cid-leg", body);
+                Assert.Contains("client_secret=csec-leg", body);
+                return MockHttpMessageHandler.JsonResponse("""{"access_token":"fresh-token","expires_in":3600}""");
+            }
+
+            if (req.RequestUri.AbsolutePath.EndsWith("/labels"))
+            {
+                if (req.Headers.Authorization?.Parameter != "fresh-token")
+                    return MockHttpMessageHandler.JsonResponse("""{"error":{"message":"invalid credentials"}}""", HttpStatusCode.Unauthorized);
+                return MockHttpMessageHandler.JsonResponse("""{"labels":[{"id":"INBOX","name":"INBOX","messagesTotal":0,"messagesUnread":0}]}""");
+            }
+
+            if (req.RequestUri.AbsolutePath.EndsWith("/messages"))
+                return MockHttpMessageHandler.JsonResponse("""{"messages":[],"historyId":"200"}""");
+
+            return MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
+        });
+
+        using var http = new HttpClient(handler);
+        var provider = new GmailApiProvider(http, secrets, "https://gmail.test/gmail/v1");
+        var acc = MakeAccount("gm-leg", "gmail_oauth", "maya@gmail.example");
+
+        var sync = await provider.SyncAsync(acc, null);
+        Assert.Equal("200", sync.NextCursor);
+        Assert.Equal("fresh-token", await secrets.GetAsync(AccountSecretKeys.OAuthAccessToken("gm-leg")));
+        Assert.Equal("expired-token", await secrets.GetAsync(AccountSecretKeys.LegacyGmailAccessToken("gm-leg")));
+    }
+
+    [Fact]
     public void ImapSmtpProvider_ResolvesGmailAndBuildsMimeMessage()
     {
         var gm = MakeAccount("g1", "gmail_imap", "maya@gmail.com");

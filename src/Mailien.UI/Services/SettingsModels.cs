@@ -45,3 +45,31 @@ public sealed record UiSecurityMcpSettings(
     bool ScamShieldEnabled = true,
     bool ScamShieldAiEscalationEnabled = true,
     bool McpEnabled = true);
+
+public sealed record UiErrorLogItem(
+    long Id,
+    string Scope,
+    string Message,
+    string? Detail,
+    DateTimeOffset CreatedAt,
+    string? AccountId = null,
+    string Severity = "error");
+
+public sealed record UiSecretStoreDiagnostics(
+    string Backend,
+    bool IsAvailable,
+    string? LastError = null);
+
+public sealed record UiSyncSummary(
+    bool Ok,
+    int EnabledAccounts,
+    int FailedAccounts,
+    string Summary,
+    string? FirstError = null);
+
+public sealed record UiUpdateAccountCredentialsRequest(
+    string AccountId,
+    string? Secret = null,
+    string? DavSecret = null,
+    string? RefreshToken = null,
+    string? OAuthClientJson = null);

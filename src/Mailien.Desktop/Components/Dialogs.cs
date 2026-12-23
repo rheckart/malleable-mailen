@@ -61,6 +61,14 @@ public sealed class SettingsDialog : Component
     private string _customCalDavUrl = string.Empty;
     private string _customCardDavUrl = string.Empty;
     private string _customDavSecret = string.Empty;
+    private string? _editingAccountId;
+    private string _editSecret = string.Empty;
+    private string _editDavSecret = string.Empty;
+    private string _editRefreshToken = string.Empty;
+    private string _editOAuthClientJson = string.Empty;
+
+    private IReadOnlyList<UiErrorLogItem> _errorLogs = [];
+    private UiSecretStoreDiagnostics? _secretStoreDiag;
 
     private string _yamlDraft = string.Empty;
     private string _lastSyncedSpecYaml = string.Empty;
@@ -103,8 +111,11 @@ public sealed class SettingsDialog : Component
         {
             if (_host is not null)
             {
+                var prevTab = _tab;
                 _tab = _host.State.ActiveSettingsTab;
                 SyncSpecDraftFromState(_host);
+                if (!string.Equals(prevTab, _tab, StringComparison.Ordinal) && string.Equals(_tab, "logs", StringComparison.Ordinal))
+                    _ = RefreshLogsAsync(_host);
             }
             Invalidate();
         });
@@ -129,6 +140,8 @@ public sealed class SettingsDialog : Component
         _aiEnabled = ai.Enabled;
         _aiHasSavedKey = ai.HasApiKey;
         _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+        _errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
+        _secretStoreDiag = await host.Settings.GetSecretStoreDiagnosticsAsync().ConfigureAwait(false);
         var cloud = await host.Settings.GetCloudSettingsAsync().ConfigureAwait(false);
         _cloudServerUrl = cloud.ServerUrl;
         _cloudStatus = await host.Settings.GetCloudSyncStatusAsync().ConfigureAwait(false);
@@ -176,6 +189,8 @@ public sealed class SettingsDialog : Component
                                     _feedback = null;
                                     _error = null;
                                     host.State.ToggleSettings(true, v);
+                                    if (string.Equals(v, "logs", StringComparison.Ordinal))
+                                        _ = RefreshLogsAsync(host);
                                     Invalidate();
                                 }
                             },
@@ -189,14 +204,16 @@ public sealed class SettingsDialog : Component
                                         new TabsTrigger { Value = "accounts", Children = [new UIText("Accounts")] },
                                         new TabsTrigger { Value = "cloud", Children = [new UIText("Cloud & Sync")] },
                                         new TabsTrigger { Value = "security", Children = [new UIText("Scam & MCP")] },
-                                        new TabsTrigger { Value = "spec", Children = [new UIText("Spec / YAML")] }
+                                        new TabsTrigger { Value = "spec", Children = [new UIText("Spec / YAML")] },
+                                        new TabsTrigger { Value = "logs", Children = [new UIText(_errorLogs.Count > 0 ? $"Logs ({_errorLogs.Count})" : "Logs")] }
                                     ]
                                 },
                                 new TabsContent { Value = "ai", Children = [BuildAiTab(host)] },
                                 new TabsContent { Value = "accounts", Children = [BuildAccountsTab(host)] },
                                 new TabsContent { Value = "cloud", Children = [BuildCloudTab(host)] },
                                 new TabsContent { Value = "security", Children = [BuildSecurityTab(host)] },
-                                new TabsContent { Value = "spec", Children = [BuildSpecTab(host)] }
+                                new TabsContent { Value = "spec", Children = [BuildSpecTab(host)] },
+                                new TabsContent { Value = "logs", Children = [BuildLogsTab(host)] }
                             ]
                         }
                     ]
@@ -321,11 +338,15 @@ public sealed class SettingsDialog : Component
                         UiHelpers.Box("mln-aw-row",
                             UiHelpers.Btn("Test", () => _ = TestAccountAsync(host, acct.Id), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
                             UiHelpers.Btn("Sync", () => _ = SyncAccountAsync(host, acct.Id), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
+                            UiHelpers.Btn("Update Token", () => BeginEditCredentials(acct.Id), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
                             UiHelpers.Btn("Remove", () => _ = RemoveAccountAsync(host, acct.Id), ButtonVariant.Destructive, ButtonSize.Sm, disabled: _busy)))
                 };
 
                 if (!string.IsNullOrWhiteSpace(acct.LastError))
                     cardNodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText($"Last error: {acct.LastError}")));
+
+                if (string.Equals(_editingAccountId, acct.Id, StringComparison.Ordinal))
+                    cardNodes.Add(BuildAccountCredentialEditor(host, acct));
 
                 nodes.Add(UiHelpers.Box("mln-aw-message-card", cardNodes));
             }
@@ -629,6 +650,297 @@ public sealed class SettingsDialog : Component
         return UiHelpers.Box("mln-aw-col", nodes);
     }
 
+    private Node BuildAccountCredentialEditor(MailienAwAuiHost host, UiAccountSummary acct)
+    {
+        var provider = acct.Provider.Trim().ToLowerInvariant();
+        var isJmap = provider is "jmap" or "fastmail_jmap" or "fastmail";
+        var isGmailOAuth = provider is "gmail_oauth" or "gmail_api";
+
+        var inputs = new List<Node>();
+        if (isJmap)
+        {
+            inputs.Add(UiHelpers.Field("New JMAP API token", new Input
+            {
+                IsSensitive = true,
+                Placeholder = "Paste Fastmail JMAP API token...",
+                Value = _editSecret,
+                ValueChanged = v => _editSecret = v
+            }));
+            inputs.Add(UiHelpers.Field("CalDAV/CardDAV app password (optional)", new Input
+            {
+                IsSensitive = true,
+                Placeholder = "Leave blank to keep existing",
+                Value = _editDavSecret,
+                ValueChanged = v => _editDavSecret = v
+            }));
+        }
+        else if (isGmailOAuth)
+        {
+            inputs.Add(UiHelpers.Field("OAuth access token (optional if refresh + client JSON provided)", new Input
+            {
+                IsSensitive = true,
+                Placeholder = "Paste Gmail OAuth access token...",
+                Value = _editSecret,
+                ValueChanged = v => _editSecret = v
+            }));
+            inputs.Add(UiHelpers.Field("OAuth refresh token (optional)", new Input
+            {
+                IsSensitive = true,
+                Placeholder = "Paste Gmail OAuth refresh token...",
+                Value = _editRefreshToken,
+                ValueChanged = v => _editRefreshToken = v
+            }));
+            inputs.Add(UiHelpers.Field("OAuth client JSON (optional)", new Textarea
+            {
+                Rows = 3,
+                Placeholder = "{\"installed\":{\"client_id\":\"...\",\"client_secret\":\"...\"}}",
+                Value = _editOAuthClientJson,
+                ValueChanged = v => _editOAuthClientJson = v
+            }));
+        }
+        else
+        {
+            inputs.Add(UiHelpers.Field("New IMAP / SMTP password", new Input
+            {
+                IsSensitive = true,
+                Placeholder = "Paste app password or mailbox password...",
+                Value = _editSecret,
+                ValueChanged = v => _editSecret = v
+            }));
+            inputs.Add(UiHelpers.Field("CalDAV/CardDAV password (optional)", new Input
+            {
+                IsSensitive = true,
+                Placeholder = "Leave blank to keep existing",
+                Value = _editDavSecret,
+                ValueChanged = v => _editDavSecret = v
+            }));
+        }
+
+        inputs.Add(UiHelpers.Box("mln-aw-row",
+            UiHelpers.Btn(_busy ? "Saving..." : "Save & Test", () => _ = SaveAccountCredentialsAsync(host, acct.Id), ButtonVariant.Default, ButtonSize.Sm, disabled: _busy),
+            UiHelpers.Btn("Cancel", CancelEditCredentials, ButtonVariant.Ghost, ButtonSize.Sm, disabled: _busy)));
+
+        return UiHelpers.Box("mln-aw-col", inputs);
+    }
+
+    private Node BuildLogsTab(MailienAwAuiHost host)
+    {
+        var nodes = new List<Node>();
+
+        var diag = _secretStoreDiag;
+        var diagAvailable = diag?.IsAvailable ?? false;
+        var keyringNodes = new List<Node>
+        {
+            UiHelpers.Box("mln-aw-thread-top",
+                UiHelpers.Label("OS Keyring / Secret Store", "mln-aw-thread-sender"),
+                UiHelpers.Chip(diag is null ? "Checking..." : (diagAvailable ? "Available" : "Unavailable"),
+                    diagAvailable ? BadgeVariant.Default : BadgeVariant.Destructive)),
+            UiHelpers.Label($"Backend: {diag?.Backend ?? "Checking..."}", "mln-aw-muted")
+        };
+        if (!string.IsNullOrWhiteSpace(diag?.LastError))
+            keyringNodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(diag.LastError)));
+        nodes.Add(UiHelpers.Box("mln-aw-message-card", keyringNodes));
+
+        var failingAccounts = _accounts
+            .Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.LastError))
+            .ToList();
+        if (failingAccounts.Count > 0)
+        {
+            var acctNodes = new List<Node>
+            {
+                UiHelpers.Box("mln-aw-thread-top",
+                    UiHelpers.Label($"Failing Accounts ({failingAccounts.Count})", "mln-aw-thread-sender"),
+                    UiHelpers.Btn("Open Accounts", () =>
+                    {
+                        _tab = "accounts";
+                        host.State.ToggleSettings(true, "accounts");
+                        Invalidate();
+                    }, ButtonVariant.Outline, ButtonSize.Xs))
+            };
+            foreach (var acct in failingAccounts)
+            {
+                acctNodes.Add(UiHelpers.Box("mln-aw-error-box",
+                    new UIText($"{acct.Email} ({acct.Provider}): {acct.LastError}")));
+            }
+            nodes.Add(UiHelpers.Box("mln-aw-message-card", acctNodes));
+        }
+
+        nodes.Add(UiHelpers.Box("mln-aw-row",
+            UiHelpers.Label($"Error Log ({_errorLogs.Count})", "mln-aw-section-label"),
+            UiHelpers.Btn("Refresh", () => _ = RefreshLogsAsync(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
+            UiHelpers.Btn("Clear Logs", () => _ = ClearLogsAsync(host), ButtonVariant.Destructive, ButtonSize.Sm, disabled: _busy || _errorLogs.Count == 0)));
+
+        if (_errorLogs.Count == 0)
+        {
+            nodes.Add(UiHelpers.Box("mln-aw-empty", new UIText("No errors logged.")));
+        }
+        else
+        {
+            foreach (var entry in _errorLogs)
+            {
+                var chips = new List<Node>
+                {
+                    UiHelpers.Chip(entry.Severity.ToUpperInvariant(),
+                        string.Equals(entry.Severity, "error", StringComparison.OrdinalIgnoreCase)
+                            ? BadgeVariant.Destructive
+                            : BadgeVariant.Secondary),
+                    UiHelpers.Chip(entry.Scope, BadgeVariant.Outline),
+                    UiHelpers.Label(entry.CreatedAt.ToLocalTime().ToString("g", CultureInfo.InvariantCulture), "mln-aw-muted")
+                };
+                if (!string.IsNullOrWhiteSpace(entry.AccountId))
+                    chips.Add(UiHelpers.Chip(entry.AccountId, BadgeVariant.Secondary));
+
+                var entryNodes = new List<Node>
+                {
+                    UiHelpers.Box("mln-aw-tag-row", chips),
+                    UiHelpers.Label(entry.Message, "mln-aw-thread-subject")
+                };
+                if (!string.IsNullOrWhiteSpace(entry.Detail))
+                    entryNodes.Add(UiHelpers.Box("mln-aw-code", new UIText(entry.Detail)));
+
+                nodes.Add(UiHelpers.Box("mln-aw-message-card", entryNodes));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(_feedback))
+            nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(_feedback)));
+        if (!string.IsNullOrWhiteSpace(_error))
+            nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(_error)));
+
+        return UiHelpers.Box("mln-aw-col mln-aw-dialog-scroll", nodes);
+    }
+
+    private void BeginEditCredentials(string accountId)
+    {
+        _editingAccountId = accountId;
+        _editSecret = string.Empty;
+        _editDavSecret = string.Empty;
+        _editRefreshToken = string.Empty;
+        _editOAuthClientJson = string.Empty;
+        _feedback = null;
+        _error = null;
+        Invalidate();
+    }
+
+    private void CancelEditCredentials()
+    {
+        _editingAccountId = null;
+        _editSecret = string.Empty;
+        _editDavSecret = string.Empty;
+        _editRefreshToken = string.Empty;
+        _editOAuthClientJson = string.Empty;
+        Invalidate();
+    }
+
+    private async Task SaveAccountCredentialsAsync(MailienAwAuiHost host, string accountId)
+    {
+        _busy = true;
+        _feedback = null;
+        _error = null;
+        Invalidate();
+        try
+        {
+            var req = new UiUpdateAccountCredentialsRequest(
+                AccountId: accountId,
+                Secret: NullIfBlank(_editSecret),
+                DavSecret: NullIfBlank(_editDavSecret),
+                RefreshToken: NullIfBlank(_editRefreshToken),
+                OAuthClientJson: NullIfBlank(_editOAuthClientJson));
+            var (ok, saveMsg) = await host.Settings.UpdateAccountCredentialsAsync(req).ConfigureAwait(false);
+            if (!ok)
+            {
+                _error = saveMsg;
+                MailienAwAuiHost.PostToUi(Root, () =>
+                    host.ShowErrorToastWithLogsAction("Credential update failed", saveMsg));
+                return;
+            }
+
+            _editingAccountId = null;
+            _editSecret = string.Empty;
+            _editDavSecret = string.Empty;
+            _editRefreshToken = string.Empty;
+            _editOAuthClientJson = string.Empty;
+
+            var (testOk, testMsg) = await host.Settings.TestAccountConnectionAsync(accountId).ConfigureAwait(false);
+            _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+            _errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
+            _secretStoreDiag = await host.Settings.GetSecretStoreDiagnosticsAsync().ConfigureAwait(false);
+            if (testOk)
+            {
+                _feedback = $"{saveMsg} {testMsg}";
+                MailienAwAuiHost.PostToUi(Root, () =>
+                {
+                    host.State.RaiseDataChanged();
+                    host.ShowToast("Credentials updated", _feedback, ToastVariant.Success);
+                });
+            }
+            else
+            {
+                _error = $"{saveMsg} Connection test failed: {testMsg}";
+                MailienAwAuiHost.PostToUi(Root, () =>
+                {
+                    host.State.RaiseDataChanged();
+                    host.ShowErrorToastWithLogsAction("Credentials saved, test failed", testMsg);
+                });
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+            MailienAwAuiHost.PostToUi(Root, () =>
+                host.ShowErrorToastWithLogsAction("Credential update error", ex.Message));
+        }
+        finally
+        {
+            _busy = false;
+            MailienAwAuiHost.PostToUi(Root, Invalidate);
+        }
+    }
+
+    private async Task RefreshLogsAsync(MailienAwAuiHost host)
+    {
+        _busy = true;
+        Invalidate();
+        try
+        {
+            _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+            _errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
+            _secretStoreDiag = await host.Settings.GetSecretStoreDiagnosticsAsync().ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            MailienAwAuiHost.PostToUi(Root, Invalidate);
+        }
+    }
+
+    private async Task ClearLogsAsync(MailienAwAuiHost host)
+    {
+        _busy = true;
+        _feedback = null;
+        _error = null;
+        Invalidate();
+        try
+        {
+            await host.Settings.ClearErrorLogsAsync().ConfigureAwait(false);
+            _errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
+            _feedback = "Error logs cleared.";
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+            MailienAwAuiHost.PostToUi(Root, Invalidate);
+        }
+    }
+
     private AiClientConfig DraftAi() => new(
         Provider: _aiProvider,
         Model: _aiModel,
@@ -862,7 +1174,13 @@ public sealed class SettingsDialog : Component
                 _feedback = message;
             else
                 _error = message;
-            MailienAwAuiHost.PostToUi(Root, () => host.ShowToast(ok ? "Connection OK" : "Connection failed", message, ok ? ToastVariant.Success : ToastVariant.Error));
+            MailienAwAuiHost.PostToUi(Root, () =>
+            {
+                if (ok)
+                    host.ShowToast("Connection OK", message, ToastVariant.Success);
+                else
+                    host.ShowErrorToastWithLogsAction("Connection failed", message);
+            });
         }
         catch (Exception ex)
         {
@@ -883,12 +1201,30 @@ public sealed class SettingsDialog : Component
         Invalidate();
         try
         {
-            _feedback = await host.Settings.SyncAccountAsync(id).ConfigureAwait(false);
+            var message = await host.Settings.SyncAccountAsync(id).ConfigureAwait(false);
             _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+            _errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
+            var syncedAcct = _accounts.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.Ordinal));
+            var hasError = message.StartsWith("Sync failed:", StringComparison.OrdinalIgnoreCase)
+                           || !string.IsNullOrWhiteSpace(syncedAcct?.LastError);
+            if (hasError)
+            {
+                _error = !string.IsNullOrWhiteSpace(syncedAcct?.LastError) ? syncedAcct.LastError : message;
+                _feedback = null;
+            }
+            else
+            {
+                _feedback = message;
+                _error = null;
+            }
+
             MailienAwAuiHost.PostToUi(Root, () =>
             {
                 host.State.RaiseDataChanged();
-                host.ShowToast("Account synced", _feedback, ToastVariant.Info);
+                if (hasError)
+                    host.ShowErrorToastWithLogsAction("Account sync error", _error);
+                else
+                    host.ShowToast("Account synced", message, ToastVariant.Info);
             });
         }
         catch (Exception ex)

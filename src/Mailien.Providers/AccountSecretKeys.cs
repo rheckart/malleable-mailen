@@ -41,6 +41,12 @@ public static class AccountSecretKeys
     public static string DesktopOAuthClientId(string accountId) => $"account_secret:{accountId}:oauth_client_id";
     public static string DesktopOAuthClientSecret(string accountId) => $"account_secret:{accountId}:oauth_client_secret";
 
+    // Legacy C++ Mailien secret keys (dev.mailien.credentials schema compatibility)
+    public static string LegacyGmailAccessToken(string accountId) => $"{accountId}:gmail_access_token";
+    public static string LegacyGmailRefreshToken(string accountId) => $"{accountId}:gmail_refresh_token";
+    public static string LegacyGmailOAuthClientJson(string accountId) => $"{accountId}:gmail_oauth_client";
+    public static string LegacyGmailAppPassword(string accountId) => $"{accountId}:gmail_app_password";
+
     public static string[] JmapTokenKeys(string accountId) =>
         [JmapToken(accountId), DesktopJmapToken(accountId)];
 
@@ -48,13 +54,13 @@ public static class AccountSecretKeys
         [FastmailAppPassword(accountId), DesktopAppPassword(accountId), Password(accountId)];
 
     public static string[] ImapPasswordKeys(string accountId) =>
-        [ImapPassword(accountId), DesktopAppPassword(accountId), Password(accountId), FastmailAppPassword(accountId)];
+        [ImapPassword(accountId), DesktopAppPassword(accountId), Password(accountId), FastmailAppPassword(accountId), LegacyGmailAppPassword(accountId)];
 
     public static string[] OAuthAccessTokenKeys(string accountId) =>
-        [OAuthAccessToken(accountId), DesktopOAuthAccessToken(accountId)];
+        [OAuthAccessToken(accountId), DesktopOAuthAccessToken(accountId), LegacyGmailAccessToken(accountId)];
 
     public static string[] OAuthRefreshTokenKeys(string accountId) =>
-        [OAuthRefreshToken(accountId), DesktopOAuthRefreshToken(accountId)];
+        [OAuthRefreshToken(accountId), DesktopOAuthRefreshToken(accountId), LegacyGmailRefreshToken(accountId)];
 
     public static string[] OAuthClientIdKeys(string accountId) =>
         [OAuthClientId(accountId), DesktopOAuthClientId(accountId)];
@@ -106,6 +112,34 @@ public static class AccountSecretKeys
 
         var refresh = await GetFirstSecretAsync(secrets, ct, OAuthRefreshTokenKeys(accountId)).ConfigureAwait(false);
         return !string.IsNullOrEmpty(refresh);
+    }
+
+    public static async Task<(string? ClientId, string? ClientSecret)> GetOAuthClientCredentialsAsync(
+        ISecretStore secrets,
+        string accountId,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(secrets);
+        ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
+
+        var clientId = await GetFirstSecretAsync(secrets, ct, OAuthClientIdKeys(accountId)).ConfigureAwait(false);
+        var clientSecret = await GetFirstSecretAsync(secrets, ct, OAuthClientSecretKeys(accountId)).ConfigureAwait(false);
+        if (!string.IsNullOrEmpty(clientId))
+            return (clientId, clientSecret);
+
+        var legacyJson = await GetFirstSecretAsync(secrets, ct, LegacyGmailOAuthClientJson(accountId)).ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(legacyJson))
+            return (null, null);
+
+        try
+        {
+            var (parsedId, parsedSecret) = GmailOAuthPkceHelper.ParseClientJson(legacyJson);
+            return (parsedId, string.IsNullOrEmpty(parsedSecret) ? null : parsedSecret);
+        }
+        catch (Exception ex) when (ex is System.Text.Json.JsonException or FormatException)
+        {
+            return (null, null);
+        }
     }
 
     public static string CanonicalizeMailProvider(string? provider)

@@ -13,6 +13,7 @@
     <PackageReference Include="AwAUI.Tailwind" />
     <PackageReference Include="AwAUI.Icons.Lucide" />
     <PackageReference Include="AwAUI.DevTools" />
+    <PackageReference Include="Starling.Engine" />
   </ItemGroup>
   <ItemGroup>
     <AwAUITailwindStylesheet Include="Styles/mailien-awaui.css" />

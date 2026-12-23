@@ -559,13 +559,13 @@ public sealed class GmailApiProvider : IMailProvider
     {
         var refreshToken = await AccountSecretKeys.GetFirstSecretAsync(
             _secrets, ct, AccountSecretKeys.OAuthRefreshTokenKeys(account.Id)).ConfigureAwait(false);
-        var clientId = await AccountSecretKeys.GetFirstSecretAsync(
-            _secrets, ct, AccountSecretKeys.OAuthClientIdKeys(account.Id)).ConfigureAwait(false);
-        if (string.IsNullOrEmpty(refreshToken) || string.IsNullOrEmpty(clientId))
+        if (string.IsNullOrEmpty(refreshToken))
             return null;
 
-        var clientSecret = await AccountSecretKeys.GetFirstSecretAsync(
-            _secrets, ct, AccountSecretKeys.OAuthClientSecretKeys(account.Id)).ConfigureAwait(false);
+        var (clientId, clientSecret) = await AccountSecretKeys.GetOAuthClientCredentialsAsync(
+            _secrets, account.Id, ct).ConfigureAwait(false);
+        if (string.IsNullOrEmpty(clientId))
+            return null;
 
         GoogleOAuthTokenResult refreshed;
         try
@@ -697,7 +697,8 @@ public sealed class GmailApiProvider : IMailProvider
             AuthResults: authResults,
             Labels: mappedLabels,
             Attachments: attachments,
-            LinkHosts: ProviderHttpHelpers.ExtractLinkHosts(plainText, htmlText));
+            LinkHosts: ProviderHttpHelpers.ExtractLinkHosts(plainText, htmlText),
+            BodyHtml: string.IsNullOrWhiteSpace(htmlText) ? null : htmlText);
     }
 
     private static void WalkPayload(JsonElement part, ref string plainText, ref string htmlText, List<AttachmentRecord> attachments)

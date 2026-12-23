@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using Mailien.AI;
 using Mailien.Data;
 using Mailien.Domain.Contracts;
@@ -83,6 +84,160 @@ public static class DesktopCoreServices
         var mailienDir = !string.IsNullOrWhiteSpace(xdgData) ? Path.Combine(baseDir, "mailien") : baseDir;
         Directory.CreateDirectory(mailienDir);
         return Path.Combine(mailienDir, "mailien.db");
+    }
+
+    [DllImport("libc", EntryPoint = "setenv", ExactSpelling = true, SetLastError = true)]
+    private static extern int NativeSetEnv(
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
+        [MarshalAs(UnmanagedType.LPUTF8Str)] string value,
+        int overwrite);
+
+    [DllImport("libc", EntryPoint = "geteuid", ExactSpelling = true)]
+    private static extern uint NativeGetEuid();
+
+    private static void SetProcessEnvironmentVariable(string name, string value)
+    {
+        Environment.SetEnvironmentVariable(name, value);
+        if (OperatingSystem.IsLinux())
+        {
+            try
+            {
+                _ = NativeSetEnv(name, value, 1);
+            }
+            catch (DllNotFoundException)
+            {
+            }
+            catch (EntryPointNotFoundException)
+            {
+            }
+        }
+    }
+
+    public static (string? WaylandDisplay, string? X11Display) ResolveLinuxDisplayFallbacks(
+        string? currentWaylandDisplay,
+        string? currentDisplay,
+        string? xdgRuntimeDir,
+        string x11SocketDir = "/tmp/.X11-unix")
+    {
+        string? waylandDisplay = null;
+        if (string.IsNullOrWhiteSpace(currentWaylandDisplay) &&
+            !string.IsNullOrWhiteSpace(xdgRuntimeDir) &&
+            Directory.Exists(xdgRuntimeDir))
+        {
+            var waylandCandidates = Directory.EnumerateFileSystemEntries(xdgRuntimeDir, "wayland-*")
+                .Where(entry =>
+                {
+                    if (Directory.Exists(entry))
+                        return false;
+                    var name = Path.GetFileName(entry);
+                    return !name.EndsWith(".lock", StringComparison.OrdinalIgnoreCase);
+                })
+                .Select(entry => (Name: Path.GetFileName(entry), HasLock: File.Exists($"{entry}.lock")))
+                .OrderByDescending(c => c.HasLock)
+                .ThenBy(c => c.Name, StringComparer.Ordinal)
+                .ToList();
+
+            if (waylandCandidates.Count > 0)
+                waylandDisplay = waylandCandidates[0].Name;
+        }
+
+        string? x11Display = null;
+        if (string.IsNullOrWhiteSpace(currentDisplay) &&
+            !string.IsNullOrWhiteSpace(x11SocketDir) &&
+            Directory.Exists(x11SocketDir))
+        {
+            var x11Displays = new List<int>();
+            foreach (var entry in Directory.EnumerateFileSystemEntries(x11SocketDir, "X*"))
+            {
+                if (Directory.Exists(entry))
+                    continue;
+                var name = Path.GetFileName(entry);
+                if (name.Length < 2 || name[0] != 'X')
+                    continue;
+                var suffix = name.AsSpan(1);
+                bool allDigits = true;
+                for (int i = 0; i < suffix.Length; i++)
+                {
+                    if (!char.IsAsciiDigit(suffix[i]))
+                    {
+                        allDigits = false;
+                        break;
+                    }
+                }
+                if (allDigits && int.TryParse(suffix, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var displayNum))
+                    x11Displays.Add(displayNum);
+            }
+
+            if (x11Displays.Count > 0)
+            {
+                x11Displays.Sort();
+                x11Display = $":{x11Displays[0]}";
+            }
+        }
+
+        return (waylandDisplay, x11Display);
+    }
+
+    public static (string? Variable, string? Value) ResolveLinuxDisplayFallback(
+        string? currentWaylandDisplay,
+        string? currentDisplay,
+        string? xdgRuntimeDir,
+        string x11SocketDir = "/tmp/.X11-unix")
+    {
+        if (!string.IsNullOrWhiteSpace(currentWaylandDisplay) || !string.IsNullOrWhiteSpace(currentDisplay))
+            return (null, null);
+
+        var (waylandDisplay, x11Display) = ResolveLinuxDisplayFallbacks(
+            currentWaylandDisplay,
+            currentDisplay,
+            xdgRuntimeDir,
+            x11SocketDir);
+
+        if (waylandDisplay is not null)
+            return ("WAYLAND_DISPLAY", waylandDisplay);
+        if (x11Display is not null)
+            return ("DISPLAY", x11Display);
+        return (null, null);
+    }
+
+    public static bool EnsureLinuxDisplayEnvironment()
+    {
+        if (!OperatingSystem.IsLinux())
+            return true;
+
+        var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+        if (string.IsNullOrWhiteSpace(runtimeDir))
+        {
+            try
+            {
+                var candidate = $"/run/user/{NativeGetEuid()}";
+                if (Directory.Exists(candidate))
+                {
+                    runtimeDir = candidate;
+                    SetProcessEnvironmentVariable("XDG_RUNTIME_DIR", runtimeDir);
+                }
+            }
+            catch (DllNotFoundException)
+            {
+            }
+            catch (EntryPointNotFoundException)
+            {
+            }
+        }
+
+        var wayland = Environment.GetEnvironmentVariable("WAYLAND_DISPLAY");
+        var display = Environment.GetEnvironmentVariable("DISPLAY");
+        if (string.IsNullOrWhiteSpace(wayland) && string.IsNullOrWhiteSpace(display))
+        {
+            var (waylandFallback, x11Fallback) = ResolveLinuxDisplayFallbacks(wayland, display, runtimeDir);
+            if (waylandFallback is not null)
+                SetProcessEnvironmentVariable("WAYLAND_DISPLAY", waylandFallback);
+            if (x11Fallback is not null)
+                SetProcessEnvironmentVariable("DISPLAY", x11Fallback);
+        }
+
+        return !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY")) ||
+               !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY"));
     }
 
     public static void RegisterCoreServices(IServiceCollection services, DesktopLaunchOptions options)

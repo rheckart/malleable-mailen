@@ -26,7 +26,8 @@
         }
 
         <div class="mln-aw-search-wrap">
-            <AwAUI.Shadcn.Input Placeholder="Search mail (in:inbox, from:, label:)..."
+            <AwAUI.Shadcn.Input Class="mln-aw-search-input overflow-hidden"
+                                Placeholder="Search mail..."
                                 Value="@Host.State.SearchQuery"
                                 ValueChanged="v => Host.State.SetSearchQuery(v)" />
         </div>
@@ -39,13 +40,23 @@
             </div>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Host.State.TogglePackPicker()">Packs</AwAUI.Shadcn.Button>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick='() => Host.State.OpenSettings("spec")'>Spec</AwAUI.Shadcn.Button>
-            <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" Disabled="@_syncing" @onclick="SyncAll">@(_syncing ? "Syncing..." : "Sync")</AwAUI.Shadcn.Button>
+            <AwAUI.Shadcn.Button Variant="@(_syncErrorCount > 0 ? ButtonVariant.Destructive : ButtonVariant.Outline)" Size="ButtonSize.Sm" Disabled="@_syncing" @onclick="SyncAll">@SyncButtonLabel</AwAUI.Shadcn.Button>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Default" Size="ButtonSize.Sm" @onclick="() => Host.State.ToggleSculptor()">Sculpt</AwAUI.Shadcn.Button>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Host.State.ToggleCompose()">Compose</AwAUI.Shadcn.Button>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick='() => Host.State.OpenSettings("ai")'>Settings</AwAUI.Shadcn.Button>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Sm" @onclick="ToggleBreakpoint">@(Host.State.IsMobile ? "Desktop" : "Mobile")</AwAUI.Shadcn.Button>
         </div>
     </div>
+
+    @if (_syncErrorCount > 0 && !_errorStripDismissed)
+    {
+        <div class="mln-aw-error-strip">
+            <text class="mln-aw-error-strip-text">@ErrorStripMessage</text>
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Xs" @onclick='() => Host.State.OpenSettings("logs")'>View Logs</AwAUI.Shadcn.Button>
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Xs" @onclick='() => Host.State.OpenSettings("accounts")'>Accounts</AwAUI.Shadcn.Button>
+            <AwAUI.Shadcn.Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Xs" @onclick="DismissErrorStrip">Dismiss</AwAUI.Shadcn.Button>
+        </div>
+    }
 
     @if (!string.IsNullOrWhiteSpace(Host.State.StatusMessage))
     {
@@ -119,5 +130,5 @@
         <LabelPromptDialog Thread="@_labelThread" OnClose="CloseLabelPrompt" />
     }
 
-    <Toaster Store="@Host.Toasts" Position="ToasterPosition.BottomRight" />
+    <Toaster Store="@Host.Toasts" Position="ToasterPosition.BottomRight" RichColors="true" CloseButton="true" />
 </div>

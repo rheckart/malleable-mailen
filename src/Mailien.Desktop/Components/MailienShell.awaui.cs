@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Threading.Tasks;
 using AwAUI.Platform;
 using AwAUI.Shadcn;
@@ -12,6 +13,22 @@ public partial class MailienShell : Component
     private MailienAwAuiHost? _host;
     private UiThreadSummary? _labelThread;
     private bool _syncing;
+    private int _syncErrorCount;
+    private string? _firstSyncError;
+    private bool _errorStripDismissed;
+    private bool _notifiedInitialSyncErrors;
+
+    private string SyncButtonLabel =>
+        _syncing
+            ? "Syncing..."
+            : _syncErrorCount > 0
+                ? $"Sync ({_syncErrorCount}!)"
+                : "Sync";
+
+    private string ErrorStripMessage =>
+        string.IsNullOrWhiteSpace(_firstSyncError)
+            ? $"{_syncErrorCount} account(s) failed to sync."
+            : $"{_syncErrorCount} account(s) failed to sync — {_firstSyncError}";
 
     protected MailienAwAuiHost Host => _host ?? Use<MailienAwAuiHost>();
 
@@ -19,8 +36,10 @@ public partial class MailienShell : Component
     {
         _host = Use<MailienAwAuiHost>();
         _host.State.Changed += OnStateChanged;
+        _host.State.DataChanged += OnDataChanged;
         _host.LabelPromptRequested += OnLabelPromptRequested;
         UiHelpers.ApplyOmarchyTheme(Root, _host.State);
+        _ = RefreshSyncErrorsAsync(notifyOnInitialErrors: true);
     }
 
     protected override void OnUnmount()
@@ -28,7 +47,58 @@ public partial class MailienShell : Component
         if (_host is not null)
         {
             _host.State.Changed -= OnStateChanged;
+            _host.State.DataChanged -= OnDataChanged;
             _host.LabelPromptRequested -= OnLabelPromptRequested;
+        }
+    }
+
+    private void OnDataChanged()
+    {
+        _ = RefreshSyncErrorsAsync(notifyOnInitialErrors: false);
+    }
+
+    private void DismissErrorStrip()
+    {
+        _errorStripDismissed = true;
+        Invalidate();
+    }
+
+    private async Task RefreshSyncErrorsAsync(bool notifyOnInitialErrors)
+    {
+        var host = _host;
+        if (host is null)
+            return;
+
+        try
+        {
+            var accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+            var failing = accounts
+                .Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.LastError))
+                .ToList();
+
+            MailienAwAuiHost.PostToUi(Root, () =>
+            {
+                var previousCount = _syncErrorCount;
+                _syncErrorCount = failing.Count;
+                _firstSyncError = failing.FirstOrDefault()?.LastError;
+                if (_syncErrorCount > previousCount)
+                    _errorStripDismissed = false;
+
+                if (notifyOnInitialErrors && !_notifiedInitialSyncErrors && _syncErrorCount > 0)
+                {
+                    _notifiedInitialSyncErrors = true;
+                    var desc = string.IsNullOrWhiteSpace(_firstSyncError)
+                        ? $"{_syncErrorCount} account(s) failed to sync."
+                        : $"{_syncErrorCount} account(s) failed to sync. {_firstSyncError}";
+                    host.ShowErrorToastWithLogsAction("Sync errors detected", desc);
+                }
+
+                Invalidate();
+            });
+        }
+        catch
+        {
+            // Keep UI responsive even if startup diagnostics probe fails.
         }
     }
 
@@ -75,17 +145,33 @@ public partial class MailienShell : Component
         Invalidate();
         try
         {
-            var summary = await Host.Settings.SyncAllAccountsAsync().ConfigureAwait(false);
+            var result = await Host.Settings.SyncAllAccountsDetailedAsync().ConfigureAwait(false);
             MailienAwAuiHost.PostToUi(Root, () =>
             {
+                _syncErrorCount = result.FailedAccounts;
+                _firstSyncError = result.FirstError;
                 Host.State.RaiseDataChanged();
-                Host.ShowToast("Sync complete", summary, ToastVariant.Success);
+                if (result.Ok)
+                {
+                    Host.ShowToast("Sync complete", result.Summary, ToastVariant.Success);
+                }
+                else
+                {
+                    _errorStripDismissed = false;
+                    var desc = string.IsNullOrWhiteSpace(result.FirstError)
+                        ? result.Summary
+                        : $"{result.Summary} {result.FirstError}";
+                    Host.ShowErrorToastWithLogsAction("Sync error", desc);
+                }
             });
         }
         catch (Exception ex)
         {
             MailienAwAuiHost.PostToUi(Root, () =>
-                Host.ShowToast("Sync failed", ex.Message, ToastVariant.Error));
+            {
+                _errorStripDismissed = false;
+                Host.ShowErrorToastWithLogsAction("Sync failed", ex.Message);
+            });
         }
         finally
         {

@@ -480,6 +480,7 @@ public sealed class ImapSmtpProvider : IMailProvider
             AuthResults: ProviderHttpHelpers.UnfoldHeaderValue(mime.Headers["Authentication-Results"]),
             Labels: labels,
             Attachments: attachments,
-            LinkHosts: ProviderHttpHelpers.ExtractLinkHosts(text, html));
+            LinkHosts: ProviderHttpHelpers.ExtractLinkHosts(text, html),
+            BodyHtml: string.IsNullOrWhiteSpace(html) ? null : html);
     }
 }

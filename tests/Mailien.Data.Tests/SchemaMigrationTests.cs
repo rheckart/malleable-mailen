@@ -63,10 +63,10 @@ public sealed class SchemaMigrationTests
             await store.InitializeAsync();
 
             var userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
-            Assert.Equal(2L, userVersion);
+            Assert.Equal(3L, userVersion);
 
             var migrationCount = await store.ExecuteReadAsync((conn, _) =>
-                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 2;"));
+                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 3;"));
             Assert.Equal(1L, migrationCount);
 
             Assert.False(File.Exists($"{dbPath}.pre-migration-v0.bak"));
@@ -193,7 +193,7 @@ public sealed class SchemaMigrationTests
             await store.InitializeAsync();
 
             var userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
-            Assert.Equal(2L, userVersion);
+            Assert.Equal(3L, userVersion);
 
             var acc = await store.GetAccountAsync("acc-v1");
             Assert.NotNull(acc);
@@ -582,8 +582,8 @@ public sealed class SchemaMigrationTests
                     Assert.Equal(2L, await QueryLongAsync(bakConn, "SELECT COUNT(*) FROM accounts;"));
                 }
 
-                // Migrated DB must be v2 with foreign_keys ON and zero FK violations.
-                Assert.Equal(2L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+                // Migrated DB must be v3 with foreign_keys ON and zero FK violations.
+                Assert.Equal(3L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
                 Assert.Equal(1L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA foreign_keys;")));
                 var fkErrors = await store.ExecuteReadAsync(async (conn, ct) =>
                 {
@@ -789,7 +789,7 @@ public sealed class SchemaMigrationTests
             await using (var reopened = new LocalDbStore(dbPath))
             {
                 await reopened.InitializeAsync();
-                Assert.Equal(2L, await reopened.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+                Assert.Equal(3L, await reopened.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
                 Assert.Equal(backupSizeBefore, new FileInfo(backupPath).Length);
                 Assert.Equal(backupWriteBefore, File.GetLastWriteTimeUtc(backupPath));
                 Assert.Equal(2, (await reopened.GetAccountsAsync()).Count);
@@ -859,6 +859,286 @@ public sealed class SchemaMigrationTests
             var validJson = JsonDocument.Parse(await migrated.ExecuteReadAsync((conn, _) =>
                 QueryStringAsync(conn, "SELECT attachments_json FROM messages WHERE id = 'm-p';")) ?? "[]");
             validJson.Dispose();
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task LegacyV0Schema_WithPreExistingUserVersion2_StillBacksUpAndMigratesCleanly()
+    {
+        var dir = CreateTempDir();
+        var dbPath = Path.Combine(dir, "legacy-uv2.db");
+        var backupPath = $"{dbPath}.pre-migration-v0.bak";
+        try
+        {
+            var csb = new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false };
+            await using (var raw = new SqliteConnection(csb.ToString()))
+            {
+                await raw.OpenAsync();
+                await ExecAsync(raw, """
+                    CREATE TABLE accounts (
+                        id TEXT PRIMARY KEY,
+                        provider TEXT NOT NULL,
+                        display_name TEXT,
+                        email TEXT NOT NULL,
+                        server_url TEXT,
+                        last_sync_at INTEGER NOT NULL DEFAULT 0
+                    );
+                    INSERT INTO accounts(id, provider, display_name, email, server_url, last_sync_at)
+                    VALUES ('acc-uv2', 'fastmail_jmap', 'Alice', 'alice@example.com', 'https://api.fastmail.com/jmap/session', 1700000000000);
+
+                    CREATE TABLE threads (
+                        id TEXT PRIMARY KEY,
+                        account_id TEXT NOT NULL,
+                        remote_thread_id TEXT NOT NULL,
+                        subject TEXT,
+                        snippet TEXT,
+                        last_message_at INTEGER NOT NULL DEFAULT 0,
+                        message_count INTEGER NOT NULL DEFAULT 0,
+                        unread_count INTEGER NOT NULL DEFAULT 0,
+                        is_starred INTEGER NOT NULL DEFAULT 0,
+                        has_attachments INTEGER NOT NULL DEFAULT 0
+                    );
+                    INSERT INTO threads(id, account_id, remote_thread_id, subject, snippet, last_message_at, message_count, unread_count)
+                    VALUES ('t-html', 'acc-uv2', 'rt-html', 'HTML Only', 'Preview', 1700000000000, 1, 1);
+
+                    CREATE TABLE messages (
+                        id TEXT PRIMARY KEY,
+                        account_id TEXT NOT NULL,
+                        thread_id TEXT NOT NULL,
+                        remote_id TEXT NOT NULL,
+                        remote_thread_id TEXT NOT NULL,
+                        from_name TEXT,
+                        from_email TEXT,
+                        subject TEXT,
+                        snippet TEXT,
+                        body_text TEXT,
+                        body_html TEXT,
+                        date_ms INTEGER NOT NULL DEFAULT 0
+                    );
+                    INSERT INTO messages(id, account_id, thread_id, remote_id, remote_thread_id, from_name, from_email, subject, snippet, body_text, body_html, date_ms)
+                    VALUES ('m-html', 'acc-uv2', 't-html', 'rm-html', 'rt-html', 'Bob', 'bob@example.com', 'HTML Only', 'Preview', '', '<p>HTML body</p>', 1700000000000);
+
+                    CREATE TABLE domain_intel_cache (
+                        domain TEXT PRIMARY KEY,
+                        age_days INTEGER NOT NULL DEFAULT -1,
+                        registrar TEXT,
+                        has_mx_record INTEGER NOT NULL DEFAULT 0,
+                        has_web_record INTEGER NOT NULL DEFAULT 0,
+                        esp_hint TEXT,
+                        checked_at INTEGER NOT NULL DEFAULT 0
+                    );
+                    INSERT INTO domain_intel_cache(domain, age_days, registrar, has_mx_record, has_web_record, esp_hint, checked_at)
+                    VALUES ('example.com', 365, 'TestReg', 1, 1, 'none', 1699999999000);
+
+                    PRAGMA user_version = 2;
+                    """);
+            }
+
+            await using (var store = new LocalDbStore(dbPath))
+            {
+                await store.InitializeAsync();
+
+                Assert.True(File.Exists(backupPath));
+
+                var userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
+                Assert.Equal(3L, userVersion);
+
+                var migrationCount = await store.ExecuteReadAsync((conn, _) =>
+                    QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 3;"));
+                Assert.Equal(1L, migrationCount);
+
+                // spec_revisions table exists and is queryable.
+                Assert.Empty(await store.ListSpecRevisionsAsync());
+
+                // HTML-only message preserved body_html in BodyText.
+                var msg = await store.GetMessageAsync("m-html");
+                Assert.NotNull(msg);
+                Assert.Equal("<p>HTML body</p>", msg.BodyText);
+
+                // domain_intel_cache.checked_at carried over to domain_intel.updated_at.
+                var domainUpdatedAt = await store.ExecuteReadAsync((conn, _) =>
+                    QueryLongAsync(conn, "SELECT updated_at FROM domain_intel WHERE domain = 'example.com';"));
+                Assert.Equal(1699999999000L, domainUpdatedAt);
+            }
+
+            // Re-opening a second time is idempotent and succeeds cleanly.
+            await using (var reopened = new LocalDbStore(dbPath))
+            {
+                await reopened.InitializeAsync();
+                Assert.Equal(1L, await reopened.ExecuteReadAsync((conn, _) =>
+                    QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 3;")));
+                Assert.Empty(await reopened.ListSpecRevisionsAsync());
+            }
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SchemaV2ToV3_AddsBodyHtmlColumn_AndBackfillsFromPreMigrationV0Backup()
+    {
+        var dir = CreateTempDir();
+        var dbPath = Path.Combine(dir, "mailien.db");
+        var backupPath = $"{dbPath}.pre-migration-v0.bak";
+        try
+        {
+            // Seed a legacy v0 backup DB containing body_html.
+            await using (var bak = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = backupPath, Pooling = false }.ToString()))
+            {
+                await bak.OpenAsync();
+                await ExecAsync(bak, """
+                    CREATE TABLE messages (
+                        id TEXT PRIMARY KEY,
+                        body_html TEXT
+                    );
+                    INSERT INTO messages(id, body_html) VALUES
+                        ('m-rich', '<h1>Hello</h1><p>Rich HTML</p>'),
+                        ('m-plain', '');
+                    """);
+            }
+
+            // Seed a canonical v2 DB without body_html column.
+            await using (var v2Store = new LocalDbStore(dbPath))
+            {
+                await v2Store.InitializeAsync();
+            }
+
+            await using (var raw = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString()))
+            {
+                await raw.OpenAsync();
+                await ExecAsync(raw, """
+                    INSERT INTO accounts(id, email, display_name, provider, enabled, created_at, updated_at)
+                    VALUES ('acc-1', 'maya@example.com', 'Maya', 'fastmail_jmap', 1, 1700000000000, 1700000000000);
+                    INSERT INTO threads(id, account_id, subject, snippet, message_count, unread_count, is_starred, has_attachments, last_message_at, labels_json)
+                    VALUES ('thr-1', 'acc-1', 'Rich', 'Hello', 2, 0, 0, 0, 1700000000000, '["inbox"]');
+                    INSERT INTO messages(id, account_id, thread_id, from_name, from_email, subject, snippet, body_text, date_ms)
+                    VALUES
+                        ('m-rich', 'acc-1', 'thr-1', 'Alice', 'alice@example.com', 'Rich', 'Hello', 'Hello Rich HTML', 1700000000000),
+                        ('m-plain', 'acc-1', 'thr-1', 'Bob', 'bob@example.com', 'Plain', 'Hi', 'Plain only', 1700000001000);
+                    UPDATE messages SET body_html = NULL;
+                    DELETE FROM schema_migrations WHERE version = 3;
+                    INSERT OR REPLACE INTO schema_migrations(version, description, applied_at) VALUES (2, 'Canonical v2', 1700000000000);
+                    PRAGMA user_version = 2;
+                    """);
+            }
+
+            await using (var store = new LocalDbStore(dbPath))
+            {
+                await store.InitializeAsync();
+                Assert.Equal(3L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+
+                var rich = await store.GetMessageAsync("m-rich");
+                Assert.NotNull(rich);
+                Assert.Equal("<h1>Hello</h1><p>Rich HTML</p>", rich.BodyHtml);
+
+                var plain = await store.GetMessageAsync("m-plain");
+                Assert.NotNull(plain);
+                Assert.Null(plain.BodyHtml);
+            }
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task LegacyV0MigratedToV2_WithLeftoverLegacyTables_UpgradesToV3ViaCanonicalPathAndBackfillsBodyHtml()
+    {
+        var dir = CreateTempDir();
+        var dbPath = Path.Combine(dir, "mailien.db");
+        var backupPath = $"{dbPath}.pre-migration-v0.bak";
+        try
+        {
+            await using (var bak = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = backupPath, Pooling = false }.ToString()))
+            {
+                await bak.OpenAsync();
+                await ExecAsync(bak, """
+                    CREATE TABLE messages (
+                        id TEXT PRIMARY KEY,
+                        body_html TEXT
+                    );
+                    INSERT INTO messages(id, body_html) VALUES
+                        ('m-html-1', '<h1>Newsletter</h1><p>Body</p>');
+                    """);
+            }
+
+            await using (var seed = new LocalDbStore(dbPath))
+            {
+                await seed.InitializeAsync();
+                await seed.UpsertAccountAsync(new AccountRecord(
+                    "acc-1", "maya@example.com", "Maya", "fastmail_jmap",
+                    "https://api.fastmail.com/jmap/session", "maya@example.com",
+                    true, T0, T0, SupportsJmap: true));
+                await seed.UpsertMessagesAsync([
+                    new MessageRecord(
+                        "m-html-1", "acc-1", "thr-1",
+                        new EmailAddress("News", "news@example.com"),
+                        [new EmailAddress("Maya", "maya@example.com")],
+                        [], "Newsletter", "Preview", "Plain fallback",
+                        T0, false, false, false, "", ["inbox"], [], [], BodyHtml: null)
+                ]);
+                await seed.UpsertCalendarAsync(new CalendarRecord("cal-1", "acc-1", "Work", "#112233", true, false));
+                await seed.UpsertCalendarEventsAsync([
+                    new CalendarEventRecord("ev-canonical", "cal-1", "Post-v2 canonical event", T0, T0.AddHours(1), [])
+                ]);
+            }
+
+            // Simulate a v0 DB previously migrated to canonical v2 that still has leftover legacy tables.
+            await using (var raw = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString()))
+            {
+                await raw.OpenAsync();
+                await ExecAsync(raw, """
+                    CREATE TABLE calendar_events (
+                        id TEXT PRIMARY KEY,
+                        calendar_id TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        start_ms INTEGER NOT NULL,
+                        end_ms INTEGER NOT NULL
+                    );
+                    INSERT INTO calendar_events(id, calendar_id, title, start_ms, end_ms)
+                    VALUES ('ev-stale-v0', 'cal-1', 'Stale v0 event', 1600000000000, 1600000003600);
+
+                    CREATE TABLE domain_intel_cache (
+                        domain TEXT PRIMARY KEY,
+                        age_days INTEGER NOT NULL DEFAULT -1
+                    );
+                    CREATE TABLE sync_state (
+                        account_id TEXT NOT NULL,
+                        scope TEXT NOT NULL,
+                        cursor TEXT
+                    );
+
+                    DELETE FROM schema_migrations WHERE version = 3;
+                    INSERT OR REPLACE INTO schema_migrations(version, description, applied_at)
+                    VALUES (2, 'Migrate legacy v0 schema to canonical v2', 1700000000000);
+                    PRAGMA user_version = 2;
+                    """);
+            }
+
+            await using (var store = new LocalDbStore(dbPath))
+            {
+                await store.InitializeAsync();
+                Assert.Equal(3L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+
+                var v3Desc = await store.ExecuteReadAsync((conn, _) =>
+                    QueryStringAsync(conn, "SELECT description FROM schema_migrations WHERE version = 3;"));
+                Assert.Equal("Upgrade canonical schema to v3", v3Desc);
+
+                var msg = await store.GetMessageAsync("m-html-1");
+                Assert.NotNull(msg);
+                Assert.Equal("<h1>Newsletter</h1><p>Body</p>", msg.BodyHtml);
+
+                var evTitle = await store.ExecuteReadAsync((conn, _) =>
+                    QueryStringAsync(conn, "SELECT title FROM events WHERE id = 'ev-canonical';"));
+                Assert.Equal("Post-v2 canonical event", evTitle);
+            }
         }
         finally
         {

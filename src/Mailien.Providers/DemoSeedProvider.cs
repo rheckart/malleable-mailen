@@ -180,7 +180,19 @@ public static class DemoSeedProvider
                 AuthResults: "mx.fastmail.com; spf=pass; dkim=pass header.d=stripe.com; dmarc=pass",
                 Labels: ["Receipts", "PaperTrail", "archive"],
                 Attachments: [new AttachmentRecord("att_stripe_pdf", "receipt-2491-8830.pdf", "application/pdf", 84210)],
-                LinkHosts: ["pay.stripe.com"]),
+                LinkHosts: ["pay.stripe.com"],
+                BodyHtml: """
+                    <div style="font-family:sans-serif;color:#1a1d21;">
+                      <h2 style="margin:0 0 8px;">Receipt from Mailien Cloud</h2>
+                      <p>Receipt <strong>#2491-8830</strong></p>
+                      <table border="1" cellpadding="6" style="border-collapse:collapse;width:100%;margin:12px 0;">
+                        <tr><th align="left">Description</th><th align="right">Amount</th></tr>
+                        <tr><td>Mailien Pro Annual (Early Adopter)</td><td align="right">$49.00</td></tr>
+                        <tr><td><strong>Total paid</strong></td><td align="right"><strong>$49.00 USD</strong></td></tr>
+                      </table>
+                      <p><a href="https://pay.stripe.com/receipts/2491-8830">View invoice online</a></p>
+                    </div>
+                    """),
 
             // 5. Phishing impersonation email (display name matches Clara Vance!)
             new(
@@ -221,7 +233,23 @@ public static class DemoSeedProvider
                 AuthResults: "mx.fastmail.com; spf=pass; dkim=pass header.d=systemsweekly.example; dmarc=pass",
                 Labels: ["inbox"],
                 Attachments: [],
-                LinkHosts: ["systemsweekly.example", "mail.systemsweekly.example"]),
+                LinkHosts: ["systemsweekly.example", "mail.systemsweekly.example"],
+                BodyHtml: """
+                    <div style="font-family:sans-serif;color:#1a1d21;">
+                      <h1>Systems Weekly #214</h1>
+                      <img src="https://systemsweekly.example/images/banner.png" alt="Systems Weekly Banner" width="600" height="120" />
+                      <img src="https://systemsweekly.example/track/open.gif" width="1" height="1" alt="" />
+                      <p>This week: <em>local-first CRDTs</em> and <strong>sandboxed plugins</strong>.</p>
+                      <h3>Top reads</h3>
+                      <ol>
+                        <li><a href="https://systemsweekly.example/issues/214">Collectible AssemblyLoadContexts in .NET</a></li>
+                        <li>Practical local-first E2EE sync schemas</li>
+                      </ol>
+                      <blockquote class="gmail_quote">Earlier issue: Zero-copy parsing patterns in C# 13 and Wayland buffer reuse.</blockquote>
+                      <hr />
+                      <p><a href="https://mail.systemsweekly.example/unsubscribe">Unsubscribe</a></p>
+                    </div>
+                    """),
 
             // 7. Work release thread (2 messages)
             new(

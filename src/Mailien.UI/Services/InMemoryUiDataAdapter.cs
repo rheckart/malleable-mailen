@@ -108,7 +108,9 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
                     return new UiMessageView(
                         m.Id, m.ThreadId, m.From, m.To, m.Cc, m.Subject, m.BodyText, sanitized,
                         m.Date, m.IsRead, m.IsStarred, m.HasListUnsubscribe, m.AuthResults,
-                        hasBlocked, blockedUrls, m.Attachments, m.Labels.ToList(), m.LocalScamScore);
+                        hasBlocked, blockedUrls, m.Attachments, m.Labels.ToList(), m.LocalScamScore,
+                        HasHtmlBody: !string.IsNullOrWhiteSpace(m.RawHtml),
+                        RichHtmlDocument: !string.IsNullOrWhiteSpace(m.RawHtml) ? m.RawHtml : null);
                 })
                 .ToList();
 
