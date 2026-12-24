@@ -1,5 +1,7 @@
 using System.Globalization;
+using System.Text;
 using System.Text.RegularExpressions;
+using Mailien.Domain;
 using Mailien.Scripting.Api;
 using Mailien.Specs;
 
@@ -80,6 +82,9 @@ public static class DeclarativeRuleEvaluator
         if (condition.HasListUnsubscribe is { } reqUnsub && message.HasListUnsubscribe != reqUnsub)
             return false;
 
+        if (condition.HasUserLabels is { } reqUserLabels && UserLabelResolver.HasUserLabels(message.Labels) != reqUserLabels)
+            return false;
+
         if (condition.DomainAgeDaysLessThan is { } maxAge)
         {
             if (domain.AgeDays < 0 || domain.AgeDays >= maxAge)
@@ -142,24 +147,42 @@ public static class DeclarativeRuleEvaluator
 
     private static bool MatchesSimpleQuery(string query, MessageView message, SenderView sender)
     {
-        var tokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        foreach (var token in tokens)
+        foreach (var rawToken in TokenizeQuery(query))
         {
-            if (token.StartsWith("from:", StringComparison.OrdinalIgnoreCase))
+            var token = rawToken;
+            if (token.StartsWith("in:", StringComparison.OrdinalIgnoreCase))
             {
-                var val = token[5..];
+                var scope = Unquote(token[3..]);
+                if (string.Equals(scope, "all", StringComparison.OrdinalIgnoreCase))
+                    continue;
+                if (string.Equals(scope, "starred", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (!message.IsStarred) return false;
+                }
+                else if (string.Equals(scope, "unread", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (message.IsRead) return false;
+                }
+                else if (!message.Labels.Any(l => string.Equals(l, scope, StringComparison.OrdinalIgnoreCase)))
+                {
+                    return false;
+                }
+            }
+            else if (token.StartsWith("from:", StringComparison.OrdinalIgnoreCase))
+            {
+                var val = Unquote(token[5..]);
                 if (!message.From.Email.Contains(val, StringComparison.OrdinalIgnoreCase) &&
                     !message.From.Name.Contains(val, StringComparison.OrdinalIgnoreCase))
                     return false;
             }
             else if (token.StartsWith("subject:", StringComparison.OrdinalIgnoreCase))
             {
-                if (!message.Subject.Contains(token[8..], StringComparison.OrdinalIgnoreCase))
+                if (!message.Subject.Contains(Unquote(token[8..]), StringComparison.OrdinalIgnoreCase))
                     return false;
             }
             else if (token.StartsWith("label:", StringComparison.OrdinalIgnoreCase))
             {
-                var lbl = token[6..];
+                var lbl = Unquote(token[6..]);
                 if (!message.Labels.Any(l => string.Equals(l, lbl, StringComparison.OrdinalIgnoreCase)))
                     return false;
             }
@@ -175,7 +198,23 @@ public static class DeclarativeRuleEvaluator
             {
                 return false;
             }
-            else if (token.Equals("has:unsubscribe", StringComparison.OrdinalIgnoreCase) && !message.HasListUnsubscribe)
+            else if ((token.Equals("has:unsubscribe", StringComparison.OrdinalIgnoreCase) ||
+                      token.Equals("has:unsubscribe:true", StringComparison.OrdinalIgnoreCase)) && !message.HasListUnsubscribe)
+            {
+                return false;
+            }
+            else if ((token.Equals("-has:unsubscribe", StringComparison.OrdinalIgnoreCase) ||
+                      token.Equals("has:unsubscribe:false", StringComparison.OrdinalIgnoreCase)) && message.HasListUnsubscribe)
+            {
+                return false;
+            }
+            else if ((token.Equals("has:userlabels", StringComparison.OrdinalIgnoreCase) ||
+                      token.Equals("has:userlabels:true", StringComparison.OrdinalIgnoreCase)) && !UserLabelResolver.HasUserLabels(message.Labels))
+            {
+                return false;
+            }
+            else if ((token.Equals("-has:userlabels", StringComparison.OrdinalIgnoreCase) ||
+                      token.Equals("has:userlabels:false", StringComparison.OrdinalIgnoreCase)) && UserLabelResolver.HasUserLabels(message.Labels))
             {
                 return false;
             }
@@ -189,12 +228,50 @@ public static class DeclarativeRuleEvaluator
             }
             else if (!token.Contains(':', StringComparison.Ordinal))
             {
-                if (!message.Subject.Contains(token, StringComparison.OrdinalIgnoreCase) &&
-                    !message.BodyText.Contains(token, StringComparison.OrdinalIgnoreCase) &&
-                    !message.From.Email.Contains(token, StringComparison.OrdinalIgnoreCase))
+                var term = Unquote(token);
+                if (!message.Subject.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                    !message.BodyText.Contains(term, StringComparison.OrdinalIgnoreCase) &&
+                    !message.From.Email.Contains(term, StringComparison.OrdinalIgnoreCase))
                     return false;
             }
         }
         return true;
     }
+
+    private static List<string> TokenizeQuery(string input)
+    {
+        var tokens = new List<string>();
+        var current = new StringBuilder();
+        var inQuotes = false;
+
+        for (var i = 0; i < input.Length; i++)
+        {
+            var ch = input[i];
+            if (ch == '"')
+            {
+                inQuotes = !inQuotes;
+                current.Append(ch);
+                continue;
+            }
+
+            if (char.IsWhiteSpace(ch) && !inQuotes)
+            {
+                if (current.Length > 0)
+                {
+                    tokens.Add(current.ToString());
+                    current.Clear();
+                }
+                continue;
+            }
+
+            current.Append(ch);
+        }
+
+        if (current.Length > 0)
+            tokens.Add(current.ToString());
+        return tokens;
+    }
+
+    private static string Unquote(string value) =>
+        value.Length >= 2 && value[0] == '"' && value[^1] == '"' ? value[1..^1] : value;
 }

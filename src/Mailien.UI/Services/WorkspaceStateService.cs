@@ -12,8 +12,10 @@ public sealed class WorkspaceStateService
     private Task _persistChain = Task.CompletedTask;
     private readonly List<SpecHistoryEntry> _history = [];
     private int _historyIndex = -1;
+    private WorkspaceSpec _baseSpec;
     private WorkspaceSpec _activeSpec;
     private string _activeSpecYaml;
+    private readonly List<string> _enabledOverlaySlugs = [];
     private ThemePalette _themePalette = ThemePalette.DefaultDark;
     private Dictionary<string, string> _hostThemeTokens = new(StringComparer.Ordinal);
     private string _breakpoint = "desktop";
@@ -22,6 +24,7 @@ public sealed class WorkspaceStateService
     private string? _selectedMessageId;
     private string _searchQuery = string.Empty;
     private bool _isPackPickerOpen;
+    private bool _packPickerStartInSaveMode;
     private bool _isSculptorOpen;
     private bool _isComposeOpen;
     private bool _isSettingsOpen;
@@ -39,16 +42,45 @@ public sealed class WorkspaceStateService
         _localStore = localStore;
         var defaultPack = _packCatalog.DefaultPack;
         _activeSpecYaml = defaultPack.SpecYaml;
-        _activeSpec = WorkspaceSpecCodec.DeserializeYaml(defaultPack.SpecYaml);
+        _baseSpec = WorkspaceSpecCodec.DeserializeYaml(defaultPack.SpecYaml);
+        _activeSpec = _baseSpec;
         _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
         PushHistoryEntry(_activeSpecYaml, "pack", $"Loaded {defaultPack.Name}", revisionId: null);
     }
 
+    private int _sculptorPromptRevision;
+
     public string? SculptorDraftPrompt { get; private set; }
+    public int SculptorPromptRevision => _sculptorPromptRevision;
 
     public StarterPackCatalog PackCatalog => _packCatalog;
+    public WorkspaceSpec BaseSpec => _baseSpec;
     public WorkspaceSpec ActiveSpec => _activeSpec;
     public string ActiveSpecYaml => _activeSpecYaml;
+    public string EffectiveSpecYaml =>
+        _enabledOverlaySlugs.Count == 0
+            ? _activeSpecYaml
+            : WorkspaceSpecCodec.SerializeYaml(_activeSpec);
+    public IReadOnlyList<string> EnabledOverlayPackSlugs => _enabledOverlaySlugs.AsReadOnly();
+    public IReadOnlyList<StarterPackInfo> ActiveOverlayPacks
+    {
+        get
+        {
+            var baseSlug = _baseSpec.Metadata.Slug;
+            var list = new List<StarterPackInfo>();
+            foreach (var slug in _enabledOverlaySlugs)
+            {
+                if (!string.IsNullOrWhiteSpace(baseSlug) &&
+                    string.Equals(slug, baseSlug, StringComparison.OrdinalIgnoreCase))
+                {
+                    continue;
+                }
+                if (_packCatalog.TryGet(slug, out var pack) && pack is not null)
+                    list.Add(pack);
+            }
+            return list;
+        }
+    }
     public IReadOnlyList<SpecHistoryEntry> History => _history.AsReadOnly();
     public int HistoryIndex => _historyIndex;
     public bool CanUndo => _historyIndex > 0;
@@ -65,6 +97,7 @@ public sealed class WorkspaceStateService
     public string? SelectedMessageId => _selectedMessageId;
     public string SearchQuery => _searchQuery;
     public bool IsPackPickerOpen => _isPackPickerOpen;
+    public bool PackPickerStartInSaveMode => _packPickerStartInSaveMode;
     public bool IsSculptorOpen => _isSculptorOpen;
     public bool IsComposeOpen => _isComposeOpen;
     public bool IsSettingsOpen => _isSettingsOpen;
@@ -160,9 +193,22 @@ public sealed class WorkspaceStateService
 
         await FlushPersistenceAsync(ct).ConfigureAwait(false);
 
+        // Restore persisted add-on/overlay packs (from local SQLite or E2EE cloud sync).
+        var installedPacks = await _localStore.GetInstalledPacksAsync(ct).ConfigureAwait(false);
+        _enabledOverlaySlugs.Clear();
+        foreach (var installed in installedPacks.Where(p => p.Enabled))
+        {
+            if (_packCatalog.TryGet(installed.Slug, out var known) && known is not null &&
+                !_enabledOverlaySlugs.Contains(known.Slug, StringComparer.OrdinalIgnoreCase))
+            {
+                _enabledOverlaySlugs.Add(known.Slug);
+            }
+        }
+
         var revisions = await _localStore.ListSpecRevisionsAsync(limit: 100, ct).ConfigureAwait(false);
         if (revisions.Count == 0)
         {
+            RecomposeActiveSpec();
             if (_history.Count == 0)
                 return;
 
@@ -186,6 +232,7 @@ public sealed class WorkspaceStateService
                     initial.Timestamp,
                     IsActive: true),
                 ct).ConfigureAwait(false);
+            Changed?.Invoke();
             return;
         }
 
@@ -251,8 +298,9 @@ public sealed class WorkspaceStateService
             _history.Clear();
             _history.AddRange(entries);
             _historyIndex = resolvedIdx;
-            _activeSpec = resolvedSpec;
+            _baseSpec = resolvedSpec;
             _activeSpecYaml = resolvedYaml;
+            RecomposeActiveSpec();
             if (!_activeSpec.Perspectives.Any(p => string.Equals(p.Id, _activePerspectiveId, StringComparison.Ordinal)))
                 _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
 
@@ -263,7 +311,8 @@ public sealed class WorkspaceStateService
         {
             var defaultPack = _packCatalog.DefaultPack;
             _activeSpecYaml = defaultPack.SpecYaml;
-            _activeSpec = WorkspaceSpecCodec.DeserializeYaml(defaultPack.SpecYaml);
+            _baseSpec = WorkspaceSpecCodec.DeserializeYaml(defaultPack.SpecYaml);
+            RecomposeActiveSpec();
             _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
             _history.Clear();
             _historyIndex = -1;
@@ -307,13 +356,128 @@ public sealed class WorkspaceStateService
         if (!_packCatalog.TryGet(slug, out var pack) || pack is null)
             return false;
 
-        var res = ApplySpecYaml(pack.SpecYaml, $"Switched pack: {pack.Name}", source: "pack");
+        var res = ApplySpecYaml(pack.SpecYaml, $"Switched layout pack: {pack.Name}", source: "pack");
         if (!res.IsValid)
             return false;
 
         _isPackPickerOpen = false;
         Changed?.Invoke();
         return true;
+    }
+
+    public bool IsOverlayPackEnabled(string? slug)
+    {
+        if (string.IsNullOrWhiteSpace(slug))
+            return false;
+        return _enabledOverlaySlugs.Any(s => string.Equals(s, slug.Trim(), StringComparison.OrdinalIgnoreCase));
+    }
+
+    public bool SetOverlayPackEnabled(string slug, bool enabled)
+    {
+        if (!_packCatalog.TryGet(slug, out var pack) || pack is null)
+            return false;
+
+        var alreadyEnabled = IsOverlayPackEnabled(pack.Slug);
+        if (alreadyEnabled == enabled)
+            return true;
+
+        if (enabled)
+            _enabledOverlaySlugs.Add(pack.Slug);
+        else
+            _enabledOverlaySlugs.RemoveAll(s => string.Equals(s, pack.Slug, StringComparison.OrdinalIgnoreCase));
+
+        RecomposeActiveSpec();
+
+        var sha = WorkspaceSpecCodec.ComputeSha256Hex(pack.SpecYaml);
+        var packRef = new SyncedPackRef(pack.Slug, pack.Version, sha, enabled, DateTimeOffset.UtcNow);
+        EnqueuePersistence(store => store.UpsertInstalledPackAsync(packRef));
+
+        _statusMessage = enabled
+            ? $"Enabled rules & lenses from {pack.Name}"
+            : $"Disabled rules & lenses from {pack.Name}";
+        Changed?.Invoke();
+        return true;
+    }
+
+    public bool ToggleOverlayPack(string slug) =>
+        SetOverlayPackEnabled(slug, !IsOverlayPackEnabled(slug));
+
+    public (bool Ok, string? Error, StarterPackInfo? Pack) SaveCurrentWorkspaceAsPack(
+        string name,
+        string? slug = null,
+        string? description = null,
+        IReadOnlyList<string>? tags = null,
+        bool includeOverlayRules = true,
+        bool activateAfterSave = true,
+        string? onlyPerspectiveId = null,
+        bool includeRulesAndLenses = true)
+    {
+        var sourceYaml = includeRulesAndLenses && includeOverlayRules ? EffectiveSpecYaml : ActiveSpecYaml;
+
+        WorkspaceSpec spec;
+        try
+        {
+            spec = WorkspaceSpecCodec.DeserializeYaml(sourceYaml);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Could not read current workspace spec: {ex.Message}", null);
+        }
+
+        if (!string.IsNullOrWhiteSpace(onlyPerspectiveId))
+        {
+            var matched = spec.Perspectives.FirstOrDefault(p =>
+                string.Equals(p.Id, onlyPerspectiveId.Trim(), StringComparison.Ordinal));
+            if (matched is null)
+                return (false, $"View '{onlyPerspectiveId}' was not found in the active workspace.", null);
+
+            matched.Shortcut = "Ctrl+1";
+            spec.Perspectives = [matched];
+        }
+
+        if (!includeRulesAndLenses)
+        {
+            spec.Rules = [];
+            spec.Lenses = [];
+            spec.McpExports = [];
+            spec.DeclaredCapabilities = ["read:mail"];
+        }
+
+        var preparedYaml = WorkspaceSpecCodec.SerializeYaml(spec);
+        var (ok, error, pack) = _packCatalog.SaveCustomPack(preparedYaml, name, slug, description, tags);
+        if (!ok || pack is null)
+            return (false, error ?? "Could not save custom pack.", null);
+
+        if (activateAfterSave)
+        {
+            var res = ApplySpecYaml(pack.SpecYaml, $"Saved custom pack: {pack.Name}", source: "pack");
+            if (!res.IsValid)
+                return (false, string.Join("; ", res.Errors.Select(e => e.Message)), null);
+        }
+        else
+        {
+            _statusMessage = $"Saved custom pack: {pack.Name}";
+            Changed?.Invoke();
+        }
+
+        return (true, null, pack);
+    }
+
+    public bool DeleteCustomPack(string slug)
+    {
+        if (string.IsNullOrWhiteSpace(slug))
+            return false;
+
+        if (IsOverlayPackEnabled(slug))
+            SetOverlayPackEnabled(slug, false);
+
+        var deleted = _packCatalog.DeleteCustomPack(slug);
+        if (deleted)
+        {
+            _statusMessage = $"Deleted custom pack: {slug}";
+            Changed?.Invoke();
+        }
+        return deleted;
     }
 
     public void SetPerspective(string perspectiveId)
@@ -473,7 +637,25 @@ public sealed class WorkspaceStateService
     public void TogglePackPicker(bool? open = null)
     {
         _isPackPickerOpen = open ?? !_isPackPickerOpen;
+        if (!_isPackPickerOpen)
+            _packPickerStartInSaveMode = false;
         Changed?.Invoke();
+    }
+
+    public void OpenPackPickerForSave()
+    {
+        _packPickerStartInSaveMode = true;
+        _isPackPickerOpen = true;
+        _isSettingsOpen = false;
+        _contextMenu = null;
+        Changed?.Invoke();
+    }
+
+    public bool ConsumePackPickerStartInSaveMode()
+    {
+        var val = _packPickerStartInSaveMode;
+        _packPickerStartInSaveMode = false;
+        return val;
     }
 
     public void ToggleSculptor(bool? open = null)
@@ -482,9 +664,15 @@ public sealed class WorkspaceStateService
         Changed?.Invoke();
     }
 
+    public void SetSculptorDraftPrompt(string? prompt)
+    {
+        SculptorDraftPrompt = string.IsNullOrEmpty(prompt) ? null : prompt;
+    }
+
     public void OpenSculptorWithPrompt(string prompt)
     {
         SculptorDraftPrompt = string.IsNullOrWhiteSpace(prompt) ? null : prompt.Trim();
+        _sculptorPromptRevision++;
         _isSculptorOpen = true;
         _contextMenu = null;
         Changed?.Invoke();
@@ -550,13 +738,27 @@ public sealed class WorkspaceStateService
 
     private void CommitSpec(WorkspaceSpec spec, string canonicalYaml, string summary, string source)
     {
+        var previousPerspectiveIds = _activeSpec.Perspectives
+            .Select(p => p.Id)
+            .ToHashSet(StringComparer.Ordinal);
+
         if (_historyIndex < _history.Count - 1)
             _history.RemoveRange(_historyIndex + 1, _history.Count - _historyIndex - 1);
 
-        _activeSpec = spec;
+        _baseSpec = spec;
         _activeSpecYaml = canonicalYaml;
+        RecomposeActiveSpec();
         if (!_activeSpec.Perspectives.Any(p => string.Equals(p.Id, _activePerspectiveId, StringComparison.Ordinal)))
+        {
             _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
+        }
+        else if (string.Equals(source, "ai-sculptor", StringComparison.OrdinalIgnoreCase))
+        {
+            var addedPerspective = _activeSpec.Perspectives
+                .FirstOrDefault(p => !previousPerspectiveIds.Contains(p.Id));
+            if (addedPerspective is not null)
+                _activePerspectiveId = addedPerspective.Id;
+        }
 
         var revId = NewRevisionId();
         var entry = PushHistoryEntry(canonicalYaml, source, summary, revId);
@@ -618,10 +820,38 @@ public sealed class WorkspaceStateService
             return false;
 
         _activeSpecYaml = entry.SpecYaml;
-        _activeSpec = spec;
+        _baseSpec = spec;
+        RecomposeActiveSpec();
         if (!_activeSpec.Perspectives.Any(p => string.Equals(p.Id, _activePerspectiveId, StringComparison.Ordinal)))
             _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
         return true;
+    }
+
+    private void RecomposeActiveSpec()
+    {
+        if (_enabledOverlaySlugs.Count == 0)
+        {
+            _activeSpec = _baseSpec;
+            return;
+        }
+
+        var overlays = new List<WorkspaceSpec>();
+        foreach (var slug in _enabledOverlaySlugs)
+        {
+            if (_packCatalog.TryGet(slug, out var pack) && pack is not null)
+            {
+                try
+                {
+                    overlays.Add(WorkspaceSpecCodec.DeserializeYaml(pack.SpecYaml));
+                }
+                catch
+                {
+                    // Skip malformed overlay packs safely.
+                }
+            }
+        }
+
+        _activeSpec = WorkspaceSpecComposer.Compose(_baseSpec, overlays);
     }
 
     private static bool TryDeserializeValidSpec(string yaml, out WorkspaceSpec? spec, out string? normalizedYaml)

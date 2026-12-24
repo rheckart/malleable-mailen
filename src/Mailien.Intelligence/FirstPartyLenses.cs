@@ -541,17 +541,19 @@ public sealed partial class NewsletterLens : IBuiltInLens
 
     public LensEvaluationResult Evaluate(MessageRecord message)
     {
-        var subjAndBody = $"{message.Subject}\n{message.BodyText}";
-        var hasUnsubText = UnsubRegex().IsMatch(subjAndBody);
-        if (!message.HasListUnsubscribe && !hasUnsubText)
+        // Only treat a message as a newsletter/digest when it actually carries a List-Unsubscribe
+        // header, preventing noisy false positives on transactional emails (receipts, billing,
+        // shipping notifications) whose footers merely mention "manage preferences" or "unsubscribe".
+        if (!message.HasListUnsubscribe)
             return new LensEvaluationResult(Id, message.Id, false, new Dictionary<string, string>());
 
+        var subjAndBody = $"{message.Subject}\n{message.BodyText}";
         var senderDom = DomainIntelChecker.RegistrableDomain(message.From.Email);
         var cadence = CadenceRegex().Match(subjAndBody);
         var fields = new Dictionary<string, string>(StringComparer.Ordinal)
         {
             ["sender_domain"] = senderDom,
-            ["has_unsubscribe"] = message.HasListUnsubscribe ? "true" : "false",
+            ["has_unsubscribe"] = "true",
             ["cadence_hint"] = cadence.Success ? cadence.Groups[1].Value.ToLowerInvariant() : "newsletter"
         };
         var issue = IssueRegex().Match(message.Subject ?? string.Empty);
@@ -570,7 +572,6 @@ public sealed partial class NewsletterLens : IBuiltInLens
             });
     }
 
-    [GeneratedRegex(@"\b(unsubscribe|manage preferences|view in browser)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex UnsubRegex();
     [GeneratedRegex(@"\b(daily|weekly|monthly|digest|roundup)\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex CadenceRegex();
     [GeneratedRegex(@"#(\d+)", RegexOptions.CultureInvariant)] private static partial Regex IssueRegex();
 }

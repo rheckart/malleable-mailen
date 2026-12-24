@@ -165,4 +165,103 @@ public sealed class AiSculptorAndThemeTests : BunitContext
         bridge.HandleMailtoUri("mailto:test@example.org");
         Assert.Equal("mailto:test@example.org", receivedUri);
     }
+
+    [Fact]
+    public void WidgetHelpers_ResolveKanbanColumns_SupportsDynamicLabelSwimlanesAndShorthand()
+    {
+        var dynamicProps = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["source"] = "labels",
+            ["includeInbox"] = true,
+            ["includeUnlabeled"] = true,
+            ["excludeLabels"] = new[] { "Feed" },
+            ["showUnreadOnly"] = true
+        };
+
+        var dynamicCols = WidgetHelpers.ResolveKanbanColumns(dynamicProps, ["Outages", "GitHub", "Feed", "Follow Up"]);
+        Assert.Equal(["Inbox", "Unlabeled", "Outages", "GitHub", "Follow Up"], dynamicCols.Select(c => c.Title).ToArray());
+        Assert.Equal("in:inbox unread:true", dynamicCols[0].Query);
+        Assert.Equal("in:inbox -has:userlabels unread:true", dynamicCols[1].Query);
+        Assert.Equal("label:Outages unread:true", dynamicCols[2].Query);
+        Assert.Equal("label:\"Follow Up\" unread:true", dynamicCols[4].Query);
+
+        var shorthandProps = new Dictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["columns"] = new object[] { "Inbox", "Outages", "Follow Up", "label:GitHub" }
+        };
+        var shorthandCols = WidgetHelpers.ResolveKanbanColumns(shorthandProps, null);
+        Assert.Equal(["Inbox", "Outages", "Follow Up", "GitHub"], shorthandCols.Select(c => c.Title).ToArray());
+        Assert.Equal(["in:inbox", "label:Outages", "label:\"Follow Up\"", "label:GitHub"], shorthandCols.Select(c => c.Query).ToArray());
+    }
+
+    [Fact]
+    public void AiSculptorDrawerWidget_SendsMailboxLabels_AutoActivatesNewTweetDeckPerspective_AndSupportsUndoAndClose()
+    {
+        Services.AddMailienUiServices();
+        var tempState = new WorkspaceStateService();
+        var proposedSpec = WorkspaceSpecCodec.DeserializeYaml(tempState.ActiveSpecYaml);
+        proposedSpec.Perspectives.Add(new PerspectiveSpec
+        {
+            Id = "label-deck",
+            Title = "Label Deck",
+            Layout = new LayoutNode
+            {
+                Type = "split",
+                Direction = "horizontal",
+                Children =
+                [
+                    new LayoutNode
+                    {
+                        Component = "KanbanBoard",
+                        Ratio = 3,
+                        Props = new(StringComparer.Ordinal)
+                        {
+                            ["title"] = "Label Swimlanes",
+                            ["source"] = "labels",
+                            ["includeInbox"] = true
+                        }
+                    },
+                    new LayoutNode { Component = "ThreadReader", Ratio = 2 }
+                ]
+            }
+        });
+        var payloadJson = JsonSerializer.Serialize(new
+        {
+            spec_yaml = WorkspaceSpecCodec.SerializeYaml(proposedSpec),
+            diff_summary = "Added TweetDeck-style Label Deck perspective."
+        });
+
+        IList<ChatMessage>? capturedMessages = null;
+        Services.AddSingleton<IChatClient>(new FakeChatClient(msgs =>
+        {
+            capturedMessages = msgs;
+            return payloadJson;
+        }));
+        var state = Services.GetRequiredService<WorkspaceStateService>();
+        var closed = false;
+
+        var cut = Render<AiSculptorDrawerWidget>(p => p.Add(x => x.OnClose, () => closed = true));
+        cut.Find("#mln-sculpt-prompt").Change("Give me a TweetDeck view with a swim lane per label");
+        cut.FindAll("button").First(b => b.TextContent.Contains("Preview Change")).Click();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.NotNull(capturedMessages);
+            var systemMsg = capturedMessages!.First(m => m.Role == ChatRole.System).Text ?? string.Empty;
+            var userMsg = capturedMessages!.First(m => m.Role == ChatRole.User).Text ?? string.Empty;
+            Assert.Contains("source: labels", systemMsg, StringComparison.Ordinal);
+            Assert.Contains("Outages", userMsg, StringComparison.Ordinal);
+            Assert.Contains("GitHub", userMsg, StringComparison.Ordinal);
+            Assert.Contains("Currently active perspective id: mail", userMsg, StringComparison.Ordinal);
+            Assert.Contains("Added TweetDeck-style Label Deck perspective.", cut.Markup, StringComparison.Ordinal);
+        });
+
+        cut.FindAll("button").First(b => b.TextContent.Contains("Apply Change")).Click();
+        Assert.Equal("label-deck", state.ActivePerspectiveId);
+        Assert.True(state.CanUndo);
+
+        cut.FindAll("button").First(b => b.TextContent.Contains("Undo & Close")).Click();
+        Assert.Equal("mail", state.ActivePerspectiveId);
+        Assert.True(closed);
+    }
 }

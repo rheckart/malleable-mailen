@@ -70,20 +70,37 @@ public sealed record DesktopLaunchOptions(bool Demo, bool Mcp, bool Background)
 
 public static class DesktopCoreServices
 {
+    public static string ResolveDataDirectory(DesktopLaunchOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        var xdgData = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        var baseDir = !string.IsNullOrWhiteSpace(xdgData)
+            ? xdgData
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mailien");
+
+        return !string.IsNullOrWhiteSpace(xdgData) ? Path.Combine(baseDir, "mailien") : baseDir;
+    }
+
     public static string ResolveDatabasePath(DesktopLaunchOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
         if (options.Demo)
             return ":memory:";
 
-        var xdgData = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
-        var baseDir = !string.IsNullOrWhiteSpace(xdgData)
-            ? xdgData
-            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mailien");
-
-        var mailienDir = !string.IsNullOrWhiteSpace(xdgData) ? Path.Combine(baseDir, "mailien") : baseDir;
+        var mailienDir = ResolveDataDirectory(options);
         Directory.CreateDirectory(mailienDir);
         return Path.Combine(mailienDir, "mailien.db");
+    }
+
+    public static string? ResolveUserPacksDirectory(DesktopLaunchOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        if (options.Demo)
+            return null;
+
+        var packsDir = Path.Combine(ResolveDataDirectory(options), "packs");
+        Directory.CreateDirectory(packsDir);
+        return packsDir;
     }
 
     [DllImport("libc", EntryPoint = "setenv", ExactSpelling = true, SetLastError = true)]
@@ -252,6 +269,13 @@ public static class DesktopCoreServices
         services.TryAddSingleton<ISecretStore>(_ => new LinuxSecretServiceStore(new InMemorySecretStore()));
         services.TryAddSingleton<ConfigurableChatClient>();
         services.TryAddSingleton<IChatClient>(sp => sp.GetRequiredService<ConfigurableChatClient>());
+        services.TryAddSingleton<GeminiDecisionsKeyProvider>();
+        services.TryAddSingleton<IGeminiDecisionsClient>(sp => new GeminiDecisionsClient(
+            sp.GetRequiredService<HttpClient>(),
+            () => sp.GetRequiredService<GeminiDecisionsKeyProvider>().GetEffectiveApiKey()));
+        services.TryAddSingleton(sp => new TwoStageEmailLabelClassifier(
+            sp.GetRequiredService<IGeminiDecisionsClient>(),
+            sp.GetRequiredService<IChatClient>()));
         services.TryAddSingleton(sp => new ScamShieldAiAnalyzer(sp.GetRequiredService<IChatClient>()));
         services.TryAddSingleton<IHtmlEmailSanitizer, HtmlEmailSanitizer>();
         services.TryAddSingleton<IDomainIntelChecker>(sp => new DomainIntelChecker(sp.GetRequiredService<ILocalStore>(), new HttpClient()));
@@ -297,10 +321,14 @@ public static class DesktopCoreServices
             contactsProviders: sp.GetServices<IContactsProvider>(),
             secrets: sp.GetRequiredService<ISecretStore>()));
         services.TryAddSingleton<ISyncEngine>(sp => sp.GetRequiredService<SyncEngine>());
+        services.TryAddSingleton(sp => new WorkspaceRuleExecutionEngine(
+            sp.GetRequiredService<ILocalStore>(),
+            sp.GetRequiredService<ISyncEngine>(),
+            sp.GetRequiredService<TwoStageEmailLabelClassifier>()));
 
         // Register WorkspaceStateService as singleton in the desktop root container (before AddMailienUiServices)
         // so DesktopCloudSyncService resolves cleanly even when scope validation is enabled.
-        services.TryAddSingleton(_ => new StarterPackCatalog());
+        services.TryAddSingleton(_ => new StarterPackCatalog(ResolveUserPacksDirectory(options)));
         services.TryAddSingleton(sp => new WorkspaceStateService(
             sp.GetService<StarterPackCatalog>(),
             sp.GetService<ILocalStore>()));
@@ -314,7 +342,11 @@ public static class DesktopCoreServices
             sp.GetRequiredService<ISecretStore>(),
             sp.GetRequiredService<ConfigurableChatClient>(),
             sp.GetRequiredService<ISyncEngine>(),
-            sp.GetRequiredService<DesktopCloudSyncService>()));
+            sp.GetRequiredService<DesktopCloudSyncService>(),
+            sp.GetRequiredService<WorkspaceRuleExecutionEngine>(),
+            sp.GetRequiredService<WorkspaceStateService>(),
+            sp.GetRequiredService<GeminiDecisionsKeyProvider>(),
+            sp.GetRequiredService<DesktopLaunchOptions>()));
         services.TryAddSingleton<ISettingsService>(sp => sp.GetRequiredService<LocalDesktopSettingsService>());
         services.TryAddSingleton<IMailienUiDataAdapter, LocalCoreUiDataAdapter>();
         services.AddMailienUiServices();

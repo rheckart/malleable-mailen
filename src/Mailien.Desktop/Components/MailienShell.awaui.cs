@@ -40,6 +40,8 @@ public partial class MailienShell : Component
         _host.LabelPromptRequested += OnLabelPromptRequested;
         UiHelpers.ApplyOmarchyTheme(Root, _host.State);
         _ = RefreshSyncErrorsAsync(notifyOnInitialErrors: true);
+        if (!_host.Options.Demo && _host.SyncEngine is not null && _host.TryClaimStartupSync())
+            SyncAll();
     }
 
     protected override void OnUnmount()
@@ -127,6 +129,8 @@ public partial class MailienShell : Component
         Invalidate();
     }
 
+    private void CloseSculptor() => Host.State.ToggleSculptor(false);
+
     private void ToggleBreakpoint()
     {
         Host.State.SetBreakpoint(Host.State.IsMobile ? "desktop" : "mobile");
@@ -193,13 +197,18 @@ public partial class MailienShell : Component
             return;
         }
 
+        var isTextInput = e.Target is InputElement || Root?.FocusManager.FocusedElement is InputElement;
+        if (isTextInput)
+            return;
+
         var ctrl = (e.Modifiers & KeyModifiers.Control) != 0;
         var shift = (e.Modifiers & KeyModifiers.Shift) != 0;
         var alt = (e.Modifiers & KeyModifiers.Alt) != 0;
         var meta = (e.Modifiers & KeyModifiers.Meta) != 0;
 
         var modalOpen = Host.State.IsSettingsOpen || Host.State.IsComposeOpen ||
-                        Host.State.IsPackPickerOpen || Host.State.InspectedLens is not null ||
+                        Host.State.IsPackPickerOpen || Host.State.IsSculptorOpen ||
+                        Host.State.InspectedLens is not null ||
                         _labelThread is not null;
         if (modalOpen && !ctrl && !meta)
             return;

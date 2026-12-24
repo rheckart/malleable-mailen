@@ -264,6 +264,7 @@ public sealed class GmailApiProvider : IMailProvider
     private readonly HttpClient _http;
     private readonly ISecretStore _secrets;
     private readonly string _baseUrl;
+    private readonly Dictionary<string, IReadOnlyList<MailboxRecord>> _labelCache = new(StringComparer.Ordinal);
 
     public string ProviderKind => "gmail_oauth";
 
@@ -274,21 +275,32 @@ public sealed class GmailApiProvider : IMailProvider
         _baseUrl = baseUrl.TrimEnd('/');
     }
 
-    public static string? MapSystemLabelRole(string gmailLabelId) => gmailLabelId switch
+    public static string? MapSystemLabelRole(string gmailLabelId)
     {
-        "INBOX" => "inbox",
-        "SENT" => "sent",
-        "DRAFT" => "drafts",
-        "TRASH" => "trash",
-        "SPAM" => "junk",
-        "STARRED" => "starred",
-        "IMPORTANT" => "important",
-        _ => null
-    };
+        if (string.IsNullOrWhiteSpace(gmailLabelId))
+            return null;
+
+        return gmailLabelId switch
+        {
+            "INBOX" => "inbox",
+            "SENT" => "sent",
+            "DRAFT" => "drafts",
+            "TRASH" => "trash",
+            "SPAM" => "junk",
+            "STARRED" => "starred",
+            "IMPORTANT" => "important",
+            "UNREAD" => "unread",
+            "CHAT" => "chat",
+            _ when gmailLabelId.StartsWith("CATEGORY_", StringComparison.OrdinalIgnoreCase) => gmailLabelId.ToLowerInvariant(),
+            _ => null
+        };
+    }
 
     public async Task<ProviderSyncResult> SyncAsync(AccountRecord account, string? cursor, CancellationToken ct = default)
     {
         var labels = await ListLabelsAsync(account, ct).ConfigureAwait(false);
+        _labelCache[account.Id] = labels;
+        var labelsById = labels.ToDictionary(l => l.Id, l => l, StringComparer.Ordinal);
         var messages = new List<MessageRecord>();
         var deletedIds = new List<string>();
         var nextCursor = cursor;
@@ -305,14 +317,9 @@ public sealed class GmailApiProvider : IMailProvider
             {
                 foreach (var entry in histArr.EnumerateArray())
                 {
-                    if (entry.TryGetProperty("messagesAdded", out var added) && added.ValueKind == JsonValueKind.Array)
-                    {
-                        foreach (var a in added.EnumerateArray())
-                        {
-                            if (a.TryGetProperty("message", out var m) && m.TryGetProperty("id", out var idEl) && idEl.GetString() is { } mid)
-                                toFetch.Add(mid);
-                        }
-                    }
+                    CollectHistoryMessageIds(entry, "messagesAdded", toFetch);
+                    CollectHistoryMessageIds(entry, "labelsAdded", toFetch);
+                    CollectHistoryMessageIds(entry, "labelsRemoved", toFetch);
                     if (entry.TryGetProperty("messagesDeleted", out var del) && del.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var d in del.EnumerateArray())
@@ -329,7 +336,7 @@ public sealed class GmailApiProvider : IMailProvider
 
             foreach (var mid in toFetch)
             {
-                var msg = await GetMessageAsync(account, mid, ct).ConfigureAwait(false);
+                var msg = await GetMessageInternalAsync(account, mid, labelsById, ct).ConfigureAwait(false);
                 if (msg is not null)
                     messages.Add(msg);
             }
@@ -344,7 +351,7 @@ public sealed class GmailApiProvider : IMailProvider
                     var mid = item.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
                     if (string.IsNullOrEmpty(mid))
                         continue;
-                    var msg = await GetMessageAsync(account, mid, ct).ConfigureAwait(false);
+                    var msg = await GetMessageInternalAsync(account, mid, labelsById, ct).ConfigureAwait(false);
                     if (msg is not null)
                     {
                         messages.Add(msg);
@@ -367,6 +374,17 @@ public sealed class GmailApiProvider : IMailProvider
 
     public async Task<MessageRecord?> GetMessageAsync(AccountRecord account, string messageId, CancellationToken ct = default)
     {
+        var labels = await GetLabelsCachedAsync(account, forceRefresh: false, ct).ConfigureAwait(false);
+        var labelsById = labels.ToDictionary(l => l.Id, l => l, StringComparer.Ordinal);
+        return await GetMessageInternalAsync(account, messageId, labelsById, ct).ConfigureAwait(false);
+    }
+
+    private async Task<MessageRecord?> GetMessageInternalAsync(
+        AccountRecord account,
+        string messageId,
+        IReadOnlyDictionary<string, MailboxRecord> labelsById,
+        CancellationToken ct)
+    {
         var url = $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}?format=full";
         using var resp = await SendWithAuthRetryAsync(account, () => new HttpRequestMessage(HttpMethod.Get, url), ct).ConfigureAwait(false);
         if (resp.StatusCode == HttpStatusCode.NotFound)
@@ -376,7 +394,19 @@ public sealed class GmailApiProvider : IMailProvider
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Gmail API");
 
         using var doc = JsonDocument.Parse(body);
-        return ParseGmailMessage(doc.RootElement, account.Id);
+        return ParseGmailMessage(doc.RootElement, account.Id, labelsById);
+    }
+
+    private static void CollectHistoryMessageIds(JsonElement entry, string propertyName, HashSet<string> target)
+    {
+        if (entry.TryGetProperty(propertyName, out var arr) && arr.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in arr.EnumerateArray())
+            {
+                if (item.TryGetProperty("message", out var m) && m.TryGetProperty("id", out var idEl) && idEl.GetString() is { } mid)
+                    target.Add(mid);
+            }
+        }
     }
 
     public async Task<byte[]?> DownloadAttachmentAsync(AccountRecord account, string messageId, string attachmentId, CancellationToken ct = default)
@@ -455,18 +485,29 @@ public sealed class GmailApiProvider : IMailProvider
                     removeLabels.Add("INBOX");
                     break;
                 case MailMutationKind.AddLabel:
-                    if (!string.IsNullOrWhiteSpace(request.Label))
-                        addLabels.Add(request.Label);
+                {
+                    var labelId = await ResolveGmailLabelIdAsync(account, request.MailboxId, request.Label, ct).ConfigureAwait(false);
+                    if (string.IsNullOrWhiteSpace(labelId))
+                        throw new ProviderRejectedException($"Gmail label '{request.Label ?? request.MailboxId}' does not exist.");
+                    addLabels.Add(labelId);
                     break;
+                }
                 case MailMutationKind.RemoveLabel:
-                    if (!string.IsNullOrWhiteSpace(request.Label))
-                        removeLabels.Add(request.Label);
+                {
+                    var labelId = await ResolveGmailLabelIdAsync(account, request.MailboxId, request.Label, ct).ConfigureAwait(false);
+                    if (string.IsNullOrWhiteSpace(labelId))
+                        throw new ProviderRejectedException($"Gmail label '{request.Label ?? request.MailboxId}' does not exist.");
+                    removeLabels.Add(labelId);
                     break;
+                }
                 case MailMutationKind.MoveToMailbox:
+                {
                     removeLabels.Add("INBOX");
-                    if (!string.IsNullOrWhiteSpace(request.MailboxId))
-                        addLabels.Add(request.MailboxId);
+                    var targetId = await ResolveGmailLabelIdAsync(account, request.MailboxId, request.Label, ct).ConfigureAwait(false);
+                    if (!string.IsNullOrWhiteSpace(targetId))
+                        addLabels.Add(targetId);
                     break;
+                }
                 default:
                     throw new ProviderRejectedException($"Unsupported Gmail mutation kind '{request.Kind}'.");
             }
@@ -506,6 +547,53 @@ public sealed class GmailApiProvider : IMailProvider
         }
     }
 
+    private async Task<IReadOnlyList<MailboxRecord>> GetLabelsCachedAsync(AccountRecord account, bool forceRefresh, CancellationToken ct)
+    {
+        if (!forceRefresh && _labelCache.TryGetValue(account.Id, out var cached))
+            return cached;
+
+        var fetched = await ListLabelsAsync(account, ct).ConfigureAwait(false);
+        _labelCache[account.Id] = fetched;
+        return fetched;
+    }
+
+    private async Task<string?> ResolveGmailLabelIdAsync(
+        AccountRecord account,
+        string? mailboxId,
+        string? labelName,
+        CancellationToken ct)
+    {
+        var candidate = !string.IsNullOrWhiteSpace(mailboxId) ? mailboxId.Trim() : labelName?.Trim();
+        if (string.IsNullOrWhiteSpace(candidate))
+            return null;
+
+        // Well-known system label roles map straight to Gmail system label IDs.
+        var systemId = candidate.ToLowerInvariant() switch
+        {
+            "inbox" => "INBOX",
+            "sent" => "SENT",
+            "drafts" or "draft" => "DRAFT",
+            "trash" => "TRASH",
+            "junk" or "spam" => "SPAM",
+            "starred" => "STARRED",
+            "important" => "IMPORTANT",
+            "unread" => "UNREAD",
+            _ => null
+        };
+        if (systemId is not null)
+            return systemId;
+
+        var labels = await GetLabelsCachedAsync(account, forceRefresh: false, ct).ConfigureAwait(false);
+        var match = UserLabelResolver.FindMatchingLabel(labels, candidate, userLabelsOnly: false);
+        if (match is not null)
+            return match.Id;
+
+        // Refresh once in case the user recently created the label in Gmail.
+        labels = await GetLabelsCachedAsync(account, forceRefresh: true, ct).ConfigureAwait(false);
+        match = UserLabelResolver.FindMatchingLabel(labels, candidate, userLabelsOnly: false);
+        return match?.Id;
+    }
+
     private async Task<List<MailboxRecord>> ListLabelsAsync(AccountRecord account, CancellationToken ct)
     {
         using var doc = await SendGetJsonAsync(account, $"{_baseUrl}/users/me/labels", ct).ConfigureAwait(false);
@@ -517,7 +605,10 @@ public sealed class GmailApiProvider : IMailProvider
         {
             var id = lbl.GetProperty("id").GetString() ?? string.Empty;
             var name = lbl.TryGetProperty("name", out var n) ? n.GetString() ?? id : id;
+            var type = lbl.TryGetProperty("type", out var t) ? t.GetString() : null;
             var role = MapSystemLabelRole(id);
+            if (role is null && string.Equals(type, "system", StringComparison.OrdinalIgnoreCase))
+                role = id.ToLowerInvariant();
             var total = lbl.TryGetProperty("messagesTotal", out var mt) && mt.ValueKind == JsonValueKind.Number ? mt.GetInt32() : 0;
             var unread = lbl.TryGetProperty("messagesUnread", out var mu) && mu.ValueKind == JsonValueKind.Number ? mu.GetInt32() : 0;
             list.Add(new MailboxRecord(id, account.Id, name, null, role, total, unread));
@@ -623,7 +714,10 @@ public sealed class GmailApiProvider : IMailProvider
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }
 
-    private static MessageRecord ParseGmailMessage(JsonElement root, string accountId)
+    private static MessageRecord ParseGmailMessage(
+        JsonElement root,
+        string accountId,
+        IReadOnlyDictionary<string, MailboxRecord>? labelsById = null)
     {
         var id = root.GetProperty("id").GetString() ?? string.Empty;
         var threadId = root.TryGetProperty("threadId", out var tid) ? tid.GetString() ?? id : id;
@@ -674,11 +768,31 @@ public sealed class GmailApiProvider : IMailProvider
         if (string.IsNullOrEmpty(plainText))
             plainText = snippet;
 
-        var mappedLabels = labelIds
-            .Where(l => !string.Equals(l, "UNREAD", StringComparison.OrdinalIgnoreCase) && !string.Equals(l, "STARRED", StringComparison.OrdinalIgnoreCase))
-            .Select(l => MapSystemLabelRole(l) ?? l)
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
+        var mappedLabels = new List<string>();
+        var seenLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var rawId in labelIds)
+        {
+            if (string.IsNullOrWhiteSpace(rawId)
+                || string.Equals(rawId, "UNREAD", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rawId, "STARRED", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(rawId, "CHAT", StringComparison.OrdinalIgnoreCase)
+                || rawId.StartsWith("CATEGORY_", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var mapped = MapSystemLabelRole(rawId);
+            if (mapped is null && labelsById is not null && labelsById.TryGetValue(rawId, out var mb))
+            {
+                if (!string.IsNullOrWhiteSpace(mb.Role))
+                    continue;
+                mapped = mb.Name;
+            }
+
+            mapped ??= rawId;
+            if (!string.IsNullOrWhiteSpace(mapped) && seenLabels.Add(mapped))
+                mappedLabels.Add(mapped);
+        }
 
         return new MessageRecord(
             Id: id,

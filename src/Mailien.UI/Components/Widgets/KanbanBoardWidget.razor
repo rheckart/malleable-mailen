@@ -2,27 +2,53 @@
 @inject IMailienUiDataAdapter Data
 @inject WorkspaceStateService State
 
-<section class="mln-pane mln-kanban" aria-label="Kanban Board">
+<section class="mln-pane mln-kanban" aria-label="@BoardTitle">
     <div class="mln-pane-header">
-        <span>Workflow Board</span>
+        <span>@BoardTitle</span>
+        <span class="mln-muted mln-small">@_columns.Count lanes</span>
     </div>
     <div class="mln-pane-body mln-kanban-cols">
         @foreach (var col in _columns)
         {
             var items = _columnItems.TryGetValue(col.Title, out var list) ? list : [];
-            <div class="mln-kanban-col">
+            var colWidth = Math.Clamp(WidgetHelpers.GetInt(Props, "columnWidth", 290), 220, 560);
+            <div class="mln-kanban-col" style="flex: 1 0 @(colWidth)px; min-width: @(colWidth)px;">
                 <div class="mln-kanban-col-head">
                     <strong>@col.Title</strong>
                     <span class="mln-badge">@items.Count</span>
                 </div>
                 <div class="mln-kanban-col-body">
-                    @foreach (var item in items)
+                    @if (items.Count == 0)
                     {
-                        <div class="mln-kanban-card" role="button" tabindex="0" @onclick="() => State.SelectThread(item.Id)">
-                            <div class="mln-thread-sender">@item.SenderName</div>
-                            <div class="mln-small"><strong>@item.Subject</strong></div>
-                            <div class="mln-muted mln-small">@item.Snippet</div>
-                        </div>
+                        <div class="mln-empty-card mln-small">No matching threads.</div>
+                    }
+                    else
+                    {
+                        @foreach (var item in items)
+                        {
+                            var selected = string.Equals(item.Id, State.SelectedThreadId, StringComparison.Ordinal);
+                            <div class="mln-kanban-card @(selected ? "selected" : "")" role="button" tabindex="0" @onclick="() => State.SelectThread(item.Id)">
+                                <div class="mln-thread-top">
+                                    <span class="mln-thread-sender">@item.SenderName</span>
+                                    <span class="mln-thread-time">@WidgetHelpers.FormatRelativeTime(item.LastMessageAt)</span>
+                                </div>
+                                <div class="mln-small">
+                                    @if (item.IsStarred)
+                                    {
+                                        <span class="mln-star">★ </span>
+                                    }
+                                    @if (item.UnreadCount > 0)
+                                    {
+                                        <strong>@item.Subject</strong>
+                                    }
+                                    else
+                                    {
+                                        <span>@item.Subject</span>
+                                    }
+                                </div>
+                                <div class="mln-muted mln-small">@item.Snippet</div>
+                            </div>
+                        }
                     }
                 </div>
             </div>
@@ -35,20 +61,64 @@
 
     private IReadOnlyList<WidgetHelpers.KanbanColumnConfig> _columns = [];
     private Dictionary<string, IReadOnlyList<UiThreadSummary>> _columnItems = new(StringComparer.Ordinal);
+    private string? _lastSearchQuery;
+
+    private string BoardTitle => WidgetHelpers.GetString(Props, "title",
+        WidgetHelpers.IsLabelSourceKanban(Props) ? "Label Swimlanes" : "Workflow Board");
 
     protected override async Task OnInitializedAsync()
     {
+        State.Changed += OnStateChanged;
         State.DataChanged += OnDataChanged;
-        _columns = WidgetHelpers.GetKanbanColumns(Props);
+        await LoadAsync();
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
         await LoadAsync();
     }
 
     private async Task LoadAsync()
     {
+        IReadOnlyList<string>? availableLabels = null;
+        if (WidgetHelpers.IsLabelSourceKanban(Props))
+        {
+            var scopes = await Data.GetScopesAsync();
+            availableLabels = scopes
+                .Where(s => string.Equals(s.Group, "Labels", StringComparison.OrdinalIgnoreCase))
+                .Select(s => s.Label)
+                .ToList();
+        }
+
+        _columns = WidgetHelpers.ResolveKanbanColumns(Props, availableLabels);
+        var sort = WidgetHelpers.GetString(Props, "sort", "date_desc");
+        var search = (State.SearchQuery ?? string.Empty).Trim();
+        _lastSearchQuery = search;
+
         var map = new Dictionary<string, IReadOnlyList<UiThreadSummary>>(StringComparer.Ordinal);
         foreach (var col in _columns)
-            map[col.Title] = await Data.QueryThreadsAsync(col.Query);
+        {
+            var effectiveQuery = string.IsNullOrEmpty(search) ? col.Query : $"{col.Query} {search}";
+            map[col.Title] = await Data.QueryThreadsAsync(effectiveQuery, sort);
+        }
         _columnItems = map;
+    }
+
+    private void OnStateChanged()
+    {
+        var currentSearch = (State.SearchQuery ?? string.Empty).Trim();
+        if (!string.Equals(_lastSearchQuery, currentSearch, StringComparison.Ordinal))
+        {
+            _ = InvokeAsync(async () =>
+            {
+                await LoadAsync();
+                StateHasChanged();
+            });
+        }
+        else
+        {
+            _ = InvokeAsync(StateHasChanged);
+        }
     }
 
     private void OnDataChanged()
@@ -60,5 +130,9 @@
         });
     }
 
-    public void Dispose() => State.DataChanged -= OnDataChanged;
+    public void Dispose()
+    {
+        State.Changed -= OnStateChanged;
+        State.DataChanged -= OnDataChanged;
+    }
 }

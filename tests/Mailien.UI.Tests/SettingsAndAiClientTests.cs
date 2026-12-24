@@ -233,4 +233,51 @@ public sealed class SettingsAndAiClientTests : BunitContext
         Assert.Equal("Return JSON only.", doc.RootElement.GetProperty("system").GetString());
         Assert.Single(doc.RootElement.GetProperty("messages").EnumerateArray());
     }
+
+    [Fact]
+    public async Task GeminiChatClient_NormalizesInteractionsBaseUrl_UsesThinkingLevelForGemini3_AndSkipsThoughtParts()
+    {
+        Uri? capturedUri = null;
+        string? capturedBody = null;
+
+        using var handler = new StubHttpMessageHandler((req, body) =>
+        {
+            capturedUri = req.RequestUri;
+            capturedBody = body;
+
+            var responseJson = """
+            {
+              "candidates": [{
+                "content": {
+                  "parts": [
+                    { "thought": true, "text": "internal reasoning" },
+                    { "text": "{\"ping\":true}" }
+                  ]
+                }
+              }],
+              "usageMetadata": { "promptTokenCount": 8, "candidatesTokenCount": 4 }
+            }
+            """;
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(responseJson, Encoding.UTF8, "application/json")
+            };
+        });
+
+        using var http = new HttpClient(handler);
+        using var gemini = new GeminiChatClient(
+            http,
+            "gem-key",
+            "gemini-3.5-flash-lite",
+            "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse");
+
+        var resp = await gemini.GetResponseAsync([new ChatMessage(ChatRole.User, "{\"ping\":true}")]);
+        Assert.Equal("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent", capturedUri?.ToString());
+        Assert.Equal("{\"ping\":true}", resp.Text);
+
+        using var doc = JsonDocument.Parse(capturedBody!);
+        var thinking = doc.RootElement.GetProperty("generationConfig").GetProperty("thinkingConfig");
+        Assert.Equal("minimal", thinking.GetProperty("thinkingLevel").GetString());
+        Assert.False(thinking.TryGetProperty("thinkingBudget", out _));
+    }
 }

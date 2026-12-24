@@ -32,8 +32,9 @@
         <textarea id="mln-sculpt-prompt"
                   class="mln-textarea"
                   rows="3"
-                  placeholder="e.g. Add a Kanban perspective for urgent tickets, or highlight receipts over $100..."
-                  @bind="_prompt"></textarea>
+                  placeholder="e.g. Give me a TweetDeck-like view where each label has its own swim lane next to the reader..."
+                  value="@_prompt"
+                  @onchange="OnPromptChanged"></textarea>
 
         <div class="mln-action-row">
             <button type="button"
@@ -44,10 +45,29 @@
             </button>
             <button type="button"
                     class="mln-btn"
+                    @onclick="() => State.OpenPackPickerForSave()">
+                Save as Pack
+            </button>
+            <button type="button"
+                    class="mln-btn"
                     disabled="@(!State.CanUndo)"
                     @onclick="UndoLast">
                 Undo Spec
             </button>
+            @if (OnClose.HasDelegate)
+            {
+                <button type="button"
+                        class="mln-btn"
+                        disabled="@(!State.CanUndo)"
+                        @onclick="UndoAndCloseAsync">
+                    Undo &amp; Close
+                </button>
+                <button type="button"
+                        class="mln-btn"
+                        @onclick="CloseAsync">
+                    Close
+                </button>
+            }
         </div>
 
         @if (!string.IsNullOrWhiteSpace(_error))
@@ -120,8 +140,10 @@
 
 @code {
     [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
+    [Parameter] public EventCallback OnClose { get; set; }
 
     private string _prompt = string.Empty;
+    private int _lastPromptRevision;
     private bool _running;
     private string? _error;
     private SculptResult? _result;
@@ -153,6 +175,15 @@
         _configurableClient = Services.GetService(typeof(ConfigurableChatClient)) as ConfigurableChatClient;
         if (_configurableClient is not null)
             _configurableClient.ConfigurationChanged += OnAiConfigurationChanged;
+        _lastPromptRevision = State.SculptorPromptRevision;
+        if (!string.IsNullOrEmpty(State.SculptorDraftPrompt))
+            _prompt = State.SculptorDraftPrompt!;
+    }
+
+    private void OnPromptChanged(ChangeEventArgs e)
+    {
+        _prompt = e.Value?.ToString() ?? string.Empty;
+        State.SetSculptorDraftPrompt(_prompt);
     }
 
     private async Task ProposeChangeAsync()
@@ -176,8 +207,26 @@
         _running = true;
         try
         {
+            IReadOnlyList<string>? availableLabels = null;
+            try
+            {
+                var scopes = await Data.GetScopesAsync();
+                availableLabels = scopes
+                    .Where(s => string.Equals(s.Group, "Labels", StringComparison.OrdinalIgnoreCase))
+                    .Select(s => s.Label)
+                    .ToList();
+            }
+            catch
+            {
+                // Best-effort mailbox label discovery.
+            }
+
             var sculptor = new WorkspaceSculptorService(chatClient);
-            var res = await sculptor.SculptAsync(new SculptRequest(State.ActiveSpecYaml, _prompt));
+            var res = await sculptor.SculptAsync(new SculptRequest(
+                State.ActiveSpecYaml,
+                _prompt,
+                AvailableLabels: availableLabels,
+                ActivePerspectiveId: State.ActivePerspectiveId));
             _result = res;
 
             if (!res.Success || string.IsNullOrWhiteSpace(res.ProposedSpecYaml))
@@ -221,6 +270,7 @@
         _result = null;
         _simulation = null;
         _prompt = string.Empty;
+        State.SetSculptorDraftPrompt(null);
     }
 
     private void DiscardProposal()
@@ -235,9 +285,25 @@
         State.Undo();
     }
 
+    private Task UndoAndCloseAsync()
+    {
+        State.Undo();
+        return CloseAsync();
+    }
+
+    private Task CloseAsync() => OnClose.HasDelegate ? OnClose.InvokeAsync() : Task.CompletedTask;
+
     private void OnAiConfigurationChanged() => _ = InvokeAsync(StateHasChanged);
 
-    private void OnStateChanged() => _ = InvokeAsync(StateHasChanged);
+    private void OnStateChanged()
+    {
+        if (State.SculptorPromptRevision != _lastPromptRevision)
+        {
+            _lastPromptRevision = State.SculptorPromptRevision;
+            _prompt = State.SculptorDraftPrompt ?? string.Empty;
+        }
+        _ = InvokeAsync(StateHasChanged);
+    }
 
     public void Dispose()
     {

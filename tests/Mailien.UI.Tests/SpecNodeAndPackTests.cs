@@ -28,6 +28,8 @@ public sealed class SpecNodeAndPackTests : BunitContext
     [Theory]
     [InlineData("classic-omamail", "desktop")]
     [InlineData("classic-omamail", "mobile")]
+    [InlineData("auto-label-inbox", "desktop")]
+    [InlineData("auto-label-inbox", "mobile")]
     [InlineData("dev-triage", "desktop")]
     [InlineData("dev-triage", "mobile")]
     [InlineData("finance-receipts", "desktop")]
@@ -116,5 +118,103 @@ public sealed class SpecNodeAndPackTests : BunitContext
         Assert.Empty(cut.FindAll("[data-component='ScamFeed']"));
         cut.Find(".mln-drawer-toggle").Click();
         Assert.Single(cut.FindAll("[data-component='ScamFeed']"));
+    }
+
+    [Fact]
+    public void CustomPacks_SavePersistReloadOverlayAndDelete_RoundTripCorrectly()
+    {
+        var tempDir = Path.Combine(Path.GetTempPath(), $"mailien-custom-packs-{Guid.NewGuid():N}");
+        try
+        {
+            var catalog1 = new StarterPackCatalog(tempDir);
+            var state = new WorkspaceStateService(catalog1);
+
+            // Enable auto-label-inbox as an overlay rules pack, then sculpt a TweetDeck perspective.
+            Assert.True(state.SetOverlayPackEnabled("auto-label-inbox", true));
+            var spec = WorkspaceSpecCodec.DeserializeYaml(state.ActiveSpecYaml);
+            spec.Perspectives.Add(new PerspectiveSpec
+            {
+                Id = "tweetdeck",
+                Title = "TweetDeck",
+                Layout = new LayoutNode
+                {
+                    Component = "KanbanBoard",
+                    Props = new(StringComparer.Ordinal) { ["source"] = "labels", ["includeInbox"] = true }
+                }
+            });
+            Assert.True(state.ApplySpec(spec, "Added TweetDeck view", source: "ai-sculptor").IsValid);
+
+            // Built-in slug collision is rejected.
+            var collision = state.SaveCurrentWorkspaceAsPack("Classic Copy", slug: "classic-omamail");
+            Assert.False(collision.Ok);
+
+            // Save with overlay rules included -> bakes auto-classify-inbox into the custom pack!
+            var saved = state.SaveCurrentWorkspaceAsPack(
+                name: "TweetDeck Labels",
+                slug: null,
+                description: "Label swimlanes with auto-labeling rules.",
+                tags: ["tweetdeck", "labels"],
+                includeOverlayRules: true,
+                activateAfterSave: true);
+            Assert.True(saved.Ok, saved.Error);
+            Assert.NotNull(saved.Pack);
+            Assert.Equal("tweetdeck-labels", saved.Pack!.Slug);
+            Assert.True(saved.Pack.IsCustom);
+            Assert.True(File.Exists(Path.Combine(tempDir, "tweetdeck-labels.mailien.yaml")));
+            Assert.Equal("tweetdeck-labels", state.BaseSpec.Metadata.Slug);
+
+            var savedSpec = WorkspaceSpecCodec.DeserializeYaml(saved.Pack.SpecYaml);
+            Assert.Contains(savedSpec.Perspectives, p => p.Id == "tweetdeck");
+            Assert.Contains(savedSpec.Rules, r => r.Id == "auto-classify-inbox");
+
+            // Save ONLY the TweetDeck view without rules/lenses -> clean 1-view layout pack.
+            var viewOnly = state.SaveCurrentWorkspaceAsPack(
+                name: "TweetDeck Only",
+                slug: "tweetdeck-only",
+                description: "Pure TweetDeck layout.",
+                includeOverlayRules: false,
+                activateAfterSave: false,
+                onlyPerspectiveId: "tweetdeck",
+                includeRulesAndLenses: false);
+            Assert.True(viewOnly.Ok, viewOnly.Error);
+            var viewOnlySpec = WorkspaceSpecCodec.DeserializeYaml(viewOnly.Pack!.SpecYaml);
+            Assert.Single(viewOnlySpec.Perspectives);
+            Assert.Equal("tweetdeck", viewOnlySpec.Perspectives[0].Id);
+            Assert.Equal("Ctrl+1", viewOnlySpec.Perspectives[0].Shortcut);
+            Assert.Empty(viewOnlySpec.Rules);
+            Assert.Empty(viewOnlySpec.Lenses);
+
+            // Reload a fresh catalog from disk and verify the custom pack is discovered and usable as layout or overlay.
+            var catalog2 = new StarterPackCatalog(tempDir);
+            Assert.True(catalog2.TryGet("tweetdeck-labels", out var reloaded));
+            Assert.NotNull(reloaded);
+            Assert.True(reloaded!.IsCustom);
+            Assert.Equal("TweetDeck Labels", reloaded.Name);
+
+            var state2 = new WorkspaceStateService(catalog2);
+            Assert.True(state2.SwitchStarterPack("tweetdeck-labels"));
+            Assert.Contains(state2.ActiveSpec.Perspectives, p => p.Id == "tweetdeck");
+            Assert.True(state2.SwitchStarterPack("classic-omamail"));
+            Assert.True(state2.SetOverlayPackEnabled("tweetdeck-labels", true));
+            Assert.Contains(state2.ActiveSpec.Rules, r => r.Id == "auto-classify-inbox");
+
+            // Delete removes from catalog, disables active overlay, and deletes disk file.
+            Assert.True(state2.DeleteCustomPack("tweetdeck-labels"));
+            Assert.False(catalog2.TryGet("tweetdeck-labels", out _));
+            Assert.False(state2.IsOverlayPackEnabled("tweetdeck-labels"));
+            Assert.False(File.Exists(Path.Combine(tempDir, "tweetdeck-labels.mailien.yaml")));
+        }
+        finally
+        {
+            try
+            {
+                if (Directory.Exists(tempDir))
+                    Directory.Delete(tempDir, recursive: true);
+            }
+            catch
+            {
+                // Best-effort cleanup.
+            }
+        }
     }
 }

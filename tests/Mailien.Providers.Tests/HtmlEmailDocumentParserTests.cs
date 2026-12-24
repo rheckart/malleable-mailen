@@ -92,6 +92,49 @@ public sealed class HtmlEmailDocumentParserTests
         Assert.Equal(2, table.Rows.Count);
         Assert.Equal(2, table.Rows[0].Cells.Count);
         Assert.True(table.Rows[0].Cells[0].IsHeader);
+
+        // Layout table with empty left/right spacer <td> columns (common in USPS / transactional emails)
+        // must unwrap cleanly instead of pushing content to the right half.
+        const string spacerLayoutHtml = """
+            <table width="100%">
+              <tr>
+                <td width="20">&nbsp;</td>
+                <td align="center"><p>Expected Delivery On</p></td>
+                <td width="20"></td>
+              </tr>
+              <tr>
+                <td></td>
+                <td><p>USPS expects to deliver your package.</p></td>
+                <td>&nbsp;</td>
+              </tr>
+            </table>
+            """;
+        var spacerNodes = HtmlEmailDocumentParser.Parse(spacerLayoutHtml);
+        Assert.DoesNotContain(spacerNodes, n => n is HtmlTableNode);
+        var paragraphs = Flatten<HtmlParagraphNode>(spacerNodes).ToList();
+        Assert.Equal(2, paragraphs.Count);
+        Assert.Equal("center", paragraphs[0].Style.TextAlign);
+        Assert.Null(paragraphs[1].Style.TextAlign);
+
+        // Mixed-row marketing table (2-col product row + footer row with empty left spacer cell)
+        // must strip empty spacer cells per row and mark borderless tables as IsDataTable = false.
+        const string mixedMarketingHtml = """
+            <table width="600">
+              <tr>
+                <td><p>Pixel 9a</p></td>
+                <td><p>Pixel 10</p></td>
+              </tr>
+              <tr>
+                <td>&nbsp;</td>
+                <td><p>Footer legal text</p></td>
+              </tr>
+            </table>
+            """;
+        var mixedNodes = HtmlEmailDocumentParser.Parse(mixedMarketingHtml);
+        var mixedTable = Assert.Single(mixedNodes.OfType<HtmlTableNode>());
+        Assert.False(mixedTable.IsDataTable);
+        Assert.Equal(2, mixedTable.Rows[0].Cells.Count);
+        Assert.Single(mixedTable.Rows[1].Cells);
     }
 
     [Fact]
@@ -161,6 +204,88 @@ public sealed class HtmlEmailDocumentParserTests
         Assert.Single(images);
         Assert.Equal("Logo Light", images[0].Alt);
         Assert.Equal("https://cdn.example/light.png", images[0].Src);
+    }
+
+    [Fact]
+    public void SanitizeAndParse_InlinesStaticStyleClasses_PreservesCenteringHeadlinePaddingAndBlocksUnsafeCss()
+    {
+        const string html = """
+            <html>
+              <head>
+                <style>
+                  .credit-banner {
+                    background-color: #f8f9fa;
+                    padding: 14px 20px;
+                    border-radius: 12px;
+                    text-align: center;
+                  }
+                  .hero-headline {
+                    font-size: 36px !important;
+                    font-weight: 700;
+                    text-align: center;
+                    background: url(https://evil.test/track.png);
+                  }
+                  /* Lower-specificity tag rule after class rule must NOT overwrite .hero-headline */
+                  td {
+                    font-size: 14px;
+                  }
+                </style>
+              </head>
+              <body>
+                <table width="100%">
+                  <tr>
+                    <td align="center">
+                      <table width="600" align="center">
+                        <tr>
+                          <td class="credit-banner">You have $15.00 in Google Store credit.</td>
+                        </tr>
+                        <tr>
+                          <td align="center">
+                            <a href="https://store.google.com">
+                              <img src="https://cdn.example/google-store.png" alt="Google Store" width="140" />
+                            </a>
+                          </td>
+                        </tr>
+                        <tr>
+                          <td class="hero-headline">These deals won't be around much longer.</td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                </table>
+              </body>
+            </html>
+            """;
+
+        var sanitized = new HtmlEmailSanitizer().Sanitize(html, allowRemoteImages: true);
+        Assert.DoesNotContain("evil.test", sanitized.Html, StringComparison.OrdinalIgnoreCase);
+
+        var nodes = HtmlEmailDocumentParser.Parse(sanitized.Html);
+
+        // Centered 600px container preserved
+        var outerContainer = Flatten<HtmlContainerNode>(nodes).FirstOrDefault(c => c.Style.MaxWidthPx == 600);
+        Assert.NotNull(outerContainer);
+        Assert.True(outerContainer!.Style.CenterBox);
+
+        // Credit banner preserves background, padding, border-radius, and center alignment
+        var bannerRun = Flatten<HtmlTextRunNode>(nodes).First(r => r.Text.Contains("$15.00", StringComparison.Ordinal));
+        Assert.Equal("center", bannerRun.Style.TextAlign);
+        var bannerContainer = Flatten<HtmlContainerNode>(nodes).FirstOrDefault(c => c.Style.BorderRadiusPx == 12);
+        Assert.NotNull(bannerContainer);
+        Assert.False(string.IsNullOrWhiteSpace(bannerContainer!.Style.BackgroundColor));
+        Assert.Equal(14, bannerContainer.Style.PaddingTopPx);
+        Assert.Equal(20, bannerContainer.Style.PaddingLeftPx);
+        Assert.Equal(12, bannerContainer.Style.BorderRadiusPx);
+
+        // Linked logo inherits center alignment
+        var logoImg = Assert.Single(Flatten<HtmlImageNode>(nodes));
+        Assert.Equal("center", logoImg.Style.TextAlign);
+
+        // Headline retains class specificity over later td rule: 36px, bold, centered
+        var headlineRun = Flatten<HtmlTextRunNode>(nodes).First(r => r.Text.Contains("These deals won't be around much longer.", StringComparison.Ordinal));
+        Assert.Equal(36.0, headlineRun.Style.FontSizePx);
+        Assert.True(headlineRun.Style.Bold);
+        Assert.Equal("center", headlineRun.Style.TextAlign);
     }
 
     [Fact]

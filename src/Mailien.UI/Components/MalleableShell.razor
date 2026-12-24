@@ -9,7 +9,7 @@
 
     <header class="mln-topbar">
         <div class="mln-topbar-brand">
-            <span class="mln-logo-dot"></span>
+            <img class="mln-logo-icon" src="_content/Mailien.UI/mailien-icon.png" alt="Mailien" />
             <span class="mln-brand-name">Mailien</span>
             <span class="mln-pack-badge" title="Active workspace pack">@State.ActiveSpec.Metadata.Name</span>
         </div>
@@ -119,9 +119,9 @@
         <div class="mln-overlay-drawer">
             <div class="mln-overlay-header">
                 <strong>AI Workspace Sculptor</strong>
-                <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.ToggleSculptor(false)">Close</button>
+                <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.ToggleSculptor(false)">× Close</button>
             </div>
-            <AiSculptorDrawerWidget />
+            <AiSculptorDrawerWidget OnClose="() => State.ToggleSculptor(false)" />
         </div>
     }
 
@@ -143,17 +143,76 @@
         <div class="mln-modal-backdrop" @onclick="() => State.TogglePackPicker(false)">
             <div class="mln-modal mln-modal-wide" @onclick:stopPropagation="true">
                 <div class="mln-modal-header">
-                    <strong>Starter Packs</strong>
-                    <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.TogglePackPicker(false)">Close</button>
+                    <strong>Workspace Packs</strong>
+                    <div class="mln-action-row">
+                        <button type="button" class="mln-btn mln-btn-sm mln-btn-accent" @onclick="ToggleSavePackForm">
+                            @(_showSavePackForm ? "Hide Save Form" : "Save Current as Pack")
+                        </button>
+                        <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.TogglePackPicker(false)">Close</button>
+                    </div>
                 </div>
+                @if (_showSavePackForm)
+                {
+                    var activeView = State.ActivePerspective;
+                    var savedViewCount = _savePackCurrentViewOnly && activeView is not null ? 1 : State.BaseSpec.Perspectives.Count;
+                    var savedRuleCount = !_savePackIncludeRules ? 0 : (_savePackIncludeOverlays ? State.ActiveSpec.Rules.Count : State.BaseSpec.Rules.Count);
+                    <div class="mln-lens-inspector">
+                        <div class="mln-action-row">
+                            @if (activeView is not null)
+                            {
+                                <button type="button" class="mln-btn mln-btn-sm @(_savePackCurrentViewOnly ? "mln-btn-accent" : "")" @onclick="() => SelectSaveScope(true)">
+                                    Current view only (@activeView.Title)
+                                </button>
+                            }
+                            <button type="button" class="mln-btn mln-btn-sm @(!_savePackCurrentViewOnly ? "mln-btn-accent" : "")" @onclick="() => SelectSaveScope(false)">
+                                All views (@State.BaseSpec.Perspectives.Count)
+                            </button>
+                        </div>
+                        <div class="mln-small">
+                            Will save: <strong>@savedViewCount view(s)</strong> · <strong>@savedRuleCount rule(s)</strong>
+                        </div>
+                        <label class="mln-field-label">Pack Name</label>
+                        <input class="mln-input" value="@_savePackName" @oninput="OnSavePackNameInput" placeholder="e.g. TweetDeck Labels" />
+                        <label class="mln-field-label">Slug</label>
+                        <input class="mln-input" @bind="_savePackSlug" placeholder="e.g. tweetdeck-labels" />
+                        <label class="mln-field-label">Description</label>
+                        <input class="mln-input" @bind="_savePackDescription" placeholder="Short description of views & rules" />
+                        <label class="mln-small">
+                            <input type="checkbox" @bind="_savePackIncludeRules" />
+                            Include rules &amp; lenses
+                        </label>
+                        @if (_savePackIncludeRules && State.ActiveOverlayPacks.Count > 0)
+                        {
+                            <label class="mln-small">
+                                <input type="checkbox" @bind="_savePackIncludeOverlays" />
+                                Also bundle rules &amp; lenses from @State.ActiveOverlayPacks.Count active add-on pack(s)
+                            </label>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(_savePackError))
+                        {
+                            <div class="mln-error-text">@_savePackError</div>
+                        }
+                        <div class="mln-action-row">
+                            <button type="button" class="mln-btn mln-btn-accent" @onclick="SaveCurrentPack">Save Pack</button>
+                            <button type="button" class="mln-btn" @onclick="() => _showSavePackForm = false">Cancel</button>
+                        </div>
+                    </div>
+                }
                 <div class="mln-pack-grid">
                     @foreach (var pack in State.PackCatalog.Packs)
                     {
-                        var isCurrent = string.Equals(State.ActiveSpec.Metadata.Slug, pack.Slug, StringComparison.OrdinalIgnoreCase);
+                        var isCurrent = string.Equals(State.BaseSpec.Metadata.Slug, pack.Slug, StringComparison.OrdinalIgnoreCase);
+                        var isOverlay = State.IsOverlayPackEnabled(pack.Slug);
                         <div class="mln-pack-card @(isCurrent ? "current" : "")">
                             <div class="mln-pack-card-title">
                                 <strong>@pack.Name</strong>
-                                <span class="mln-chip">v@pack.Version</span>
+                                <div class="mln-tag-row">
+                                    @if (pack.IsCustom)
+                                    {
+                                        <span class="mln-chip mln-chip-accent">Custom</span>
+                                    }
+                                    <span class="mln-chip">v@pack.Version</span>
+                                </div>
                             </div>
                             <p class="mln-muted">@pack.Description</p>
                             <div class="mln-tag-row">
@@ -162,11 +221,26 @@
                                     <span class="mln-chip">@tag</span>
                                 }
                             </div>
-                            <button type="button"
-                                    class="mln-btn @(isCurrent ? "" : "mln-btn-accent")"
-                                    @onclick="() => State.SwitchStarterPack(pack.Slug)">
-                                @(isCurrent ? "Reload Pack" : "Apply Pack")
-                            </button>
+                            <div class="mln-tag-row">
+                                <button type="button"
+                                        class="mln-btn @(isCurrent ? "" : "mln-btn-accent")"
+                                        @onclick="() => State.SwitchStarterPack(pack.Slug)">
+                                    @(isCurrent ? "Active Layout" : "Use Layout")
+                                </button>
+                                <button type="button"
+                                        class="mln-btn @(isOverlay ? "mln-btn-accent" : "")"
+                                        @onclick="() => State.ToggleOverlayPack(pack.Slug)">
+                                    @(isOverlay ? "Rules Active" : "Add Rules")
+                                </button>
+                                @if (pack.IsCustom)
+                                {
+                                    <button type="button"
+                                            class="mln-btn"
+                                            @onclick="() => State.DeleteCustomPack(pack.Slug)">
+                                        Delete
+                                    </button>
+                                }
+                            </div>
                         </div>
                     }
                 </div>
@@ -219,6 +293,14 @@
     private string _lensDraftQuery = string.Empty;
     private string _lensDraftScript = string.Empty;
     private string? _lensError;
+    private bool _showSavePackForm;
+    private string _savePackName = string.Empty;
+    private string _savePackSlug = string.Empty;
+    private string _savePackDescription = string.Empty;
+    private bool _savePackCurrentViewOnly;
+    private bool _savePackIncludeRules = true;
+    private bool _savePackIncludeOverlays = true;
+    private string? _savePackError;
 
     protected override void OnInitialized()
     {
@@ -232,8 +314,84 @@
 
     private void OnStateChanged()
     {
+        if (State.IsPackPickerOpen && State.ConsumePackPickerStartInSaveMode())
+            InitSavePackForm();
         SyncLensDraft();
         _ = InvokeAsync(StateHasChanged);
+    }
+
+    private void ToggleSavePackForm()
+    {
+        if (_showSavePackForm)
+        {
+            _showSavePackForm = false;
+            _savePackError = null;
+        }
+        else
+        {
+            InitSavePackForm();
+        }
+    }
+
+    private void InitSavePackForm()
+    {
+        _showSavePackForm = true;
+        _savePackError = null;
+        var isBuiltInBase = State.PackCatalog.IsBuiltInSlug(State.BaseSpec.Metadata.Slug);
+        var activeView = State.ActivePerspective;
+        var isOnSecondaryView = activeView is not null &&
+                                State.BaseSpec.Perspectives.Count > 1 &&
+                                !string.Equals(activeView.Id, State.BaseSpec.Perspectives[0].Id, StringComparison.Ordinal);
+        SelectSaveScope(activeView is not null && (isOnSecondaryView || (isBuiltInBase && State.BaseSpec.Perspectives.Count > 1)));
+    }
+
+    private void SelectSaveScope(bool currentViewOnly)
+    {
+        _savePackCurrentViewOnly = currentViewOnly;
+        _savePackIncludeRules = !currentViewOnly;
+        _savePackIncludeOverlays = !currentViewOnly && State.ActiveOverlayPacks.Count > 0;
+        var activeView = State.ActivePerspective;
+        if (currentViewOnly && activeView is not null)
+        {
+            _savePackName = string.IsNullOrWhiteSpace(activeView.Title) ? "Custom Layout" : activeView.Title.Trim();
+            _savePackSlug = StarterPackCatalog.Slugify(_savePackName);
+            _savePackDescription = $"Custom layout pack for the {_savePackName} view.";
+        }
+        else
+        {
+            var current = State.BaseSpec.Metadata;
+            _savePackName = !string.IsNullOrWhiteSpace(current.Name) && !State.PackCatalog.IsBuiltInSlug(current.Slug)
+                ? current.Name
+                : "My Custom Workspace";
+            _savePackSlug = StarterPackCatalog.Slugify(_savePackName);
+            _savePackDescription = $"Custom workspace pack with {State.BaseSpec.Perspectives.Count} view(s).";
+        }
+    }
+
+    private void OnSavePackNameInput(ChangeEventArgs e)
+    {
+        _savePackName = e.Value?.ToString() ?? string.Empty;
+        _savePackSlug = StarterPackCatalog.Slugify(_savePackName);
+    }
+
+    private void SaveCurrentPack()
+    {
+        var onlyViewId = _savePackCurrentViewOnly ? State.ActivePerspective?.Id : null;
+        var (ok, error, _) = State.SaveCurrentWorkspaceAsPack(
+            _savePackName,
+            _savePackSlug,
+            _savePackDescription,
+            includeOverlayRules: _savePackIncludeRules && _savePackIncludeOverlays,
+            activateAfterSave: true,
+            onlyPerspectiveId: onlyViewId,
+            includeRulesAndLenses: _savePackIncludeRules);
+        if (!ok)
+        {
+            _savePackError = error;
+            return;
+        }
+        _showSavePackForm = false;
+        _savePackError = null;
     }
 
     private void SyncLensDraft()
@@ -280,7 +438,7 @@
             return;
 
         var modalOpen = State.IsSettingsOpen || State.IsComposeOpen || State.IsPackPickerOpen ||
-                        State.InspectedLens is not null || State.ContextMenu is not null;
+                        State.IsSculptorOpen || State.InspectedLens is not null || State.ContextMenu is not null;
         if (modalOpen && !e.CtrlKey && !e.MetaKey)
             return;
 

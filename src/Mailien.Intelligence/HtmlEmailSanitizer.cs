@@ -22,7 +22,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         var normalized = ProtocolRelativeAttrRegex().Replace(html, "$1$2https://");
         normalized = ProtocolRelativeCssRegex().Replace(normalized, "$1https://");
         if (normalized.Contains("<style", StringComparison.OrdinalIgnoreCase))
-            normalized = ApplyStaticStyleDisplayNone(normalized);
+            normalized = InlineStaticStyleRules(normalized);
 
         var blockedUrls = new List<string>();
         var blockedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -54,6 +54,9 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         sanitizer.AllowedAttributes.Add("height");
         sanitizer.AllowedAttributes.Add("alt");
         sanitizer.AllowedAttributes.Add("title");
+
+        foreach (var cssProp in SafeInlinedCssProperties)
+            sanitizer.AllowedCssProperties.Add(cssProp);
 
         sanitizer.AllowedSchemes.Clear();
         sanitizer.AllowedSchemes.Add("http");
@@ -513,16 +516,48 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
     [GeneratedRegex(@"(url\(\s*[""']?)\s*//", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ProtocolRelativeCssRegex();
 
-    private static string ApplyStaticStyleDisplayNone(string html)
+    private static readonly HashSet<string> SafeInlinedCssProperties = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "display",
+        "visibility",
+        "opacity",
+        "color",
+        "background-color",
+        "background",
+        "font",
+        "font-size",
+        "font-weight",
+        "font-style",
+        "font-family",
+        "text-align",
+        "text-decoration",
+        "text-decoration-line",
+        "line-height",
+        "padding",
+        "padding-top",
+        "padding-right",
+        "padding-bottom",
+        "padding-left",
+        "margin",
+        "margin-top",
+        "margin-right",
+        "margin-bottom",
+        "margin-left",
+        "border-radius",
+        "width",
+        "max-width",
+        "height"
+    };
+
+    private static string InlineStaticStyleRules(string html)
     {
         var parser = new HtmlParser();
         using var doc = parser.ParseDocument(html);
         if (doc.Body is null)
             return html;
 
-        var hiddenClasses = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var hiddenIds = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
+        var rules = new List<(string Selector, (int Ids, int Classes, int Tags) Specificity, int Order, List<(string Prop, string Value, bool Important)> Declarations)>();
+        var order = 0;
         foreach (var styleEl in doc.QuerySelectorAll("style"))
         {
             var css = styleEl.TextContent;
@@ -533,60 +568,205 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
             foreach (Match ruleMatch in CssRuleBlockRegex().Matches(stripped))
             {
                 var selectorList = ruleMatch.Groups[1].Value;
-                var declarations = ruleMatch.Groups[2].Value;
-                if (!CssDisplayNoneRegex().IsMatch(declarations))
+                var rawDecls = ruleMatch.Groups[2].Value;
+                var safeDecls = ParseSafeStaticDeclarations(rawDecls);
+                if (safeDecls.Count == 0)
                     continue;
 
                 foreach (var rawSelector in selectorList.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
-                    if (SimpleClassSelectorRegex().IsMatch(rawSelector))
-                        hiddenClasses.Add(rawSelector[1..]);
-                    else if (SimpleIdSelectorRegex().IsMatch(rawSelector))
-                        hiddenIds.Add(rawSelector[1..]);
+                    if (rawSelector.Length == 0 || rawSelector.Contains(':', StringComparison.Ordinal))
+                        continue;
+                    rules.Add((rawSelector, ComputeSelectorSpecificity(rawSelector), order++, safeDecls));
                 }
             }
         }
 
-        if (hiddenClasses.Count == 0 && hiddenIds.Count == 0)
+        if (rules.Count == 0)
+            return html;
+
+        // Sort in ascending CSS cascade order: lowest specificity first, document order for ties.
+        rules.Sort((a, b) =>
+        {
+            var cmp = a.Specificity.Ids.CompareTo(b.Specificity.Ids);
+            if (cmp != 0) return cmp;
+            cmp = a.Specificity.Classes.CompareTo(b.Specificity.Classes);
+            if (cmp != 0) return cmp;
+            cmp = a.Specificity.Tags.CompareTo(b.Specificity.Tags);
+            if (cmp != 0) return cmp;
+            return a.Order.CompareTo(b.Order);
+        });
+
+        var appliedByElement = new Dictionary<IElement, Dictionary<string, (string Value, bool Important)>>();
+        foreach (var (selector, _, _, decls) in rules)
+        {
+            IHtmlCollection<IElement> matches;
+            try
+            {
+                matches = doc.Body.QuerySelectorAll(selector);
+            }
+            catch
+            {
+                continue;
+            }
+
+            foreach (var el in matches)
+            {
+                if (!appliedByElement.TryGetValue(el, out var map))
+                {
+                    map = new Dictionary<string, (string Value, bool Important)>(StringComparer.OrdinalIgnoreCase);
+                    appliedByElement[el] = map;
+                }
+
+                foreach (var (prop, val, important) in decls)
+                {
+                    if (!map.TryGetValue(prop, out var existing) || important || !existing.Important)
+                        map[prop] = (val, important);
+                }
+            }
+        }
+
+        if (appliedByElement.Count == 0)
             return html;
 
         var changed = false;
-        foreach (var el in doc.Body.QuerySelectorAll("*"))
+        foreach (var (el, map) in appliedByElement)
         {
-            var matched = false;
-            if (!string.IsNullOrEmpty(el.Id) && hiddenIds.Contains(el.Id))
-            {
-                matched = true;
-            }
-            else if (hiddenClasses.Count > 0 && el.ClassList.Length > 0)
-            {
-                foreach (var cls in el.ClassList)
-                {
-                    if (hiddenClasses.Contains(cls))
-                    {
-                        matched = true;
-                        break;
-                    }
-                }
-            }
-
-            if (!matched)
-                continue;
-
             var inlineStyle = el.GetAttribute("style") ?? string.Empty;
-            if (HasNonNoneInlineDisplay(inlineStyle))
+            var hasNonNoneDisplay = HasNonNoneInlineDisplay(inlineStyle);
+
+            var normalSb = new System.Text.StringBuilder();
+            var importantSb = new System.Text.StringBuilder();
+            foreach (var (prop, (val, important)) in map)
+            {
+                if (prop.Equals("display", StringComparison.OrdinalIgnoreCase)
+                    && val.Equals("none", StringComparison.OrdinalIgnoreCase)
+                    && hasNonNoneDisplay)
+                {
+                    continue;
+                }
+
+                if (important && !HasImportantInlineProperty(inlineStyle, prop))
+                    importantSb.Append(prop).Append(':').Append(val).Append(';');
+                else
+                    normalSb.Append(prop).Append(':').Append(val).Append(';');
+            }
+
+            if (normalSb.Length == 0 && importantSb.Length == 0)
                 continue;
 
-            var updatedStyle = string.IsNullOrWhiteSpace(inlineStyle)
-                ? "display:none;"
-                : inlineStyle.TrimEnd().EndsWith(';')
-                    ? $"{inlineStyle}display:none;"
-                    : $"{inlineStyle};display:none;";
-            el.SetAttribute("style", updatedStyle);
+            // Normal <style> declarations precede inline style="...", while !important <style> rules
+            // follow non-important inline styles to match standard CSS cascade behavior.
+            var merged = string.IsNullOrWhiteSpace(inlineStyle)
+                ? $"{normalSb}{importantSb}"
+                : $"{normalSb}{inlineStyle.TrimEnd(';')};{importantSb}";
+            el.SetAttribute("style", merged);
             changed = true;
         }
 
         return changed ? doc.Body.InnerHtml : html;
+    }
+
+    private static (int Ids, int Classes, int Tags) ComputeSelectorSpecificity(string selector)
+    {
+        var ids = 0;
+        var classes = 0;
+        var tags = 0;
+        var i = 0;
+        while (i < selector.Length)
+        {
+            var ch = selector[i];
+            if (ch == '#')
+            {
+                ids++;
+                i++;
+                while (i < selector.Length && IsIdentChar(selector[i])) i++;
+            }
+            else if (ch == '.')
+            {
+                classes++;
+                i++;
+                while (i < selector.Length && IsIdentChar(selector[i])) i++;
+            }
+            else if (ch == '[')
+            {
+                classes++;
+                var close = selector.IndexOf(']', i + 1);
+                i = close >= 0 ? close + 1 : selector.Length;
+            }
+            else if (char.IsLetter(ch))
+            {
+                tags++;
+                while (i < selector.Length && IsIdentChar(selector[i])) i++;
+            }
+            else
+            {
+                i++;
+            }
+        }
+        return (ids, classes, tags);
+    }
+
+    private static bool IsIdentChar(char ch) => char.IsLetterOrDigit(ch) || ch is '-' or '_';
+
+    private static bool HasImportantInlineProperty(string inlineStyle, string property)
+    {
+        if (string.IsNullOrWhiteSpace(inlineStyle))
+            return false;
+
+        foreach (var decl in inlineStyle.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var colon = decl.IndexOf(':');
+            if (colon <= 0)
+                continue;
+
+            var prop = decl[..colon].Trim();
+            if (prop.Equals(property, StringComparison.OrdinalIgnoreCase)
+                && decl[(colon + 1)..].Contains("!important", StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static List<(string Prop, string Value, bool Important)> ParseSafeStaticDeclarations(string rawDecls)
+    {
+        var list = new List<(string Prop, string Value, bool Important)>();
+        foreach (var decl in rawDecls.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var colon = decl.IndexOf(':');
+            if (colon <= 0)
+                continue;
+
+            var prop = decl[..colon].Trim().ToLowerInvariant();
+            if (!SafeInlinedCssProperties.Contains(prop))
+                continue;
+
+            var rawVal = decl[(colon + 1)..].Trim();
+            if (rawVal.Length == 0
+                || rawVal.Contains("url(", StringComparison.OrdinalIgnoreCase)
+                || rawVal.Contains("expression(", StringComparison.OrdinalIgnoreCase)
+                || rawVal.Contains("javascript:", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var important = rawVal.Contains("!important", StringComparison.OrdinalIgnoreCase);
+            var cleanVal = important
+                ? rawVal.Replace("!important", string.Empty, StringComparison.OrdinalIgnoreCase).Trim()
+                : rawVal;
+            if (cleanVal.Length == 0)
+                continue;
+
+            // Only inline display:none from stylesheets (avoids overriding block/table semantics).
+            if (prop == "display" && !cleanVal.Equals("none", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            list.Add((prop, cleanVal, important));
+        }
+        return list;
     }
 
     private static string StripCssCommentsAndAtBlocks(string css)
@@ -664,15 +844,6 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
 
     [GeneratedRegex(@"([^{}]+)\{([^{}]*)\}", RegexOptions.CultureInvariant)]
     private static partial Regex CssRuleBlockRegex();
-
-    [GeneratedRegex(@"(?:^|;)\s*display\s*:\s*none(?:\s*!important)?\s*(?:;|$)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
-    private static partial Regex CssDisplayNoneRegex();
-
-    [GeneratedRegex(@"^\.[a-zA-Z_-][a-zA-Z0-9_-]*$", RegexOptions.CultureInvariant)]
-    private static partial Regex SimpleClassSelectorRegex();
-
-    [GeneratedRegex(@"^#[a-zA-Z_-][a-zA-Z0-9_-]*$", RegexOptions.CultureInvariant)]
-    private static partial Regex SimpleIdSelectorRegex();
 
     [GeneratedRegex(@"url\(\s*([^)]+)\s*\)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CssRemoteUrlRegex();

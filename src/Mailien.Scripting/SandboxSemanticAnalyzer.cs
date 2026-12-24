@@ -40,7 +40,7 @@ internal sealed class SandboxSemanticAnalyzer
 
     private static readonly HashSet<string> MailStateActionMethods = new(StringComparer.Ordinal)
     {
-        "AddLabel", "RemoveLabel", "Archive", "Trash", "Star", "MarkRead", "MarkUnread", "Snooze"
+        "AddLabel", "RemoveLabel", "ClassifyLabels", "Archive", "Trash", "Star", "MarkRead", "MarkUnread", "Snooze"
     };
 
     private static readonly HashSet<string> ScamActionMethods = new(StringComparer.Ordinal)

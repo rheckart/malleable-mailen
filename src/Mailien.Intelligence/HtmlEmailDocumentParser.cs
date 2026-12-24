@@ -14,9 +14,27 @@ public sealed record HtmlStyleInfo(
     bool Strike = false,
     bool Monospace = false,
     double? FontSizePx = null,
-    string? TextAlign = null)
+    string? TextAlign = null,
+    int? PaddingTopPx = null,
+    int? PaddingRightPx = null,
+    int? PaddingBottomPx = null,
+    int? PaddingLeftPx = null,
+    int? BorderRadiusPx = null,
+    int? MaxWidthPx = null,
+    bool CenterBox = false)
 {
     public static HtmlStyleInfo Empty { get; } = new();
+
+    public bool HasPadding =>
+        PaddingTopPx is > 0 || PaddingRightPx is > 0 || PaddingBottomPx is > 0 || PaddingLeftPx is > 0;
+
+    public bool HasBoxStyle =>
+        BackgroundColor is not null
+        || TextAlign is not null
+        || HasPadding
+        || BorderRadiusPx is > 0
+        || MaxWidthPx is > 0
+        || CenterBox;
 
     public bool IsEmpty =>
         Color is null
@@ -27,7 +45,11 @@ public sealed record HtmlStyleInfo(
         && !Strike
         && !Monospace
         && FontSizePx is null
-        && TextAlign is null;
+        && TextAlign is null
+        && !HasPadding
+        && BorderRadiusPx is null
+        && MaxWidthPx is null
+        && !CenterBox;
 }
 
 public abstract record HtmlEmailNode;
@@ -54,11 +76,11 @@ public sealed record HtmlListItemNode(IReadOnlyList<HtmlEmailNode> Children, Htm
 
 public sealed record HtmlBlockquoteNode(IReadOnlyList<HtmlEmailNode> Children, HtmlStyleInfo Style, bool IsTopLevelQuote = false) : HtmlEmailNode;
 
-public sealed record HtmlTableNode(IReadOnlyList<HtmlTableRowNode> Rows, HtmlStyleInfo Style) : HtmlEmailNode;
+public sealed record HtmlTableNode(IReadOnlyList<HtmlTableRowNode> Rows, HtmlStyleInfo Style, bool IsDataTable = true) : HtmlEmailNode;
 
 public sealed record HtmlTableRowNode(IReadOnlyList<HtmlTableCellNode> Cells, HtmlStyleInfo Style) : HtmlEmailNode;
 
-public sealed record HtmlTableCellNode(bool IsHeader, IReadOnlyList<HtmlEmailNode> Children, HtmlStyleInfo Style, int ColSpan = 1) : HtmlEmailNode;
+public sealed record HtmlTableCellNode(bool IsHeader, IReadOnlyList<HtmlEmailNode> Children, HtmlStyleInfo Style, int ColSpan = 1, int? WidthPx = null) : HtmlEmailNode;
 
 public sealed record HtmlImageNode(string? Src, string? BlockedSrc, string Alt, int? Width, int? Height, HtmlStyleInfo Style) : HtmlEmailNode;
 
@@ -308,7 +330,7 @@ public static partial class HtmlEmailDocumentParser
             }
 
             case "TABLE":
-                return ParseTable(el, style, depth, insideQuote);
+                return ParseTable(el, parentStyle, depth, insideQuote);
 
             case "DIV":
             case "SECTION":
@@ -380,10 +402,23 @@ public static partial class HtmlEmailDocumentParser
         return items.Count == 0 ? null : new HtmlListNode(ordered, items, style);
     }
 
-    private static HtmlEmailNode? ParseTable(IElement tableEl, HtmlStyleInfo style, int depth, bool insideQuote)
+    private static HtmlEmailNode? ParseTable(IElement tableEl, HtmlStyleInfo parentStyle, int depth, bool insideQuote)
     {
+        // Preserve text-align inheritance in HTML5 standards mode (how Gmail Web centers logos/headlines
+        // inside nested layout tables), unless an inner table/cell explicitly overrides align/text-align.
+        // Do not inherit box-level background/padding/border-radius/max-width onto child cells automatically.
+        var inheritedForTable = ClearBoxProperties(parentStyle);
+        var style = ApplyTagAndAttributeStyles(tableEl, inheritedForTable);
+        var tableWidth = ParseDimensionPx(tableEl.GetAttribute("width")) ?? style.MaxWidthPx;
+        if (tableWidth is >= 420 and <= 760)
+        {
+            var centerTable = style.CenterBox
+                || string.Equals(parentStyle.TextAlign, "center", StringComparison.OrdinalIgnoreCase);
+            style = style with { MaxWidthPx = tableWidth, CenterBox = centerTable };
+        }
         var rows = new List<HtmlTableRowNode>();
         var hasHeaderCells = false;
+        var hasExplicitBorder = ParsePositiveInt(tableEl.GetAttribute("border")) is > 0;
         var maxCols = 0;
 
         foreach (var tr in CollectTableRows(tableEl))
@@ -410,8 +445,11 @@ public static partial class HtmlEmailDocumentParser
                 colspan = Math.Clamp(colspan, 1, 16);
                 colCount += colspan;
 
+                var cellInlineCss = cellEl.GetAttribute("style") ?? string.Empty;
+                var widthPx = ParseDimensionPx(cellEl.GetAttribute("width")) ?? ParseCssDimensionPx(cellInlineCss, "width");
+
                 var cellChildren = PruneAndCollapseList(ParseChildNodes(cellEl.ChildNodes, cellStyle, depth + 2, insideQuote, false));
-                cells.Add(new HtmlTableCellNode(isTh, cellChildren, cellStyle, colspan));
+                cells.Add(new HtmlTableCellNode(isTh, cellChildren, cellStyle, colspan, widthPx));
             }
 
             if (cells.Count > 0 && cells.Any(c => c.Children.Count > 0))
@@ -425,24 +463,35 @@ public static partial class HtmlEmailDocumentParser
         if (rows.Count == 0)
             return null;
 
-        // Unwrap single-column email layout tables into clean stacked containers.
-        if (maxCols <= 1 && !hasHeaderCells)
+        // For non-header layout tables (common in marketing & transactional HTML emails),
+        // strip empty spacer <td> cells from every row so empty columns never steal 50% width
+        // and smash real content to the right-hand side.
+        if (!hasHeaderCells)
         {
-            var flattened = new List<HtmlEmailNode>();
-            foreach (var row in rows)
-            {
-                foreach (var cell in row.Cells)
-                {
-                    if (cell.Children.Count > 0)
-                        flattened.Add(CollapseContainer(cell.Children, cell.Style));
-                }
-            }
+            rows = rows
+                .Select(r => r with { Cells = r.Cells.Where(c => c.Children.Count > 0).ToList() })
+                .Where(r => r.Cells.Count > 0)
+                .ToList();
 
-            var collapsed = PruneAndCollapseList(flattened);
-            return collapsed.Count == 0 ? null : CollapseContainer(collapsed, style);
+            if (rows.Count == 0)
+                return null;
+
+            if (rows.All(r => r.Cells.Count <= 1))
+            {
+                var flattened = new List<HtmlEmailNode>();
+                foreach (var row in rows)
+                {
+                    var cell = row.Cells[0];
+                    flattened.Add(CollapseContainer(cell.Children, cell.Style));
+                }
+
+                var collapsed = PruneAndCollapseList(flattened);
+                return collapsed.Count == 0 ? null : CollapseContainer(collapsed, style);
+            }
         }
 
-        return new HtmlTableNode(rows, style);
+        var isDataTable = hasHeaderCells || hasExplicitBorder;
+        return new HtmlTableNode(rows, style, IsDataTable: isDataTable);
     }
 
     private static IEnumerable<IElement> CollectTableRows(IElement tableEl)
@@ -487,10 +536,25 @@ public static partial class HtmlEmailDocumentParser
         return new HtmlImageNode(src, blockedSrc, alt, width, height, style);
     }
 
+    private static HtmlStyleInfo ClearBoxProperties(HtmlStyleInfo style) =>
+        style with
+        {
+            BackgroundColor = null,
+            PaddingTopPx = null,
+            PaddingRightPx = null,
+            PaddingBottomPx = null,
+            PaddingLeftPx = null,
+            BorderRadiusPx = null,
+            MaxWidthPx = null,
+            CenterBox = false
+        };
+
     private static HtmlStyleInfo ApplyTagAndAttributeStyles(IElement el, HtmlStyleInfo baseStyle)
     {
-        var s = baseStyle;
-        switch (el.TagName.ToUpperInvariant())
+        // Box-only properties (padding, border-radius, background, max-width, center-box) apply to this element only.
+        var s = ClearBoxProperties(baseStyle);
+        var tagUpper = el.TagName.ToUpperInvariant();
+        switch (tagUpper)
         {
             case "B":
             case "STRONG":
@@ -525,7 +589,7 @@ public static partial class HtmlEmailDocumentParser
         if (bgAttr is not null)
             s = s with { BackgroundColor = bgAttr };
 
-        var colorAttr = el.TagName.Equals("FONT", StringComparison.OrdinalIgnoreCase)
+        var colorAttr = tagUpper == "FONT"
             ? SanitizeColorValue(el.GetAttribute("color"))
             : null;
         if (colorAttr is not null)
@@ -533,12 +597,25 @@ public static partial class HtmlEmailDocumentParser
 
         var alignAttr = el.GetAttribute("align")?.Trim().ToLowerInvariant();
         if (alignAttr is not null && AllowedAlignValues.Contains(alignAttr))
-            s = s with { TextAlign = alignAttr };
+        {
+            if (tagUpper == "TABLE")
+            {
+                if (alignAttr == "center")
+                    s = s with { CenterBox = true };
+            }
+            else
+            {
+                s = s with { TextAlign = alignAttr };
+            }
+        }
 
         // Safe inline CSS subset (reject url(...) declarations).
         var css = el.GetAttribute("style");
         if (!string.IsNullOrWhiteSpace(css))
         {
+            var marginLeftAuto = false;
+            var marginRightAuto = false;
+
             foreach (var decl in css.Split(';', StringSplitOptions.RemoveEmptyEntries))
             {
                 var colon = decl.IndexOf(':');
@@ -546,8 +623,14 @@ public static partial class HtmlEmailDocumentParser
                     continue;
 
                 var prop = decl[..colon].Trim().ToLowerInvariant();
-                var val = decl[(colon + 1)..].Trim();
-                if (val.Length == 0 || val.Contains("url(", StringComparison.OrdinalIgnoreCase))
+                var rawVal = decl[(colon + 1)..].Trim();
+                if (rawVal.Length == 0 || rawVal.Contains("url(", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                var val = rawVal.Contains("!important", StringComparison.OrdinalIgnoreCase)
+                    ? rawVal.Replace("!important", string.Empty, StringComparison.OrdinalIgnoreCase).Trim()
+                    : rawVal;
+                if (val.Length == 0)
                     continue;
 
                 switch (prop)
@@ -561,6 +644,10 @@ public static partial class HtmlEmailDocumentParser
                     case "background":
                         if (SanitizeColorValue(val) is { } bg)
                             s = s with { BackgroundColor = bg };
+                        break;
+
+                    case "font":
+                        s = ApplyFontShorthand(val, s);
                         break;
 
                     case "font-weight":
@@ -623,11 +710,132 @@ public static partial class HtmlEmailDocumentParser
                             s = s with { Monospace = true };
                         }
                         break;
+
+                    case "padding":
+                        s = ApplyPaddingShorthand(val, s);
+                        break;
+                    case "padding-top":
+                        if (ParseDimensionPx(val) is { } pt)
+                            s = s with { PaddingTopPx = Math.Clamp(pt, 0, 28) };
+                        break;
+                    case "padding-right":
+                        if (ParseDimensionPx(val) is { } pr)
+                            s = s with { PaddingRightPx = Math.Clamp(pr, 0, 28) };
+                        break;
+                    case "padding-bottom":
+                        if (ParseDimensionPx(val) is { } pb)
+                            s = s with { PaddingBottomPx = Math.Clamp(pb, 0, 28) };
+                        break;
+                    case "padding-left":
+                        if (ParseDimensionPx(val) is { } pl)
+                            s = s with { PaddingLeftPx = Math.Clamp(pl, 0, 28) };
+                        break;
+
+                    case "border-radius":
+                        if (ParseFirstPxToken(val) is { } rad)
+                            s = s with { BorderRadiusPx = Math.Clamp(rad, 0, 24) };
+                        break;
+
+                    case "max-width":
+                        if (ParseDimensionPx(val) is >= 420 and <= 760 and var mw)
+                            s = s with { MaxWidthPx = mw };
+                        break;
+
+                    case "width":
+                        if (s.MaxWidthPx is null
+                            && tagUpper is "DIV" or "TABLE" or "SECTION" or "MAIN" or "CENTER"
+                            && ParseDimensionPx(val) is >= 420 and <= 760 and var bw)
+                        {
+                            s = s with { MaxWidthPx = bw };
+                        }
+                        break;
+
+                    case "margin":
+                    {
+                        var tokens = val.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+                        if (tokens.Length == 1 && tokens[0].Equals("auto", StringComparison.OrdinalIgnoreCase))
+                        {
+                            marginLeftAuto = true;
+                            marginRightAuto = true;
+                        }
+                        else if (tokens.Length is 2 or 3 && tokens[1].Equals("auto", StringComparison.OrdinalIgnoreCase))
+                        {
+                            marginLeftAuto = true;
+                            marginRightAuto = true;
+                        }
+                        else if (tokens.Length >= 4
+                                 && tokens[1].Equals("auto", StringComparison.OrdinalIgnoreCase)
+                                 && tokens[3].Equals("auto", StringComparison.OrdinalIgnoreCase))
+                        {
+                            marginLeftAuto = true;
+                            marginRightAuto = true;
+                        }
+                        break;
+                    }
+
+                    case "margin-left":
+                        if (val.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                            marginLeftAuto = true;
+                        break;
+
+                    case "margin-right":
+                        if (val.Equals("auto", StringComparison.OrdinalIgnoreCase))
+                            marginRightAuto = true;
+                        break;
                 }
             }
+
+            if (marginLeftAuto && marginRightAuto)
+                s = s with { CenterBox = true };
         }
 
         return s;
+    }
+
+    private static HtmlStyleInfo ApplyFontShorthand(string value, HtmlStyleInfo style)
+    {
+        var s = style;
+        var tokens = value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        foreach (var token in tokens)
+        {
+            var lt = token.ToLowerInvariant();
+            if (lt is "bold" or "bolder")
+                s = s with { Bold = true };
+            else if (lt is "italic" or "oblique")
+                s = s with { Italic = true };
+            else if (int.TryParse(lt, NumberStyles.Integer, CultureInfo.InvariantCulture, out var weight) && weight is >= 100 and <= 900)
+                s = s with { Bold = weight >= 600 };
+            else
+            {
+                var slash = lt.IndexOf('/');
+                var sizeToken = slash > 0 ? lt[..slash] : lt;
+                if (ParseFontSizePx(sizeToken) is { } px)
+                    s = s with { FontSizePx = px };
+            }
+        }
+        return s;
+    }
+
+    private static HtmlStyleInfo ApplyPaddingShorthand(string value, HtmlStyleInfo style)
+    {
+        var tokens = value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
+        var values = new List<int>(4);
+        foreach (var t in tokens.Take(4))
+        {
+            if (ParseDimensionPx(t) is { } px)
+                values.Add(Math.Clamp(px, 0, 28));
+            else
+                return style;
+        }
+
+        return values.Count switch
+        {
+            1 => style with { PaddingTopPx = values[0], PaddingRightPx = values[0], PaddingBottomPx = values[0], PaddingLeftPx = values[0] },
+            2 => style with { PaddingTopPx = values[0], PaddingRightPx = values[1], PaddingBottomPx = values[0], PaddingLeftPx = values[1] },
+            3 => style with { PaddingTopPx = values[0], PaddingRightPx = values[1], PaddingBottomPx = values[2], PaddingLeftPx = values[1] },
+            4 => style with { PaddingTopPx = values[0], PaddingRightPx = values[1], PaddingBottomPx = values[2], PaddingLeftPx = values[3] },
+            _ => style
+        };
     }
 
     private static List<HtmlEmailNode> PruneAndCollapseList(List<HtmlEmailNode> nodes)
@@ -640,7 +848,7 @@ public static partial class HtmlEmailDocumentParser
                 var pruned = PruneAndCollapseList(c.Children.ToList());
                 if (pruned.Count == 0)
                     continue;
-                if (pruned.Count == 1 && !IsInlineAstNode(pruned[0]) && c.Style.BackgroundColor is null && c.Style.TextAlign is null)
+                if (pruned.Count == 1 && !IsInlineAstNode(pruned[0]) && !c.Style.HasBoxStyle)
                 {
                     output.Add(pruned[0]);
                 }
@@ -665,7 +873,7 @@ public static partial class HtmlEmailDocumentParser
 
     private static HtmlEmailNode CollapseContainer(IReadOnlyList<HtmlEmailNode> children, HtmlStyleInfo style)
     {
-        if (children.Count == 1 && !IsInlineAstNode(children[0]) && style.BackgroundColor is null && style.TextAlign is null)
+        if (children.Count == 1 && !IsInlineAstNode(children[0]) && !style.HasBoxStyle)
             return children[0];
         return new HtmlContainerNode(children, style);
     }
@@ -805,7 +1013,13 @@ public static partial class HtmlEmailDocumentParser
             _ => num
         };
 
-        return Math.Clamp(px, 10.0, 32.0);
+        return Math.Clamp(px, 10.0, 44.0);
+    }
+
+    private static int? ParseFirstPxToken(string value)
+    {
+        var first = value.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+        return ParseDimensionPx(first);
     }
 
     private static int? ParsePositiveInt(string? raw)

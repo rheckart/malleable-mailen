@@ -17,7 +17,9 @@ public sealed class AiSculptorPanel : Component
 {
     private MailienAwAuiHost? _host;
     private string _prompt = string.Empty;
+    private int _lastPromptRevision;
     private bool _running;
+    private bool _showProposedYaml;
     private string? _error;
     private SculptResult? _result;
     private SimulationReport? _simulation;
@@ -47,10 +49,11 @@ public sealed class AiSculptorPanel : Component
         _configurable = _host.ConfigurableAi;
         if (_configurable is not null)
             _configurable.ConfigurationChanged += OnChanged;
-        var draft = _host.State.ConsumeSculptorDraftPrompt();
-        if (draft is not null)
+
+        _lastPromptRevision = _host.State.SculptorPromptRevision;
+        if (!string.IsNullOrEmpty(_host.State.SculptorDraftPrompt))
         {
-            _prompt = draft;
+            _prompt = _host.State.SculptorDraftPrompt!;
             Invalidate();
         }
     }
@@ -67,26 +70,23 @@ public sealed class AiSculptorPanel : Component
     {
         MailienAwAuiHost.PostToUi(Root, () =>
         {
-            if (_host is not null)
+            if (_host is not null && _host.State.SculptorPromptRevision != _lastPromptRevision)
             {
-                var draft = _host.State.ConsumeSculptorDraftPrompt();
-                if (draft is not null)
-                    _prompt = draft;
+                _lastPromptRevision = _host.State.SculptorPromptRevision;
+                _prompt = _host.State.SculptorDraftPrompt ?? string.Empty;
             }
             Invalidate();
         });
     }
 
-    private IChatClient? ResolvedClient => _host?.ChatClient;
-
-    private bool IsAiReady => ResolvedClient switch
+    private static bool IsAiReady(IChatClient? client) => client switch
     {
         ConfigurableChatClient cfg => cfg.IsConfigured,
         not null => true,
         null => false
     };
 
-    private string ActiveAiLabel => ResolvedClient switch
+    private static string ActiveAiLabel(IChatClient? client) => client switch
     {
         ConfigurableChatClient cfg when cfg.IsConfigured =>
             $"{AiProviderKind.DisplayName(cfg.CurrentConfig.Provider)} · {cfg.CurrentConfig.Model}",
@@ -94,18 +94,37 @@ public sealed class AiSculptorPanel : Component
         null => "Not configured"
     };
 
+    private void UpdatePrompt(MailienAwAuiHost host, string value)
+    {
+        _prompt = value;
+        host.State.SetSculptorDraftPrompt(value);
+    }
+
     protected override Node Build()
     {
-        var host = _host ?? Use<MailienAwAuiHost>();
-        var headerRight = new List<Node>
-        {
-            UiHelpers.Chip(ActiveAiLabel, IsAiReady ? BadgeVariant.Secondary : BadgeVariant.Outline)
-        };
-        if (ShowCloseButton && OnClose is not null)
-            headerRight.Add(UiHelpers.Btn("Close", OnClose, ButtonVariant.Ghost, ButtonSize.Xs));
+        var host = _host ??= Use<MailienAwAuiHost>();
+        var client = host.ChatClient;
+        var aiReady = IsAiReady(client);
+        var aiLabel = ActiveAiLabel(client);
+        var closeAction = OnClose ?? (ShowCloseButton ? () => host.State.ToggleSculptor(false) : null);
 
-        var body = new List<Node>();
-        if (!IsAiReady)
+        var headerNodes = new List<Node>
+        {
+            UiHelpers.Label("AI Workspace Sculptor", "mln-aw-sculpt-title")
+        };
+        if (closeAction is not null)
+        {
+            headerNodes.Add(UiHelpers.Btn("× Close", closeAction, ButtonVariant.Outline, ButtonSize.Xs, className: "mln-aw-sculpt-close"));
+        }
+
+        var body = new List<Node>
+        {
+            UiHelpers.Box("mln-aw-sculpt-status-row",
+                UiHelpers.Chip(aiLabel, aiReady ? BadgeVariant.Secondary : BadgeVariant.Outline, "mln-aw-sculpt-model-chip"),
+                UiHelpers.Label($"Spec {host.State.HistoryIndex + 1}/{host.State.History.Count}", "mln-aw-muted"))
+        };
+
+        if (!aiReady)
         {
             body.Add(UiHelpers.Box("mln-aw-banner-warn",
                 UiHelpers.Label("Configure an AI provider (Gemini, OpenAI, OpenRouter, Anthropic, or Ollama) to sculpt your workspace."),
@@ -114,15 +133,42 @@ public sealed class AiSculptorPanel : Component
 
         body.Add(UiHelpers.Field("Describe the change you want", new Textarea
         {
+            Key = "sculptor-prompt-textarea",
             Value = _prompt,
-            ValueChanged = v => _prompt = v,
-            Placeholder = "e.g. Add a Kanban perspective for urgent tickets, or highlight receipts over $100...",
+            ValueChanged = v => UpdatePrompt(host, v),
+            Placeholder = "e.g. Give me a TweetDeck-like view where each label has its own swim lane next to the email reader...",
             Rows = 4
         }));
 
-        body.Add(UiHelpers.Box("mln-aw-row",
+        body.Add(UiHelpers.Box("mln-aw-tag-row",
+            UiHelpers.Btn("TweetDeck label lanes", () =>
+            {
+                UpdatePrompt(host, "Create a TweetDeck-style perspective where each of my labels has its own scrollable swim lane column next to the email reader.");
+                Invalidate();
+            }, ButtonVariant.Ghost, ButtonSize.Xs),
+            UiHelpers.Btn("Compact density", () =>
+            {
+                UpdatePrompt(host, "Switch workspace density to compact.");
+                Invalidate();
+            }, ButtonVariant.Ghost, ButtonSize.Xs)));
+
+        var actionButtons = new List<Node>
+        {
             UiHelpers.Btn(_running ? "Sculpting..." : "Preview Change", () => _ = ProposeAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: _running),
-            UiHelpers.Btn("Undo Spec", () => host.State.Undo(), ButtonVariant.Outline, ButtonSize.Sm, disabled: !host.State.CanUndo)));
+            UiHelpers.Btn("Save as Pack", () => host.State.OpenPackPickerForSave(), ButtonVariant.Outline, ButtonSize.Sm),
+            UiHelpers.Btn("Undo Spec", () => host.State.Undo(), ButtonVariant.Outline, ButtonSize.Sm, disabled: !host.State.CanUndo)
+        };
+        if (closeAction is not null)
+        {
+            actionButtons.Add(UiHelpers.Btn("Undo & Close", () =>
+            {
+                host.State.Undo();
+                closeAction();
+            }, ButtonVariant.Outline, ButtonSize.Sm, disabled: !host.State.CanUndo));
+            actionButtons.Add(UiHelpers.Btn("Close", closeAction, ButtonVariant.Ghost, ButtonSize.Sm));
+        }
+
+        body.Add(UiHelpers.Box("mln-aw-row", actionButtons));
 
         if (!string.IsNullOrWhiteSpace(_error))
             body.Add(UiHelpers.Box("mln-aw-error-box", new UIText(_error)));
@@ -153,17 +199,25 @@ public sealed class AiSculptorPanel : Component
                     previewNodes.Add(UiHelpers.Box("mln-aw-tag-row", chips));
             }
 
+            if (_showProposedYaml && !string.IsNullOrWhiteSpace(_result.ProposedSpecYaml))
+            {
+                previewNodes.Add(UiHelpers.Box("mln-aw-code", new UIText(_result.ProposedSpecYaml)));
+            }
+
             previewNodes.Add(UiHelpers.Box("mln-aw-row",
                 UiHelpers.Btn("Apply Change", () => ApplyProposal(host), ButtonVariant.Default, ButtonSize.Sm),
+                UiHelpers.Btn(_showProposedYaml ? "Hide YAML" : "Inspect YAML", () =>
+                {
+                    _showProposedYaml = !_showProposedYaml;
+                    Invalidate();
+                }, ButtonVariant.Ghost, ButtonSize.Sm),
                 UiHelpers.Btn("Discard", Discard, ButtonVariant.Outline, ButtonSize.Sm)));
 
             body.Add(UiHelpers.Box("mln-aw-lens-card", previewNodes));
         }
 
         return UiHelpers.Box("mln-aw-pane",
-            UiHelpers.Box("mln-aw-pane-header",
-                UiHelpers.Label("AI Workspace Sculptor"),
-                UiHelpers.Box("mln-aw-row", headerRight)),
+            UiHelpers.Box("mln-aw-pane-header", headerNodes),
             UiHelpers.Box("mln-aw-pane-body", body));
     }
 
@@ -176,7 +230,7 @@ public sealed class AiSculptorPanel : Component
             return;
         }
 
-        var client = ResolvedClient;
+        var client = host.ChatClient;
         if (client is null || (client is ConfigurableChatClient cfg && !cfg.IsConfigured))
         {
             _error = "AI client is not configured. Open Settings -> AI Client to choose a provider.";
@@ -187,13 +241,32 @@ public sealed class AiSculptorPanel : Component
         _error = null;
         _result = null;
         _simulation = null;
+        _showProposedYaml = false;
         _running = true;
         Invalidate();
 
         try
         {
+            IReadOnlyList<string>? availableLabels = null;
+            try
+            {
+                var scopes = await host.Data.GetScopesAsync().ConfigureAwait(false);
+                availableLabels = scopes
+                    .Where(s => string.Equals(s.Group, "Labels", StringComparison.OrdinalIgnoreCase))
+                    .Select(s => s.Label)
+                    .ToList();
+            }
+            catch
+            {
+                // Best-effort mailbox label discovery.
+            }
+
             var sculptor = new WorkspaceSculptorService(client);
-            var res = await sculptor.SculptAsync(new SculptRequest(host.State.ActiveSpecYaml, _prompt)).ConfigureAwait(false);
+            var res = await sculptor.SculptAsync(new SculptRequest(
+                host.State.ActiveSpecYaml,
+                _prompt,
+                AvailableLabels: availableLabels,
+                ActivePerspectiveId: host.State.ActivePerspectiveId)).ConfigureAwait(false);
             _result = res;
 
             if (!res.Success || string.IsNullOrWhiteSpace(res.ProposedSpecYaml))
@@ -238,7 +311,9 @@ public sealed class AiSculptorPanel : Component
 
         _result = null;
         _simulation = null;
+        _showProposedYaml = false;
         _prompt = string.Empty;
+        host.State.SetSculptorDraftPrompt(null);
         host.ShowToast("Workspace updated", summary, ToastVariant.Success);
         Invalidate();
     }
@@ -247,6 +322,7 @@ public sealed class AiSculptorPanel : Component
     {
         _result = null;
         _simulation = null;
+        _showProposedYaml = false;
         _error = null;
         Invalidate();
     }

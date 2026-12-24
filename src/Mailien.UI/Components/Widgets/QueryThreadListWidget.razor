@@ -38,20 +38,33 @@
                         @thread.Subject
                     </div>
                     <div class="mln-thread-snippet">@thread.Snippet</div>
-                    @if (_showChips && (thread.Chips.Count > 0 || thread.LocalScamScore >= 25 || thread.HasAttachments))
+                    @{
+                        var userLabels = thread.Labels
+                            .Where(Mailien.Domain.UserLabelResolver.IsUserLabel)
+                            .Distinct(StringComparer.OrdinalIgnoreCase)
+                            .ToList();
+                    }
+                    @if (userLabels.Count > 0 || (_showChips && (thread.Chips.Count > 0 || thread.LocalScamScore >= 25 || thread.HasAttachments)))
                     {
                         <div class="mln-tag-row">
-                            @foreach (var chip in thread.Chips)
+                            @foreach (var lbl in userLabels)
                             {
-                                <span class="mln-chip mln-chip-accent">@chip</span>
+                                <span class="mln-chip">@lbl</span>
                             }
-                            @if (thread.LocalScamScore >= 25)
+                            @if (_showChips)
                             {
-                                <span class="mln-chip mln-chip-danger">Risk @thread.LocalScamScore</span>
-                            }
-                            @if (thread.HasAttachments)
-                            {
-                                <span class="mln-chip">Attachment</span>
+                                @foreach (var chip in thread.Chips)
+                                {
+                                    <span class="mln-chip mln-chip-accent">@chip</span>
+                                }
+                                @if (thread.LocalScamScore >= 25)
+                                {
+                                    <span class="mln-chip mln-chip-danger">Risk @thread.LocalScamScore</span>
+                                }
+                                @if (thread.HasAttachments)
+                                {
+                                    <span class="mln-chip">Attachment</span>
+                                }
                             }
                         </div>
                     }

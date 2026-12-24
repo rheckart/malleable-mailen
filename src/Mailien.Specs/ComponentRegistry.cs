@@ -15,7 +15,10 @@ public static class ComponentRegistry
             ["CalendarPane"] = new("CalendarPane", "Unified Day/Week/Month/Agenda calendar view.", ["mode", "showDeduplicated", "compact"]),
             ["ContactsPane"] = new("ContactsPane", "Unified contacts directory and editor.", ["group", "query"]),
             ["CorrespondentDossier"] = new("CorrespondentDossier", "Side dossier showing sender history, next meeting, contact card, and domain intel.", ["showMeetings", "showDomainIntel", "showThreads"]),
-            ["KanbanBoard"] = new("KanbanBoard", "Multi-column workflow board driven by Mailien queries.", ["columns"]),
+            ["KanbanBoard"] = new(
+                "KanbanBoard",
+                "Multi-column TweetDeck / Kanban swimlane board driven by Mailien queries or dynamically by user labels.",
+                ["title", "source", "columns", "includeInbox", "includeUnlabeled", "includeLabels", "excludeLabels", "maxColumns", "columnWidth", "sort", "showChips", "showUnreadOnly"]),
             ["AnnotationTable"] = new("AnnotationTable", "Tabular view over structured Lens annotations.", ["namespace", "columns", "query", "sortBy"]),
             ["DigestPanel"] = new("DigestPanel", "Time-windowed summary panel for newsletters, receipts, or overnight alerts.", ["title", "since", "query", "groupBy"]),
             ["CardRail"] = new("CardRail", "Compact vertical rail of active Lens cards and actionable items.", ["namespaces", "limit"]),
@@ -72,6 +75,7 @@ public static class ComponentRegistry
     {
         "label",
         "remove_label",
+        "classify_labels",
         "archive",
         "trash",
         "star",
@@ -129,6 +133,11 @@ public static class ComponentRegistry
         sb.AppendLine($"Theme sources: {string.Join(", ", ThemeSources.Order(StringComparer.Ordinal))}; densities: {string.Join(", ", ThemeDensities.Order(StringComparer.Ordinal))}");
         sb.AppendLine("Context menus: contextMenus.threadRow is a list of { id, label, altLabel?, action, params?, shortcut?, danger?, separatorBefore?, macroSteps? }.");
         sb.AppendLine("  Actions: toggle_star, toggle_read, star, unstar, mark_read, mark_unread, archive, prompt_label, label:<name>, snooze (params.hours), scam_check, open_dossier, trash, purge.");
+        sb.AppendLine("Mailien query syntax: in:inbox, in:sent, in:archive, in:trash, label:Name, label:\"Multi Word\", unread:true, starred:true, from:addr, subject:text, has:attachment, has:unsubscribe, has:userlabels, -has:userlabels, sender.in_contacts:true, scam.score:>=25.");
+        sb.AppendLine("KanbanBoard / TweetDeck swimlane patterns:");
+        sb.AppendLine("  - Dynamic per-label swimlanes (TweetDeck-style): component: KanbanBoard with props: { title: \"Label Deck\", source: labels, includeInbox: true, includeUnlabeled: false, columnWidth: 300, showChips: true } (optional includeLabels: [...], excludeLabels: [...], maxColumns: 8, showUnreadOnly: false).");
+        sb.AppendLine("  - Explicit query swimlanes: component: KanbanBoard with props: { title: \"Triage Deck\", columns: [ { title: \"Inbox\", query: \"in:inbox\" }, { title: \"Outages\", query: \"label:Outages\" } ], columnWidth: 300 }.");
+        sb.AppendLine("  - Pair KanbanBoard (ratio: 3) next to ThreadReader (ratio: 2) inside a horizontal split so clicking any card opens the email.");
         return sb.ToString();
     }
 }

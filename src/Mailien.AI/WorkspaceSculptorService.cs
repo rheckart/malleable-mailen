@@ -9,7 +9,9 @@ namespace Mailien.AI;
 public sealed record SculptRequest(
     string CurrentSpecYaml,
     string Prompt,
-    IReadOnlyList<string>? RoslynDiagnosticsHint = null);
+    IReadOnlyList<string>? RoslynDiagnosticsHint = null,
+    IReadOnlyList<string>? AvailableLabels = null,
+    string? ActivePerspectiveId = null);
 
 public sealed record SculptDiagnostic(string Code, string Message);
 
@@ -53,6 +55,12 @@ public sealed class WorkspaceSculptorService
         - FORBIDDEN: unsafe code, pointers, stackalloc, goto, await/async, typeof, attributes, class/struct/record/namespace/using declarations, dynamic, System.IO, System.Net, System.Diagnostics.Process, System.Reflection, object.GetType(), Activator, Environment, Thread, GC.
         - Keep scripts simple and side-effect-free except through Actions.* or Extract.Set(...).
         - Preserve existing valid parts of the spec unless the user asks to change or remove them.
+        - Layout & UI sculpting guidelines:
+          - For TweetDeck-like / multi-column / per-label swimlane requests, use `component: KanbanBoard` (either with `source: labels` so every user label automatically gets its own horizontal swimlane column, or with explicit `columns: [{ title: "...", query: "label:..." }]` using the user's available labels).
+          - When pairing a swimlane/Kanban board with an email reader, place `KanbanBoard` (ratio: 3) and `ThreadReader` (ratio: 2) inside a `type: split, direction: horizontal` layout.
+          - If the user asks to transform their workspace or give them a new layout/interface (e.g. TweetDeck swimlanes), either add a new dedicated perspective (e.g. id: `label-deck`, title: `Label Deck`) OR update the currently active perspective if they ask to replace the current view.
+          - Container layout nodes (`children` non-empty) MUST specify `type` (`split`, `stack`, `tabs`, `grid`, `drawer`) and MUST NOT set `component`. Leaf nodes (`children` empty) MUST specify a registered `component`.
+          - Always ensure `metadata.slug` matches `^[a-z0-9][a-z0-9-]{1,62}$` (lowercase letters, digits, hyphens only).
         """;
 
     public async Task<SculptResult> SculptAsync(
@@ -171,6 +179,16 @@ public sealed class WorkspaceSculptorService
         var sb = new System.Text.StringBuilder();
         sb.AppendLine("Current spec YAML:");
         sb.AppendLine(string.IsNullOrWhiteSpace(request.CurrentSpecYaml) ? "(empty)" : request.CurrentSpecYaml);
+        if (!string.IsNullOrWhiteSpace(request.ActivePerspectiveId))
+        {
+            sb.AppendLine();
+            sb.Append("Currently active perspective id: ").AppendLine(request.ActivePerspectiveId);
+        }
+        if (request.AvailableLabels is { Count: > 0 })
+        {
+            sb.AppendLine();
+            sb.Append("User's existing mailbox labels: ").AppendLine(string.Join(", ", request.AvailableLabels));
+        }
         sb.AppendLine();
         sb.Append("User request: ").AppendLine(request.Prompt);
 

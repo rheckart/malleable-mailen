@@ -138,7 +138,8 @@ public sealed record StarterPackInfo(
     string Description,
     string Version,
     IReadOnlyList<string> Tags,
-    string SpecYaml);
+    string SpecYaml,
+    bool IsCustom = false);
 
 public sealed record SpecHistoryEntry(
     int Index,

@@ -505,7 +505,7 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
         if (string.IsNullOrWhiteSpace(query))
             return true;
 
-        var tokens = query.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var tokens = TokenizeQuery(query);
         foreach (var token in tokens)
         {
             if (token.Equals("OR", StringComparison.OrdinalIgnoreCase))
@@ -513,19 +513,19 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
 
             if (token.StartsWith("in:", StringComparison.OrdinalIgnoreCase))
             {
-                var scope = token[3..];
+                var scope = UnquoteToken(token[3..]);
                 if (!thread.Labels.Any(l => string.Equals(l, scope, StringComparison.OrdinalIgnoreCase)))
                     return false;
             }
             else if (token.StartsWith("label:", StringComparison.OrdinalIgnoreCase))
             {
-                var lbl = token[6..];
+                var lbl = UnquoteToken(token[6..]);
                 if (!thread.Labels.Any(l => string.Equals(l, lbl, StringComparison.OrdinalIgnoreCase)))
                     return false;
             }
             else if (token.StartsWith("from:", StringComparison.OrdinalIgnoreCase))
             {
-                var val = token[5..];
+                var val = UnquoteToken(token[5..]);
                 if (!thread.SenderEmail.Contains(val, StringComparison.OrdinalIgnoreCase) &&
                     !thread.SenderName.Contains(val, StringComparison.OrdinalIgnoreCase))
                     return false;
@@ -554,6 +554,19 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
             {
                 return false;
             }
+            else if (token.Equals("has:userlabels", StringComparison.OrdinalIgnoreCase) ||
+                     token.Equals("has:user_labels", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!thread.Labels.Any(UserLabelResolver.IsUserLabel))
+                    return false;
+            }
+            else if (token.Equals("-has:userlabels", StringComparison.OrdinalIgnoreCase) ||
+                     token.Equals("-has:user_labels", StringComparison.OrdinalIgnoreCase) ||
+                     token.Equals("has:userlabels:false", StringComparison.OrdinalIgnoreCase))
+            {
+                if (thread.Labels.Any(UserLabelResolver.IsUserLabel))
+                    return false;
+            }
             else if (token.Equals("sender.in_contacts:true", StringComparison.OrdinalIgnoreCase) && !thread.SenderInContacts)
             {
                 return false;
@@ -578,6 +591,40 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
         }
         return true;
     }
+
+    private static List<string> TokenizeQuery(string query)
+    {
+        var tokens = new List<string>();
+        var current = new System.Text.StringBuilder();
+        var inQuotes = false;
+        for (int i = 0; i < query.Length; i++)
+        {
+            var ch = query[i];
+            if (ch == '"')
+            {
+                inQuotes = !inQuotes;
+                current.Append(ch);
+            }
+            else if (char.IsWhiteSpace(ch) && !inQuotes)
+            {
+                if (current.Length > 0)
+                {
+                    tokens.Add(current.ToString());
+                    current.Clear();
+                }
+            }
+            else
+            {
+                current.Append(ch);
+            }
+        }
+        if (current.Length > 0)
+            tokens.Add(current.ToString());
+        return tokens;
+    }
+
+    private static string UnquoteToken(string raw) =>
+        raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"' ? raw[1..^1] : raw;
 
     private static string ExtractDomain(string email)
     {

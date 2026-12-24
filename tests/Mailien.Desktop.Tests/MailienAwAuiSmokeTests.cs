@@ -503,8 +503,22 @@ public sealed class MailienAwAuiSmokeTests
         await Task.Delay(100);
         PumpFrames(root);
 
-        // Select PagerDuty thread from InMemoryUiDataAdapter (defaults to Starling viewer).
+        // Select PagerDuty thread from InMemoryUiDataAdapter (defaults to Native HTML viewer).
         host.State.SelectThread("th-pd-1");
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        var surface = WalkAll(root)
+            .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-surface", StringComparison.Ordinal));
+        Assert.NotNull(surface);
+        Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-link", StringComparison.Ordinal));
+        Assert.Contains("Critical OUTAGE", CollectAllText(root), StringComparison.Ordinal);
+
+        // Switch to Starling mode and verify bitmap image renders.
+        var starlingBtn = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Starling", StringComparison.Ordinal));
+        root.Input.DispatchClick(starlingBtn);
         for (int i = 0; i < 80; i++)
         {
             await Task.Delay(50);
@@ -519,20 +533,6 @@ public sealed class MailienAwAuiSmokeTests
         Assert.NotNull(starlingSurface);
         Assert.Contains(Walk(starlingSurface!), e => string.Equals(e.Tag, "img", StringComparison.OrdinalIgnoreCase));
 
-        // Switch to Native HTML renderer.
-        var nativeBtn = WalkAll(root)
-            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
-                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Native", StringComparison.Ordinal));
-        root.Input.DispatchClick(nativeBtn);
-        await Task.Delay(50);
-        PumpFrames(root);
-
-        var surface = WalkAll(root)
-            .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-surface", StringComparison.Ordinal));
-        Assert.NotNull(surface);
-        Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-link", StringComparison.Ordinal));
-        Assert.Contains("Critical OUTAGE", CollectAllText(root), StringComparison.Ordinal);
-
         // Toggle to Plain Text mode.
         var plainBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
@@ -545,31 +545,23 @@ public sealed class MailienAwAuiSmokeTests
         Assert.DoesNotContain(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-starling-surface", StringComparison.Ordinal));
         Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-message-body", StringComparison.Ordinal));
 
-        // Switch back to Starling.
-        var starlingBtn = WalkAll(root)
+        // Switch back to Native.
+        var nativeBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
-                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Starling", StringComparison.Ordinal));
-        root.Input.DispatchClick(starlingBtn);
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Native", StringComparison.Ordinal));
+        root.Input.DispatchClick(nativeBtn);
         await Task.Delay(50);
         PumpFrames(root);
-        Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-starling-surface", StringComparison.Ordinal));
+        Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-surface", StringComparison.Ordinal));
 
         // Select newsletter thread (blocked remote image with alt="hero").
         host.State.SelectThread("th-news-1");
         await Task.Delay(100);
         PumpFrames(root);
-        Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-starling-surface", StringComparison.Ordinal));
+        Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-surface", StringComparison.Ordinal));
         Assert.Contains("Load Images", CollectAllText(root), StringComparison.Ordinal);
 
-        var nativeBtn2 = WalkAll(root)
-            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
-                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Native", StringComparison.Ordinal));
-        root.Input.DispatchClick(nativeBtn2);
-        await Task.Delay(50);
-        PumpFrames(root);
-
         var newsText = CollectAllText(root);
-        Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-surface", StringComparison.Ordinal));
         Assert.Contains("Issue #114", newsText, StringComparison.Ordinal);
         Assert.Contains("[remote image blocked]", newsText, StringComparison.Ordinal);
     }
@@ -609,19 +601,10 @@ public sealed class MailienAwAuiSmokeTests
         await Task.Delay(150);
         PumpFrames(root);
 
-        // Default mode is Starling with blocked-images banner.
-        Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-starling-surface", StringComparison.Ordinal));
+        // Default mode is Native with blocked-images banner, AST rendering, tracking-pixel filtering, and collapsible quotes.
+        Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-surface", StringComparison.Ordinal));
         Assert.Contains("Load Images", CollectAllText(root), StringComparison.Ordinal);
 
-        // Switch to Native mode to verify AST rendering, tracking-pixel filtering, and collapsible quotes.
-        var nativeBtn = WalkAll(root)
-            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
-                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Native", StringComparison.Ordinal));
-        root.Input.DispatchClick(nativeBtn);
-        await Task.Delay(50);
-        PumpFrames(root);
-
-        Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-surface", StringComparison.Ordinal));
         var text = CollectAllText(root);
         Assert.Contains("Systems Weekly #214", text, StringComparison.Ordinal);
         Assert.Contains("Show quoted text", text, StringComparison.Ordinal);
@@ -854,6 +837,335 @@ public sealed class MailienAwAuiSmokeTests
         Assert.Contains(WalkAll(root), e => string.Equals(e.Tag, "img", StringComparison.OrdinalIgnoreCase));
         Assert.DoesNotContain(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-img-placeholder", StringComparison.Ordinal));
         Assert.Equal(1, handler.RequestCount);
+
+        // Verify images in Native mode never stretch horizontally (use object-fit:contain + align-self).
+        var imgEl = WalkAll(root).First(e => string.Equals(e.Tag, "img", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("object-fit:contain", imgEl.InlineStyle ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains("align-self:flex-start", imgEl.InlineStyle ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task HtmlEmailView_CentersMarketingBannerLinkedLogoAndHeadlineFromStyleSheet()
+    {
+        var pngBytes = CreateSolidPngBytes(140, 28);
+        using var handler = new StubHttpMessageHandler(_ =>
+        {
+            var res = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(pngBytes) };
+            res.Content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+            return res;
+        });
+        using var http = new HttpClient(handler);
+        using var loader = new EmailImageLoader(http, ownsClient: false);
+
+        const string rawHtml = """
+            <html>
+              <head>
+                <style>
+                  .banner { background-color: #f8f9fa; padding: 14px 20px; border-radius: 12px; text-align: center; }
+                  .headline { font-size: 36px; font-weight: 700; text-align: center; }
+                </style>
+              </head>
+              <body>
+                <table width="100%">
+                  <tr>
+                    <td align="center">
+                      <table width="600">
+                        <tr><td class="banner">You have $15.00 in Google Store credit.</td></tr>
+                        <tr><td align="center"><a href="https://store.google.com"><img src="https://cdn.example/logo.png" alt="Google Store" width="140" /></a></td></tr>
+                        <tr><td class="headline">These deals won't be around much longer.</td></tr>
+                      </table>
+                    </td>
+                  </tr>
+                </table>
+              </body>
+            </html>
+            """;
+
+        var sanitized = new HtmlEmailSanitizer().Sanitize(rawHtml, allowRemoteImages: true);
+
+        _ = new HeadlessPlatform();
+        var dispatcher = new ImmediateDispatcher();
+        Reactive.DefaultDispatcher = dispatcher;
+        var root = new UIRoot(dispatcher);
+        root.Mount(new HtmlEmailView
+        {
+            Html = sanitized.Html,
+            PaperSurface = true,
+            ImageLoader = loader
+        });
+
+        for (int i = 0; i < 10; i++)
+        {
+            PumpFrames(root, 4);
+            if (WalkAll(root).Any(e => string.Equals(e.Tag, "img", StringComparison.OrdinalIgnoreCase)))
+                break;
+            await Task.Delay(25);
+        }
+
+        // 1. Linked logo renders inside a centered flex block with centered img
+        var linkBlock = WalkAll(root).FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-link-block", StringComparison.Ordinal));
+        Assert.NotNull(linkBlock);
+        Assert.Contains("align-items:center", linkBlock!.InlineStyle ?? string.Empty, StringComparison.Ordinal);
+
+        var logoImg = WalkAll(root).First(e => string.Equals(e.Tag, "img", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains("align-self:center", logoImg.InlineStyle ?? string.Empty, StringComparison.Ordinal);
+
+        // 2. Headline paragraph receives centered alignment and large font size/line-height
+        var headlinePara = WalkAll(root)
+            .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-p", StringComparison.Ordinal)
+                                 && CollectText(e).Contains("These deals won't be around much longer.", StringComparison.Ordinal));
+        Assert.NotNull(headlinePara);
+        Assert.Contains("text-align:center", headlinePara!.InlineStyle ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains("font-size:36px", headlinePara.InlineStyle ?? string.Empty, StringComparison.Ordinal);
+
+        // 3. Banner block has rounded corners and padding
+        var bannerBlock = WalkAll(root)
+            .FirstOrDefault(e => (e.InlineStyle ?? string.Empty).Contains("border-radius:12px", StringComparison.Ordinal));
+        Assert.NotNull(bannerBlock);
+        Assert.Contains("padding:14px 20px 14px 20px", bannerBlock!.InlineStyle ?? string.Empty, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task HtmlEmailView_TwoColumnProductCards_ImagesLayoutInsideColumns()
+    {
+        var cssPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "src", "Mailien.Desktop", "Styles", "mailien-awaui.css"));
+        var css = File.ReadAllText(cssPath)
+            .Replace("@import \"tailwindcss\";", string.Empty, StringComparison.Ordinal);
+
+        var pngSquare = CreateSolidPngBytes(1200, 1200);
+        var pngWide = CreateSolidPngBytes(600, 400);
+        using var handler = new StubHttpMessageHandler(req =>
+        {
+            var bytes = (req.RequestUri?.AbsolutePath ?? string.Empty).EndsWith("/p2.png", StringComparison.Ordinal)
+                ? pngWide
+                : pngSquare;
+            var res = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
+            res.Content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+            return res;
+        });
+        using var http = new HttpClient(handler);
+        using var loader = new EmailImageLoader(http, ownsClient: false);
+
+        const string rawHtml = """
+            <html>
+              <head>
+                <style>
+                  * { border: none; margin: 0; padding: 0; font-family: "Google Sans", Arial, sans-serif; text-decoration: none; }
+                  img { display: block; max-width: 100%; }
+                  .shell__body { background: #FFFFFF; width: 720px; margin: 0 auto; }
+                  .image img, .image a { width: 100%; max-width: 100%; height: 100%; max-height: 100%; display: block; cursor: initial; }
+                  .lco_promotions { padding: 20px 22px; }
+                  .lco_promotions .card { background: #F8F9FA; height: 100%; width: 328px; border-radius: 12px; }
+                  .lco_promotions .spacer { width: 20px; }
+                  .lco_promotions .card__copy { padding: 24px 16px 0; }
+                </style>
+              </head>
+              <body>
+                <div class="shell__body">
+                  <div class="lco_promotions">
+                    <table role="presentation" height="0" valign="top">
+                      <tr>
+                        <td class="column">
+                          <table class="card" role="presentation">
+                            <tr><td><div class="image "><a href="https://store.google.com/1"><img src="https://cdn.example/p1.png" alt="Phone 1" /></a></div></td></tr>
+                            <tr><td><div class="card__copy"><h6>Pixel 10</h6></div></td></tr>
+                          </table>
+                        </td>
+                        <td class="column"><div class="spacer"></div></td>
+                        <td class="column">
+                          <table class="card" role="presentation">
+                            <tr><td><div class="image "><a href="https://store.google.com/2"><img src="https://cdn.example/p2.png" alt="Phone 2" width="600" /></a></div></td></tr>
+                            <tr><td><div class="card__copy"><h6>Pixel 10 Pro</h6></div></td></tr>
+                          </table>
+                        </td>
+                      </tr>
+                    </table>
+                  </div>
+                </div>
+              </body>
+            </html>
+            """;
+
+        var sanitized = new HtmlEmailSanitizer().Sanitize(rawHtml, allowRemoteImages: true);
+
+        var plat = new HeadlessPlatform();
+        var disp = new ImmediateDispatcher();
+        Reactive.DefaultDispatcher = disp;
+        var textEngine = new DefaultTextEngine(new FontCollection(), new OpenTypeShaper());
+        var win = plat.CreateWindow(new WindowOptions { Size = new Size(800f, 900f) });
+        using var uiHost = new UIHost(win, new SoftwareRenderBackend(), textEngine, disp);
+        uiHost.AddStyleSheet(css, "mailien-awaui.css");
+
+        await loader.LoadAsync("https://cdn.example/p1.png");
+        await loader.LoadAsync("https://cdn.example/p2.png");
+
+        uiHost.Mount(new Div
+        {
+            Style = "width:800px;height:900px;display:flex;flex-direction:column;",
+            Children = new NodeList([
+                new HtmlEmailView
+                {
+                    Html = sanitized.Html,
+                    PaperSurface = true,
+                    ImageLoader = loader
+                }
+            ])
+        });
+
+        for (int i = 0; i < 6; i++)
+            uiHost.RunFrame();
+
+        var imgs = WalkAll(uiHost.Root)
+            .Where(e => string.Equals(e.Tag, "img", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        Assert.Equal(2, imgs.Count);
+
+        var diag = string.Join("\n", WalkAll(uiHost.Root).Select(e =>
+            $"{e.Tag}.{e.ClassName} rect=({e.BoundingRect.X:0},{e.BoundingRect.Y:0},{e.BoundingRect.Width:0}x{e.BoundingRect.Height:0}) style='{e.InlineStyle}'"));
+        // 1200x1200 image in ~333px column must scale proportionally (~333x333), NOT 333x1200.
+        Assert.True(imgs[0].BoundingRect.Width is >= 250 and <= 360, diag);
+        Assert.True(Math.Abs(imgs[0].BoundingRect.Width - imgs[0].BoundingRect.Height) <= 4f, diag);
+        // 600x400 image with width="600" in ~333px column must scale proportionally (~333x222), NOT 333x400.
+        Assert.True(imgs[1].BoundingRect.Width is >= 250 and <= 360, diag);
+        var expectedH = imgs[1].BoundingRect.Width * (400f / 600f);
+        Assert.True(Math.Abs(imgs[1].BoundingRect.Height - expectedH) <= 4f, diag);
+    }
+
+    [Fact]
+    public async Task AppIcon_LoadsEmbeddedWindowBitmap_AndRendersInTopbar()
+    {
+        var bmp = MailienAppIcon.LoadWindowBitmap();
+        Assert.NotNull(bmp);
+        Assert.Equal(256, bmp!.Size.Width);
+        Assert.Equal(256, bmp.Size.Height);
+        Assert.NotNull(MailienAppIcon.TopbarImageSource);
+
+        var (root, _) = MountShell();
+        await Task.Delay(50);
+        PumpFrames(root);
+
+        var brandImg = WalkAll(root)
+            .FirstOrDefault(e => string.Equals(e.Tag, "img", StringComparison.OrdinalIgnoreCase)
+                                 && (e.ClassName ?? string.Empty).Contains("mln-aw-brand-icon", StringComparison.Ordinal));
+        Assert.NotNull(brandImg);
+    }
+
+    [Fact]
+    public async Task InboxAndReader_DisplayUserLabels_AndCopyCodeWritesToClipboard()
+    {
+        await using var store = new LocalDbStore(":memory:");
+        await store.InitializeAsync();
+        await DemoSeedProvider.SeedAsync(store);
+
+        // Attach a nested user label to the OTP message in Inbox so both labels & Copy code are verified.
+        var otpMsg = (await store.GetMessageAsync("demo_m_otp"))!;
+        await store.UpsertMessagesAsync([otpMsg with { Labels = ["inbox", "Animals/Embrace Pet Insurance"] }]);
+
+        var syncEngine = new SyncEngine(store, []);
+        var query = new ReactiveQueryService(store);
+        using var chat = new ConfigurableChatClient();
+        using var http = new HttpClient();
+        var scam = new ScamShieldEngine(store, new DomainIntelChecker(store, http), new ScamShieldAiAnalyzer(chat));
+        var sanitizer = new HtmlEmailSanitizer();
+        var lensRuntime = new LensRuntime();
+        var demoOptions = new DesktopLaunchOptions(Demo: true, Mcp: false, Background: false);
+        var localAdapter = new LocalCoreUiDataAdapter(store, query, syncEngine, scam, sanitizer, lensRuntime, demoOptions);
+
+        _ = new HeadlessPlatform();
+        var services = new ServiceCollection();
+        services.AddMailienUiServices();
+        services.AddSingleton<IMailienUiDataAdapter>(localAdapter);
+        var provider = services.BuildServiceProvider();
+        var host = new MailienAwAuiHost(provider, demoOptions);
+        Assert.True(host.State.SwitchStarterPack("auto-label-inbox"));
+
+        var dispatcher = new ImmediateDispatcher();
+        Reactive.DefaultDispatcher = dispatcher;
+        var root = new UIRoot(dispatcher);
+        root.Mount(Context.Provide(host, new MailienShell()));
+        await Task.Delay(120);
+        PumpFrames(root);
+
+        // User label chip renders on the Inbox thread row and in the reader once selected.
+        host.State.SelectThread("demo_t_otp");
+        await Task.Delay(120);
+        PumpFrames(root);
+
+        var labelChips = WalkAll(root)
+            .Where(e => (e.ClassName ?? string.Empty).Contains("mln-aw-label-chip", StringComparison.Ordinal))
+            .Select(e => CollectText(e))
+            .ToList();
+        Assert.Contains("Animals/Embrace Pet Insurance", labelChips);
+        Assert.DoesNotContain("inbox", labelChips, StringComparer.OrdinalIgnoreCase);
+
+        // Clicking "Copy code" invokes DesktopClipboard with the extracted OTP code.
+        string? copied = null;
+        DesktopClipboard.CopyHandlerOverride = text =>
+        {
+            copied = text;
+            return (true, null);
+        };
+        try
+        {
+            var copyBtn = WalkAll(root)
+                .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals((e.TextContent ?? string.Empty).Trim(), "Copy code", StringComparison.Ordinal));
+            root.Input.DispatchClick(copyBtn);
+            await Task.Delay(80);
+            PumpFrames(root);
+
+            Assert.Equal("482913", copied);
+        }
+        finally
+        {
+            DesktopClipboard.CopyHandlerOverride = null;
+        }
+    }
+
+    [Fact]
+    public async Task Topbar_WrapsCleanlyAt1280px_WithoutClippingRightButtons()
+    {
+        var cssPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "src", "Mailien.Desktop", "Styles", "mailien-awaui.css"));
+        var css = File.ReadAllText(cssPath)
+            .Replace("@import \"tailwindcss\";", string.Empty, StringComparison.Ordinal);
+
+        var plat = new HeadlessPlatform();
+        var disp = new ImmediateDispatcher();
+        Reactive.DefaultDispatcher = disp;
+        var textEngine = new DefaultTextEngine(new FontCollection(), new OpenTypeShaper());
+        var win = plat.CreateWindow(new WindowOptions { Size = new Size(1280f, 800f) });
+        using var uiHost = new UIHost(win, new SoftwareRenderBackend(), textEngine, disp);
+        uiHost.AddStyleSheet(css, "mailien-awaui.css");
+
+        var services = new ServiceCollection();
+        services.AddMailienUiServices();
+        var provider = services.BuildServiceProvider();
+        var host = new MailienAwAuiHost(provider, new DesktopLaunchOptions(Demo: true, Mcp: false, Background: false));
+        Assert.True(host.State.SwitchStarterPack("auto-label-inbox"));
+
+        uiHost.Mount(Context.Provide(host, new MailienShell()));
+        await Task.Delay(120);
+        for (int i = 0; i < 6; i++)
+            uiHost.RunFrame();
+
+        var topbar = WalkAll(uiHost.Root)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-topbar", StringComparison.Ordinal));
+        var topbarButtons = Walk(topbar)
+            .Where(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        Assert.NotEmpty(topbarButtons);
+        foreach (var btn in topbarButtons)
+        {
+            var rect = btn.BoundingRect;
+            var rightEdge = rect.X + rect.Width;
+            Assert.True(rightEdge <= 1281f,
+                $"Topbar button '{(btn.TextContent ?? string.Empty).Trim()}' overflowed right edge: X={rect.X}, W={rect.Width}, Right={rightEdge}");
+        }
     }
 
     private static byte[] CreateSolidPngBytes(int width, int height)
@@ -930,5 +1242,278 @@ public sealed class MailienAwAuiSmokeTests
         WriteChunk(ms, "IDAT", idat);
         WriteChunk(ms, "IEND", []);
         return ms.ToArray();
+    }
+
+    [Fact]
+    public async Task SculptorDrawer_PreservesDraftAcrossRefresh_BlocksLeakedKeymaps_AndSupportsCloseAndUndoClose()
+    {
+        var (root, host) = MountShell();
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        var initialInboxCount = (await host.Data.QueryThreadsAsync("in:inbox")).Count;
+        host.State.ToggleSculptor(true);
+        PumpFrames(root);
+
+        var drawer = WalkAll(root)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-drawer", StringComparison.Ordinal));
+        var promptArea = Walk(drawer).OfType<InputElement>().First();
+
+        // Enter text containing single-letter mail shortcuts (e, c, s, u, j, k).
+        const string draftText = "Create a TweetDeck swim lane view so each label has its own column";
+        ReplaceInputText(root, promptArea, draftText);
+
+        // Dispatch keydown events while textarea is focused; none should trigger mail shortcuts.
+        foreach (var ch in new[] { "e", "c", "s", "u", "j", "k" })
+        {
+            var rawKey = new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Unknown, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(10), ch);
+            root.Input.DispatchKey(in rawKey, null);
+        }
+        PumpFrames(root);
+
+        Assert.False(host.State.IsComposeOpen);
+        Assert.Equal(initialInboxCount, (await host.Data.QueryThreadsAsync("in:inbox")).Count);
+
+        // Trigger a status toast banner insertion + data refresh above the drawer; draft must NOT be lost!
+        host.State.Notify("Background sync completed");
+        host.State.RaiseDataChanged();
+        await Task.Delay(50);
+        PumpFrames(root);
+
+        drawer = WalkAll(root)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-drawer", StringComparison.Ordinal));
+        promptArea = Walk(drawer).OfType<InputElement>().First();
+        Assert.Equal(draftText, promptArea.Value);
+        Assert.Equal(draftText, host.State.SculptorDraftPrompt);
+
+        // Header × Close button must exist and close the drawer cleanly.
+        var closeBtn = Walk(drawer)
+            .FirstOrDefault(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                                 && (e.TextContent ?? string.Empty).Contains("× Close", StringComparison.Ordinal));
+        Assert.NotNull(closeBtn);
+        root.Input.DispatchClick(closeBtn!);
+        PumpFrames(root);
+        Assert.False(host.State.IsSculptorOpen);
+
+        // Reopening restores the draft text.
+        host.State.ToggleSculptor(true);
+        PumpFrames(root);
+        drawer = WalkAll(root)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-drawer", StringComparison.Ordinal));
+        promptArea = Walk(drawer).OfType<InputElement>().First();
+        Assert.Equal(draftText, promptArea.Value);
+
+        // Apply a spec change, then click "Undo & Close" to revert the spec AND close the panel.
+        var editedYaml = host.State.ActiveSpecYaml.Replace("name: Classic Omamail", "name: Temp Sculpt", StringComparison.Ordinal);
+        Assert.True(host.State.ApplySpecYaml(editedYaml, "Temp sculpt", source: "ai-sculptor").IsValid);
+        PumpFrames(root);
+        Assert.Equal("Temp Sculpt", host.State.ActiveSpec.Metadata.Name);
+
+        var undoCloseBtn = Walk(drawer)
+            .FirstOrDefault(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                                 && string.Equals((e.TextContent ?? string.Empty).Trim(), "Undo & Close", StringComparison.Ordinal));
+        Assert.NotNull(undoCloseBtn);
+        Assert.False(undoCloseBtn!.IsDisabled);
+        root.Input.DispatchClick(undoCloseBtn);
+        PumpFrames(root);
+
+        Assert.Equal("Classic Omamail", host.State.ActiveSpec.Metadata.Name);
+        Assert.False(host.State.IsSculptorOpen);
+
+        // Escape closes the drawer even while the textarea has focus.
+        host.State.ToggleSculptor(true);
+        PumpFrames(root);
+        drawer = WalkAll(root)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-drawer", StringComparison.Ordinal));
+        promptArea = Walk(drawer).OfType<InputElement>().First();
+        promptArea.Focus();
+        var esc = new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Escape, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(20), "Escape");
+        root.Input.DispatchKey(in esc, null);
+        PumpFrames(root);
+        Assert.False(host.State.IsSculptorOpen);
+    }
+
+    [Fact]
+    public async Task KanbanBoardView_DynamicLabelSwimlanes_RendersColumnsAndOpensThreadInReader()
+    {
+        var (root, host) = MountShell();
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        var spec = Mailien.Specs.WorkspaceSpecCodec.DeserializeYaml(host.State.ActiveSpecYaml);
+        spec.Perspectives.Add(new Mailien.Specs.PerspectiveSpec
+        {
+            Id = "label-deck",
+            Title = "Label Deck",
+            Layout = new Mailien.Specs.LayoutNode
+            {
+                Type = "split",
+                Direction = "horizontal",
+                Children =
+                [
+                    new Mailien.Specs.LayoutNode
+                    {
+                        Component = "KanbanBoard",
+                        Ratio = 3,
+                        Props = new Dictionary<string, object?>(StringComparer.Ordinal)
+                        {
+                            ["title"] = "TweetDeck Labels",
+                            ["source"] = "labels",
+                            ["includeInbox"] = true,
+                            ["columnWidth"] = 280
+                        }
+                    },
+                    new Mailien.Specs.LayoutNode
+                    {
+                        Component = "ThreadReader",
+                        Ratio = 2,
+                        Props = new Dictionary<string, object?>(StringComparer.Ordinal)
+                        {
+                            ["showLenses"] = true
+                        }
+                    }
+                ]
+            }
+        });
+
+        var yaml = Mailien.Specs.WorkspaceSpecCodec.SerializeYaml(spec);
+        var validation = host.State.ApplySpecYaml(yaml, "Added TweetDeck label swimlanes", source: "ai-sculptor");
+        Assert.True(validation.IsValid);
+
+        // Auto-switched to the newly sculpted perspective!
+        Assert.Equal("label-deck", host.State.ActivePerspectiveId);
+
+        await Task.Delay(150);
+        PumpFrames(root);
+
+        var workspaceEl = Walk(root.RootElement)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-workspace", StringComparison.Ordinal));
+        var text = CollectText(workspaceEl);
+
+        Assert.Contains("TweetDeck Labels", text, StringComparison.Ordinal);
+        Assert.Contains("Outages", text, StringComparison.Ordinal);
+        Assert.Contains("GitHub", text, StringComparison.Ordinal);
+        Assert.Contains("PaperTrail", text, StringComparison.Ordinal);
+
+        var laneCols = Walk(workspaceEl)
+            .Where(e => (e.ClassName ?? string.Empty).Contains("mln-aw-kanban-col", StringComparison.Ordinal)
+                        && !(e.ClassName ?? string.Empty).Contains("mln-aw-kanban-col-", StringComparison.Ordinal))
+            .ToList();
+        Assert.True(laneCols.Count >= 5, $"Expected >= 5 swimlane columns, got {laneCols.Count}");
+
+        // Clicking a card in the GitHub swimlane opens that thread in the adjacent ThreadReader.
+        var ghCard = Walk(workspaceEl)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-thread-row", StringComparison.Ordinal)
+                        && (e.TextContent ?? string.Empty).Contains("PR #218", StringComparison.Ordinal));
+        root.Input.DispatchClick(ghCard);
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        Assert.Equal("th-gh-1", host.State.SelectedThreadId);
+        Assert.Contains("Merged #218", CollectText(workspaceEl), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task SculptorDrawer_InitialRender_ShowsConfiguredAiProviderImmediately()
+    {
+        var (root, host) = MountShell();
+        await Task.Delay(50);
+        PumpFrames(root);
+
+        Assert.NotNull(host.ConfigurableAi);
+        host.ConfigurableAi!.Configure(
+            new AiClientConfig(
+                Provider: AiProviderKind.Gemini,
+                Model: "gemini-2.5-flash",
+                BaseUrl: AiProviderDefaults.DefaultBaseUrl(AiProviderKind.Gemini),
+                Enabled: true,
+                HasApiKey: true),
+            "test-api-key");
+
+        // Open Sculptor cleanly with no draft prompt; initial Build() runs before OnMount()
+        // and must still display the configured AI provider immediately.
+        host.State.ToggleSculptor(true);
+        PumpFrames(root);
+
+        var drawer = WalkAll(root)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-drawer", StringComparison.Ordinal));
+        var drawerText = CollectText(drawer);
+
+        Assert.Contains("Google Gemini · gemini-2.5-flash", drawerText, StringComparison.Ordinal);
+        Assert.DoesNotContain("Not configured", drawerText, StringComparison.Ordinal);
+        Assert.DoesNotContain("Configure AI Client ->", drawerText, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task PackPickerDialog_SavesCurrentWorkspaceAsCustomPack_ReappliesAndDeletesIt()
+    {
+        var (root, host) = MountShell();
+        await Task.Delay(50);
+        PumpFrames(root);
+
+        // Start from Auto-Label Inbox and sculpt a TweetDeck perspective (exact user scenario).
+        Assert.True(host.State.SwitchStarterPack("auto-label-inbox"));
+        var sculpted = Mailien.Specs.WorkspaceSpecCodec.DeserializeYaml(host.State.ActiveSpecYaml);
+        sculpted.Perspectives.Add(new Mailien.Specs.PerspectiveSpec
+        {
+            Id = "tweetdeck",
+            Title = "TweetDeck",
+            Layout = new Mailien.Specs.LayoutNode
+            {
+                Component = "KanbanBoard",
+                Props = new Dictionary<string, object?>(StringComparer.Ordinal) { ["source"] = "labels" }
+            }
+        });
+        Assert.True(host.State.ApplySpec(sculpted, "Added TweetDeck view", source: "ai-sculptor").IsValid);
+        Assert.Equal("tweetdeck", host.State.ActivePerspectiveId);
+        PumpFrames(root);
+
+        // Open Sculptor and click "Save as Pack" -> opens PackPickerDialog defaulting to Current view only (TweetDeck).
+        host.State.ToggleSculptor(true);
+        PumpFrames(root);
+        var saveAsPackBtn = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Save as Pack", StringComparison.Ordinal));
+        root.Input.DispatchClick(saveAsPackBtn);
+        PumpFrames(root);
+
+        Assert.True(host.State.IsPackPickerOpen);
+        var dialogText = CollectAllText(root);
+        Assert.Contains("Save Current Workspace as Reusable Pack", dialogText, StringComparison.Ordinal);
+        Assert.Contains("Will save: 1 view (TweetDeck) · 0 rules · 0 lenses", dialogText, StringComparison.Ordinal);
+
+        var nameInput = WalkAll(root)
+            .OfType<InputElement>()
+            .First(e => (e.Placeholder ?? string.Empty).Contains("TweetDeck Labels", StringComparison.Ordinal));
+        Assert.Equal("TweetDeck", nameInput.Value);
+        Assert.Contains("overflow-hidden", nameInput.ClassName ?? string.Empty, StringComparison.Ordinal);
+
+        var savePackBtn = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Save Pack", StringComparison.Ordinal));
+        root.Input.DispatchClick(savePackBtn);
+        PumpFrames(root);
+
+        Assert.True(host.State.PackCatalog.TryGet("tweetdeck", out var savedPack));
+        Assert.NotNull(savedPack);
+        Assert.True(savedPack!.IsCustom);
+        Assert.Equal("tweetdeck", host.State.BaseSpec.Metadata.Slug);
+        Assert.Single(host.State.BaseSpec.Perspectives);
+        Assert.Equal("TweetDeck", host.State.BaseSpec.Perspectives[0].Title);
+        Assert.Empty(host.State.BaseSpec.Rules);
+        Assert.Contains("Custom", CollectAllText(root), StringComparison.Ordinal);
+
+        // Switch back to Classic Omamail, then delete the custom pack via Delete button.
+        Assert.True(host.State.SwitchStarterPack("classic-omamail"));
+        host.State.TogglePackPicker(true);
+        PumpFrames(root);
+
+        var deleteBtn = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Delete", StringComparison.Ordinal));
+        root.Input.DispatchClick(deleteBtn);
+        PumpFrames(root);
+
+        Assert.False(host.State.PackCatalog.TryGet("tweetdeck", out _));
     }
 }

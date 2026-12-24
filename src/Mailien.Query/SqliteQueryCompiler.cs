@@ -58,8 +58,17 @@ public static class SqliteQueryCompiler
         if (parsed.HasAttachment)
             where.Add("t.has_attachments = 1");
 
-        if (parsed.HasUnsubscribe)
-            where.Add("EXISTS (SELECT 1 FROM messages mu WHERE mu.thread_id = t.id AND mu.has_list_unsubscribe = 1)");
+        if (parsed.HasUnsubscribe is { } hasUnsub)
+        {
+            var unsubExpr = "EXISTS (SELECT 1 FROM messages mu WHERE mu.thread_id = t.id AND mu.has_list_unsubscribe = 1)";
+            where.Add(hasUnsub ? unsubExpr : $"NOT {unsubExpr}");
+        }
+
+        if (parsed.HasUserLabels is { } hasUserLabels)
+        {
+            var userLabelExpr = BuildUserLabelExistsSql("t.labels_json");
+            where.Add(hasUserLabels ? userLabelExpr : $"NOT {userLabelExpr}");
+        }
 
         if (parsed.SenderInContacts is { } inContacts)
         {
@@ -204,8 +213,14 @@ public static class SqliteQueryCompiler
         if (parsed.HasAttachment)
             where.Add("m.has_attachments = 1");
 
-        if (parsed.HasUnsubscribe)
-            where.Add("m.has_list_unsubscribe = 1");
+        if (parsed.HasUnsubscribe is { } hasUnsub)
+            where.Add(hasUnsub ? "m.has_list_unsubscribe = 1" : "m.has_list_unsubscribe = 0");
+
+        if (parsed.HasUserLabels is { } hasUserLabels)
+        {
+            var userLabelExpr = BuildUserLabelExistsSql("m.labels_json");
+            where.Add(hasUserLabels ? userLabelExpr : $"NOT {userLabelExpr}");
+        }
 
         if (parsed.SenderInContacts is { } inContacts)
         {
@@ -378,6 +393,9 @@ public static class SqliteQueryCompiler
         var pText = builder.Add(pred.RawValue);
         return $"(json_type({alias}.json_payload, {pathParam}) IS NOT NULL AND lower(CAST(json_extract({alias}.json_payload, {pathParam}) AS TEXT)) {opSql} lower({pText}))";
     }
+
+    private static string BuildUserLabelExistsSql(string labelsJsonColumn) =>
+        $"EXISTS (SELECT 1 FROM json_each({labelsJsonColumn}) AS je WHERE length(trim(je.value)) > 0 AND lower(trim(je.value)) NOT IN ('inbox','sent','draft','drafts','archive','trash','junk','spam','starred','important','unread','chat','snoozed','scheduled','all','notes','outbox','\\inbox','\\sent','\\draft','\\drafts','\\trash','\\junk','\\spam','\\starred','\\important','\\all','\\flagged') AND lower(trim(je.value)) NOT LIKE 'category\\_%' ESCAPE '\\' AND lower(trim(je.value)) NOT LIKE 'category:%')";
 
     private static string OpToSql(CompareOp op) => op switch
     {

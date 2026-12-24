@@ -5,6 +5,7 @@ using System.Linq;
 using System.Threading.Tasks;
 using AwAUI.Shadcn;
 using AwAUI.UI;
+using Mailien.Domain;
 using Mailien.Intelligence;
 using Mailien.Specs;
 using Mailien.UI.Services;
@@ -102,7 +103,7 @@ public sealed class ScopeTreeView : MailienWidgetBase
             {
                 var active = string.Equals(host.State.SearchQuery, scope.Query, StringComparison.OrdinalIgnoreCase)
                              || (string.IsNullOrWhiteSpace(host.State.SearchQuery) && string.Equals(scope.Query, "in:inbox", StringComparison.OrdinalIgnoreCase));
-                var rowChildren = new List<Node> { new UIText(scope.Label) };
+                var rowChildren = new List<Node> { UiHelpers.Label(scope.Label, "mln-aw-scope-label") };
                 if (showCounts && scope.UnreadCount > 0)
                     rowChildren.Add(UiHelpers.Chip(scope.UnreadCount.ToString(CultureInfo.InvariantCulture), BadgeVariant.Secondary));
 
@@ -218,15 +219,25 @@ public sealed class QueryThreadListView : MailienWidgetBase
                     UiHelpers.Label(thread.Snippet, "mln-aw-thread-snippet")
                 };
 
-                if (ShowChips && (thread.Chips.Count > 0 || thread.LocalScamScore >= 25 || thread.HasAttachments))
+                var userLabels = thread.Labels
+                    .Where(UserLabelResolver.IsUserLabel)
+                    .Distinct(StringComparer.OrdinalIgnoreCase)
+                    .ToList();
+
+                if (userLabels.Count > 0 || (ShowChips && (thread.Chips.Count > 0 || thread.LocalScamScore >= 25 || thread.HasAttachments)))
                 {
                     var chips = new List<Node>();
-                    foreach (var chip in thread.Chips)
-                        chips.Add(UiHelpers.Chip(chip, BadgeVariant.Secondary));
-                    if (thread.LocalScamScore >= 25)
-                        chips.Add(UiHelpers.Chip($"Risk {thread.LocalScamScore}", BadgeVariant.Destructive));
-                    if (thread.HasAttachments)
-                        chips.Add(UiHelpers.Chip("Attachment", BadgeVariant.Outline));
+                    foreach (var lbl in userLabels)
+                        chips.Add(UiHelpers.Chip(lbl, BadgeVariant.Outline, "mln-aw-label-chip"));
+                    if (ShowChips)
+                    {
+                        foreach (var chip in thread.Chips)
+                            chips.Add(UiHelpers.Chip(chip, BadgeVariant.Secondary));
+                        if (thread.LocalScamScore >= 25)
+                            chips.Add(UiHelpers.Chip($"Risk {thread.LocalScamScore}", BadgeVariant.Destructive));
+                        if (thread.HasAttachments)
+                            chips.Add(UiHelpers.Chip("Attachment", BadgeVariant.Outline));
+                    }
                     rowChildren.Add(UiHelpers.Box("mln-aw-tag-row", chips));
                 }
 
@@ -427,6 +438,18 @@ public sealed class ThreadReaderView : MailienWidgetBase
                 UiHelpers.Btn("Trash", () => _ = ThreadActionAsync(host, threadId, "trash"), ButtonVariant.Destructive))
         };
 
+        var threadUserLabels = _messages
+            .SelectMany(m => m.Labels)
+            .Where(UserLabelResolver.IsUserLabel)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(l => l, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (threadUserLabels.Count > 0)
+        {
+            body.Add(UiHelpers.Box("mln-aw-tag-row",
+                threadUserLabels.Select(lbl => (Node)UiHelpers.Chip(lbl, BadgeVariant.Secondary, "mln-aw-label-chip")).ToList()));
+        }
+
         foreach (var card in _lensCards)
         {
             var cls = card.Severity switch
@@ -462,7 +485,7 @@ public sealed class ThreadReaderView : MailienWidgetBase
         {
             var mode = _viewModeByMessageId.TryGetValue(msg.Id, out var savedMode)
                 ? savedMode
-                : EmailViewMode.Starling;
+                : EmailViewMode.Native;
             var headActions = new List<Node>();
             if (msg.HasHtmlBody)
             {
@@ -612,10 +635,24 @@ public sealed class ThreadReaderView : MailienWidgetBase
     private async Task RunLensActionAsync(MailienAwAuiHost host, UiLensCardView card, CardActionSpec action)
     {
         var res = await host.Data.ExecuteLensCardActionAsync(card, action.Action, action.Params).ConfigureAwait(false);
+        var ok = res.Ok;
+        var message = res.Message;
+
+        if (!string.IsNullOrEmpty(res.ClipboardText))
+        {
+            if (!DesktopClipboard.TryCopyText(res.ClipboardText, out var clipErr))
+            {
+                ok = false;
+                message = string.IsNullOrWhiteSpace(clipErr)
+                    ? "Could not write to system clipboard."
+                    : $"Clipboard copy failed: {clipErr}";
+            }
+        }
+
         MailienAwAuiHost.PostToUi(Root, () =>
         {
             host.State.RaiseDataChanged();
-            host.ShowToast(action.Label, res.Message, ToastVariant.Success);
+            host.ShowToast(action.Label, message, ok ? ToastVariant.Success : ToastVariant.Error);
         });
     }
 }
@@ -761,18 +798,30 @@ public sealed class CorrespondentDossierView : MailienWidgetBase
 public sealed class KanbanBoardView : MailienWidgetBase
 {
     private MailienAwAuiHost? _host;
-    private List<(string Title, IReadOnlyList<UiThreadSummary> Threads)> _columns = [];
+    private List<(string Title, string Query, IReadOnlyList<UiThreadSummary> Threads)> _columns = [];
+    private string? _lastSearchQuery;
+
+    private string BoardTitle => WidgetHelpers.GetString(Props, "title",
+        WidgetHelpers.IsLabelSourceKanban(Props) ? "Label Swimlanes" : "Kanban Board");
+    private string Sort => WidgetHelpers.GetString(Props, "sort", "date_desc");
+    private bool ShowChips => WidgetHelpers.GetBool(Props, "showChips", true);
+    private int ColumnWidth => Math.Clamp(WidgetHelpers.GetInt(Props, "columnWidth", 290), 220, 560);
 
     protected override void OnMount()
     {
         _host = Use<MailienAwAuiHost>();
+        _host.State.Changed += OnStateChanged;
         _host.State.DataChanged += OnDataChanged;
         _ = LoadAsync(_host);
     }
 
     protected override void OnUnmount()
     {
-        if (_host is not null) _host.State.DataChanged -= OnDataChanged;
+        if (_host is not null)
+        {
+            _host.State.Changed -= OnStateChanged;
+            _host.State.DataChanged -= OnDataChanged;
+        }
     }
 
     protected override void OnPropsUpdated()
@@ -780,35 +829,138 @@ public sealed class KanbanBoardView : MailienWidgetBase
         if (_host is not null) _ = LoadAsync(_host);
     }
 
+    private void OnStateChanged()
+    {
+        if (_host is null)
+            return;
+        var currentSearch = _host.State.SearchQuery ?? string.Empty;
+        if (!string.Equals(_lastSearchQuery, currentSearch, StringComparison.Ordinal))
+            _ = LoadAsync(_host);
+        else
+            MailienAwAuiHost.PostToUi(Root, Invalidate);
+    }
+
     private void OnDataChanged() { if (_host is not null) _ = LoadAsync(_host); }
 
     private async Task LoadAsync(MailienAwAuiHost host)
     {
-        var configs = WidgetHelpers.GetKanbanColumns(Props);
-        var cols = new List<(string Title, IReadOnlyList<UiThreadSummary> Threads)>(configs.Count);
+        IReadOnlyList<string>? availableLabels = null;
+        if (WidgetHelpers.IsLabelSourceKanban(Props))
+        {
+            var scopes = await host.Data.GetScopesAsync().ConfigureAwait(false);
+            availableLabels = scopes
+                .Where(s => string.Equals(s.Group, "Labels", StringComparison.OrdinalIgnoreCase))
+                .Select(s => s.Label)
+                .ToList();
+        }
+
+        var search = (host.State.SearchQuery ?? string.Empty).Trim();
+        _lastSearchQuery = search;
+
+        var configs = WidgetHelpers.ResolveKanbanColumns(Props, availableLabels);
+        var cols = new List<(string Title, string Query, IReadOnlyList<UiThreadSummary> Threads)>(configs.Count);
         foreach (var cfg in configs)
-            cols.Add((cfg.Title, await host.Data.QueryThreadsAsync(cfg.Query).ConfigureAwait(false)));
+        {
+            var effectiveQuery = string.IsNullOrEmpty(search)
+                ? cfg.Query
+                : $"{cfg.Query} {search}";
+            var threads = await host.Data.QueryThreadsAsync(effectiveQuery, Sort).ConfigureAwait(false);
+            cols.Add((cfg.Title, cfg.Query, threads));
+        }
+
         _columns = cols;
+        if (host.State.SelectedThreadId is null)
+        {
+            var firstThread = cols.SelectMany(c => c.Threads).FirstOrDefault();
+            if (firstThread is not null)
+            {
+                MailienAwAuiHost.PostToUi(Root, () => host.State.SelectThread(firstThread.Id));
+                return;
+            }
+        }
+
         MailienAwAuiHost.PostToUi(Root, Invalidate);
     }
 
     protected override Node Build()
     {
         var host = _host ?? Use<MailienAwAuiHost>();
-        var cols = _columns.Select(col => (Node)UiHelpers.Box("mln-aw-kanban-col",
-            UiHelpers.Box("mln-aw-thread-top",
-                UiHelpers.Label(col.Title, "mln-aw-thread-sender"),
-                UiHelpers.Chip(col.Threads.Count.ToString(CultureInfo.InvariantCulture), BadgeVariant.Secondary)),
-            UiHelpers.Box("mln-aw-col", col.Threads.Select(t => (Node)new Div
+        var colWidth = ColumnWidth;
+        var colStyle = $"flex: 1 0 {colWidth}px; min-width: {colWidth}px;";
+        var cols = new List<Node>(_columns.Count);
+
+        foreach (var col in _columns)
+        {
+            var unreadCount = col.Threads.Sum(t => t.UnreadCount);
+            var headerBadges = new List<Node>();
+            if (unreadCount > 0)
+                headerBadges.Add(UiHelpers.Chip($"{unreadCount} new", BadgeVariant.Default));
+            headerBadges.Add(UiHelpers.Chip(col.Threads.Count.ToString(CultureInfo.InvariantCulture), BadgeVariant.Secondary));
+
+            var cardNodes = new List<Node>();
+            if (col.Threads.Count == 0)
             {
-                Class = "mln-aw-thread-row",
-                OnClick = _ => host.State.SelectThread(t.Id),
-                Children = [UiHelpers.Label(t.Subject, "mln-aw-thread-subject"), UiHelpers.Label(t.SenderName, "mln-aw-muted")]
-            }).ToList()))).ToList();
+                cardNodes.Add(UiHelpers.Box("mln-aw-empty", new UIText("No matching threads.")));
+            }
+            else
+            {
+                foreach (var t in col.Threads)
+                {
+                    var selected = string.Equals(t.Id, host.State.SelectedThreadId, StringComparison.Ordinal);
+                    var unread = t.UnreadCount > 0;
+                    var cardChildren = new List<Node>
+                    {
+                        UiHelpers.Box("mln-aw-thread-top",
+                            UiHelpers.Label(t.SenderName, "mln-aw-thread-sender"),
+                            UiHelpers.Label(UiHelpers.FormatRelativeTime(t.LastMessageAt), "mln-aw-thread-time")),
+                        UiHelpers.Box("mln-aw-row",
+                            t.IsStarred ? UiHelpers.Label("★", "mln-aw-star") : UiHelpers.Box(),
+                            UiHelpers.Label(t.Subject, unread ? "mln-aw-thread-subject unread" : "mln-aw-thread-subject")),
+                        UiHelpers.Label(t.Snippet, "mln-aw-thread-snippet")
+                    };
+
+                    if (ShowChips && (t.Chips.Count > 0 || t.LocalScamScore >= 25 || t.HasAttachments))
+                    {
+                        var chips = new List<Node>();
+                        foreach (var chip in t.Chips)
+                            chips.Add(UiHelpers.Chip(chip, BadgeVariant.Secondary));
+                        if (t.LocalScamScore >= 25)
+                            chips.Add(UiHelpers.Chip($"Risk {t.LocalScamScore}", BadgeVariant.Destructive));
+                        if (t.HasAttachments)
+                            chips.Add(UiHelpers.Chip("Attachment", BadgeVariant.Outline));
+                        cardChildren.Add(UiHelpers.Box("mln-aw-tag-row", chips));
+                    }
+
+                    cardNodes.Add(new Div
+                    {
+                        Key = $"{col.Title}:{t.Id}",
+                        Class = selected ? "mln-aw-thread-row selected" : "mln-aw-thread-row",
+                        OnClick = _ => host.State.SelectThread(t.Id),
+                        Children = new NodeList(cardChildren)
+                    });
+                }
+            }
+
+            cols.Add(new Div
+            {
+                Key = $"col:{col.Title}",
+                Class = "mln-aw-kanban-col",
+                Style = colStyle,
+                Children =
+                [
+                    UiHelpers.Box("mln-aw-kanban-col-head",
+                        UiHelpers.Label(col.Title, "mln-aw-thread-sender"),
+                        UiHelpers.Box("mln-aw-row", headerBadges)),
+                    UiHelpers.Box("mln-aw-kanban-col-body", cardNodes)
+                ]
+            });
+        }
 
         return UiHelpers.Box("mln-aw-pane",
-            UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Kanban Board")),
-            UiHelpers.Box("mln-aw-pane-body", UiHelpers.Box("mln-aw-kanban-row", cols)));
+            UiHelpers.Box("mln-aw-pane-header",
+                UiHelpers.Label(BoardTitle),
+                UiHelpers.Label($"{_columns.Count} lanes", "mln-aw-muted")),
+            UiHelpers.Box("mln-aw-kanban-body", cols));
     }
 }
 

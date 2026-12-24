@@ -232,6 +232,11 @@ public sealed class IntelligenceTests
         Assert.Equal("214", newsRes.Fields["issue"]);
         Assert.Equal("weekly", newsRes.Fields["cadence_hint"]);
 
+        // Transactional email with footer "unsubscribe"/"manage preferences" but NO List-Unsubscribe header must NOT trigger Newsletter card
+        var transactionalMsg = MakeMsg(id: "tx1", fromEmail: "billing@flywire.com", subject: "Payment Receipt", body: "Thank you for your payment. Manage preferences or unsubscribe from reminders.", hasUnsub: false);
+        var txRes = await runtime.EvaluateAsync(BuiltInLenses.Newsletter.SpecYaml, transactionalMsg);
+        Assert.False(txRes.Matched);
+
         // Every first-party lens emits valid YAML that users can Inspect & Fork into any workspace!
         foreach (var builtIn in BuiltInLenses.All)
         {

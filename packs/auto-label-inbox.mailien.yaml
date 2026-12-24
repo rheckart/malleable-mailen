@@ -1,0 +1,149 @@
+specVersion: 1
+metadata:
+  name: Auto-Label Inbox (Gemini Decision 2)
+  slug: auto-label-inbox
+  description: Keeps all emails in Inbox and classifies unlabeled messages into your existing Gmail & Fastmail user labels using Gemini Decision 2 with fallback to your configured AI client.
+  version: 1.0.0
+  author: Mailien
+  tags:
+    - starter
+    - labels
+    - gemini-decision-2
+    - inbox
+    - aot-safe
+theme:
+  source: omarchy
+  density: comfortable
+  fontScale: 1.0
+perspectives:
+  - id: inbox
+    title: Inbox
+    icon: inbox
+    shortcut: Ctrl+1
+    layout:
+      type: split
+      direction: horizontal
+      children:
+        - component: ScopeTree
+          minWidth: 180
+          ratio: 1
+          props:
+            showUnreadCounts: true
+            showPerspectives: true
+        - component: QueryThreadList
+          minWidth: 280
+          ratio: 2
+          props:
+            query: in:inbox
+            title: Inbox
+            showChips: true
+        - component: ThreadReader
+          minWidth: 360
+          ratio: 4
+          props:
+            showLenses: true
+            remoteImages: block
+    mobileLayout:
+      type: stack
+      children:
+        - component: QueryThreadList
+          props:
+            query: in:inbox
+            showChips: true
+  - id: unlabeled
+    title: Unlabeled
+    icon: tag
+    shortcut: Ctrl+2
+    layout:
+      type: split
+      direction: horizontal
+      children:
+        - component: ScopeTree
+          minWidth: 180
+          ratio: 1
+          props:
+            showUnreadCounts: true
+        - component: QueryThreadList
+          minWidth: 280
+          ratio: 2
+          props:
+            query: in:inbox -has:userlabels
+            title: Unlabeled Inbox
+            showChips: true
+        - component: ThreadReader
+          minWidth: 360
+          ratio: 4
+          props:
+            showLenses: true
+            remoteImages: block
+  - id: auto-label-log
+    title: Label Log
+    icon: list
+    shortcut: Ctrl+3
+    layout:
+      type: split
+      direction: horizontal
+      children:
+        - component: AnnotationTable
+          minWidth: 320
+          ratio: 3
+          props:
+            namespace: mailien.auto_label
+            columns:
+              - status
+              - label
+              - stage
+              - confidence
+              - model
+        - component: ThreadReader
+          minWidth: 320
+          ratio: 3
+          props:
+            showLenses: true
+keymaps:
+  - keys: j
+    context: mail
+    description: Next conversation
+    actions: [select_next]
+  - keys: k
+    context: mail
+    description: Previous conversation
+    actions: [select_prev]
+  - keys: s
+    context: mail
+    description: Toggle star
+    actions: [toggle_star]
+  - keys: u
+    context: mail
+    description: Toggle unread
+    actions: [toggle_read]
+  - keys: c
+    description: Compose new message
+    actions: [open_compose]
+  - keys: Ctrl+K
+    description: Open AI Workspace Sculptor
+    actions: [open_sculptor]
+rules:
+  - id: auto-classify-inbox
+    name: Auto-label unlabeled Inbox mail (Gemini Decision 2 + AI fallback)
+    enabled: true
+    on: message.received
+    runOn: both
+    schedule: "0 * * * *"
+    when:
+      query: in:inbox
+      hasUserLabels: false
+    then:
+      - type: classify_labels
+        params:
+          decisionModel: gemini-decision-2
+          confidenceThreshold: 0.7
+          fallbackToChatClient: true
+          onlyExistingUserLabels: true
+          keepInInbox: true
+          maxPerAccountPerRun: 25
+          silent: true
+declaredCapabilities:
+  - read:mail
+  - write:annotations
+  - write:mail_state

@@ -33,7 +33,8 @@ public sealed class ParsedQuery
     public List<string> SubjectTerms { get; } = [];
     public List<string> Labels { get; } = [];
     public bool HasAttachment { get; set; }
-    public bool HasUnsubscribe { get; set; }
+    public bool? HasUnsubscribe { get; set; }
+    public bool? HasUserLabels { get; set; }
     public bool? SenderInContacts { get; set; }
     public List<NumericComparison> DomainAgeDays { get; } = [];
     public List<NumericComparison> ScamScores { get; } = [];

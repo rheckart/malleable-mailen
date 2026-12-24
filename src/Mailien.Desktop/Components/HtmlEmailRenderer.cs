@@ -76,7 +76,7 @@ public sealed class HtmlEmailView : Component
         };
     }
 
-    private List<Node> RenderNodeList(IReadOnlyList<HtmlEmailNode> nodes)
+    private List<Node> RenderNodeList(IReadOnlyList<HtmlEmailNode> nodes, HtmlStyleInfo? parentStyle = null)
     {
         var output = new List<Node>();
         var inlineBuffer = new List<HtmlEmailNode>();
@@ -91,7 +91,7 @@ public sealed class HtmlEmailView : Component
                 n is HtmlLinkNode or HtmlImageNode
                 || (n is HtmlTextRunNode r && !string.IsNullOrWhiteSpace(r.Text)));
             if (hasVisible)
-                output.Add(BuildParagraphFromInline(inlineBuffer));
+                output.Add(BuildParagraphFromInline(inlineBuffer, parentStyle));
             inlineBuffer.Clear();
         }
 
@@ -122,7 +122,7 @@ public sealed class HtmlEmailView : Component
                 var div = new Div
                 {
                     Class = "mln-aw-html-block",
-                    Children = new NodeList(RenderNodeList(c.Children))
+                    Children = new NodeList(RenderNodeList(c.Children, c.Style))
                 };
                 var css = BuildBlockStyle(c.Style, PaperSurface);
                 if (css.Length > 0)
@@ -222,6 +222,10 @@ public sealed class HtmlEmailView : Component
 
             case HtmlTableNode table:
             {
+                var tableClass = table.IsDataTable ? "mln-aw-html-table" : "mln-aw-html-layout-table";
+                var rowClass = table.IsDataTable ? "mln-aw-html-tr" : "mln-aw-html-layout-tr";
+                var tdClass = table.IsDataTable ? "mln-aw-html-td" : "mln-aw-html-layout-td";
+
                 var rowNodes = new List<Node>(table.Rows.Count);
                 foreach (var row in table.Rows)
                 {
@@ -230,10 +234,10 @@ public sealed class HtmlEmailView : Component
                     {
                         var cellDiv = new Div
                         {
-                            Class = cell.IsHeader ? "mln-aw-html-th" : "mln-aw-html-td",
-                            Children = new NodeList(RenderNodeList(cell.Children))
+                            Class = cell.IsHeader ? "mln-aw-html-th" : tdClass,
+                            Children = new NodeList(RenderNodeList(cell.Children, cell.Style))
                         };
-                        var cellStyle = BuildCellStyle(cell.Style, cell.ColSpan, PaperSurface);
+                        var cellStyle = BuildCellStyle(cell, table.IsDataTable, row.Cells.Count, PaperSurface);
                         if (cellStyle.Length > 0)
                             cellDiv.Style = cellStyle;
                         cellNodes.Add(cellDiv);
@@ -241,16 +245,20 @@ public sealed class HtmlEmailView : Component
 
                     rowNodes.Add(new Div
                     {
-                        Class = "mln-aw-html-tr",
+                        Class = rowClass,
                         Children = new NodeList(cellNodes)
                     });
                 }
 
-                return new Div
+                var tableDiv = new Div
                 {
-                    Class = "mln-aw-html-table",
+                    Class = tableClass,
                     Children = new NodeList(rowNodes)
                 };
+                var tableCss = BuildBlockStyle(table.Style, PaperSurface);
+                if (tableCss.Length > 0)
+                    tableDiv.Style = tableCss;
+                return tableDiv;
             }
 
             case HtmlImageNode img:
@@ -274,9 +282,9 @@ public sealed class HtmlEmailView : Component
     {
         if (children.All(IsInlineNode))
         {
-            var p = BuildParagraphFromInline(children);
+            var p = BuildParagraphFromInline(children, style);
             p.Class = className;
-            var blockCss = BuildBlockStyle(style, PaperSurface);
+            var blockCss = BuildBlockStyle(style, PaperSurface) + BuildParagraphTypographyStyle(children, style);
             if (blockCss.Length > 0)
                 p.Style = blockCss;
             return p;
@@ -285,7 +293,7 @@ public sealed class HtmlEmailView : Component
         var container = new Div
         {
             Class = className,
-            Children = new NodeList(RenderNodeList(children))
+            Children = new NodeList(RenderNodeList(children, style))
         };
         var css = BuildBlockStyle(style, PaperSurface);
         if (css.Length > 0)
@@ -293,17 +301,77 @@ public sealed class HtmlEmailView : Component
         return container;
     }
 
-    private Paragraph BuildParagraphFromInline(IReadOnlyList<HtmlEmailNode> nodes)
+    private Paragraph BuildParagraphFromInline(IReadOnlyList<HtmlEmailNode> nodes, HtmlStyleInfo? parentStyle = null)
     {
         var inlines = new List<Node>();
         foreach (var node in nodes)
             AppendInlineNode(inlines, node);
 
-        return new Paragraph
+        var p = new Paragraph
         {
             Class = "mln-aw-html-p",
             Children = new NodeList(inlines)
         };
+
+        var sb = new StringBuilder();
+        var align = parentStyle?.TextAlign ?? FindInlineTextAlign(nodes);
+        if (!string.IsNullOrWhiteSpace(align))
+            sb.Append("text-align:").Append(align).Append(';');
+        sb.Append(BuildParagraphTypographyStyle(nodes, parentStyle));
+        if (sb.Length > 0)
+            p.Style = sb.ToString();
+        return p;
+    }
+
+    private static string? FindInlineTextAlign(IReadOnlyList<HtmlEmailNode> nodes)
+    {
+        foreach (var node in nodes)
+        {
+            var align = node switch
+            {
+                HtmlTextRunNode r when !string.IsNullOrWhiteSpace(r.Text) => r.Style.TextAlign,
+                HtmlLinkNode l => l.Style.TextAlign ?? FindInlineTextAlign(l.Children),
+                HtmlContainerNode c => c.Style.TextAlign ?? FindInlineTextAlign(c.Children),
+                _ => null
+            };
+            if (!string.IsNullOrWhiteSpace(align))
+                return align;
+        }
+        return null;
+    }
+
+    private static string BuildParagraphTypographyStyle(IReadOnlyList<HtmlEmailNode> nodes, HtmlStyleInfo? parentStyle)
+    {
+        var maxFont = parentStyle?.FontSizePx ?? 0;
+        CollectMaxFontSize(nodes, ref maxFont);
+        if (maxFont < 18)
+            return string.Empty;
+
+        var lh = maxFont >= 24 ? "1.22" : "1.3";
+        return $"font-size:{Math.Round(maxFont, 1).ToString(CultureInfo.InvariantCulture)}px;line-height:{lh};";
+    }
+
+    private static void CollectMaxFontSize(IReadOnlyList<HtmlEmailNode> nodes, ref double maxFont)
+    {
+        foreach (var node in nodes)
+        {
+            switch (node)
+            {
+                case HtmlTextRunNode r when !string.IsNullOrWhiteSpace(r.Text) && r.Style.FontSizePx is { } px && px > maxFont:
+                    maxFont = px;
+                    break;
+                case HtmlLinkNode l:
+                    if (l.Style.FontSizePx is { } lpx && lpx > maxFont)
+                        maxFont = lpx;
+                    CollectMaxFontSize(l.Children, ref maxFont);
+                    break;
+                case HtmlContainerNode c:
+                    if (c.Style.FontSizePx is { } cpx && cpx > maxFont)
+                        maxFont = cpx;
+                    CollectMaxFontSize(c.Children, ref maxFont);
+                    break;
+            }
+        }
     }
 
     private void AppendInlineNode(List<Node> target, HtmlEmailNode node)
@@ -361,16 +429,19 @@ public sealed class HtmlEmailView : Component
     {
         if (IsInlineOnly(link.Children))
         {
-            var p = BuildParagraphFromInline([link]);
-            return p;
+            return BuildParagraphFromInline([link], link.Style);
         }
 
-        return new Div
+        var div = new Div
         {
-            Class = "mln-aw-html-link",
+            Class = "mln-aw-html-link-block",
             OnClick = _ => OnOpenLink?.Invoke(link.Href),
-            Children = new NodeList(RenderNodeList(link.Children))
+            Children = new NodeList(RenderNodeList(link.Children, link.Style))
         };
+        var css = BuildBlockStyle(link.Style, PaperSurface);
+        if (css.Length > 0)
+            div.Style = css;
+        return div;
     }
 
     private Node? RenderImage(HtmlImageNode img)
@@ -384,10 +455,10 @@ public sealed class HtmlEmailView : Component
         if (img.Src.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)
             && !img.Src.StartsWith("data:image/svg", StringComparison.OrdinalIgnoreCase))
         {
-            var dataSource = TryDecodeDataImage(img.Src);
-            return dataSource is null
+            var decoded = TryDecodeDataImage(img.Src);
+            return decoded is null
                 ? BuildImagePlaceholder(img.Alt, "Image")
-                : BuildImageNode(dataSource, img);
+                : BuildImageNode(decoded.Value.Source, img, decoded.Value.Width, decoded.Value.Height);
         }
 
         if (img.Src.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
@@ -399,7 +470,7 @@ public sealed class HtmlEmailView : Component
 
             var state = loader.TryGet(img.Src);
             if (state.Succeeded && state.Source is not null)
-                return BuildImageNode(state.Source, img);
+                return BuildImageNode(state.Source, img, state.NaturalWidth, state.NaturalHeight);
 
             if (!state.IsCompleted)
             {
@@ -437,7 +508,7 @@ public sealed class HtmlEmailView : Component
         };
     }
 
-    private static Image BuildImageNode(ImageSource source, HtmlImageNode img)
+    private static Image BuildImageNode(ImageSource source, HtmlImageNode img, int naturalWidth, int naturalHeight)
     {
         var node = new Image
         {
@@ -446,19 +517,73 @@ public sealed class HtmlEmailView : Component
             Class = "mln-aw-html-img"
         };
 
-        if (img.Width is > 0 && img.Height is > 0 && img.Width <= 64 && img.Height <= 64)
+        var hasNatural = naturalWidth > 0 && naturalHeight > 0;
+        var sb = new StringBuilder("object-fit:contain;");
+        if (img.Style.CenterBox || string.Equals(img.Style.TextAlign, "center", StringComparison.OrdinalIgnoreCase))
+            sb.Append("align-self:center;");
+        else if (string.Equals(img.Style.TextAlign, "right", StringComparison.OrdinalIgnoreCase))
+            sb.Append("align-self:flex-end;");
+        else
+            sb.Append("align-self:flex-start;");
+
+        if (img.Width is > 0 && img.Height is > 0 && img.Width <= 200 && img.Height <= 200)
         {
-            node.Style = $"max-width:100%;width:{img.Width.Value}px;height:{img.Height.Value}px;";
+            sb.Append("width:").Append(img.Width.Value.ToString(CultureInfo.InvariantCulture))
+              .Append("px;height:").Append(img.Height.Value.ToString(CultureInfo.InvariantCulture))
+              .Append("px;max-width:100%;");
         }
-        else if (img.Width is > 0 and <= 480)
+        else if (img.Width is > 0 and <= 680)
         {
-            node.Style = $"max-width:100%;width:{img.Width.Value}px;height:auto;";
+            sb.Append("width:").Append(img.Width.Value.ToString(CultureInfo.InvariantCulture))
+              .Append("px;max-width:100%;height:auto;");
+            if (hasNatural)
+                sb.Append("aspect-ratio:").Append(naturalWidth.ToString(CultureInfo.InvariantCulture))
+                  .Append('/').Append(naturalHeight.ToString(CultureInfo.InvariantCulture)).Append(';');
+        }
+        else if (img.Height is > 0 and <= 400)
+        {
+            if (hasNatural)
+            {
+                var scaledW = Math.Max(1, (int)Math.Round(img.Height.Value * ((double)naturalWidth / naturalHeight)));
+                sb.Append("width:").Append(scaledW.ToString(CultureInfo.InvariantCulture))
+                  .Append("px;max-width:100%;height:auto;aspect-ratio:")
+                  .Append(naturalWidth.ToString(CultureInfo.InvariantCulture)).Append('/')
+                  .Append(naturalHeight.ToString(CultureInfo.InvariantCulture)).Append(';');
+            }
+            else
+            {
+                sb.Append("width:auto;max-width:100%;height:")
+                  .Append(img.Height.Value.ToString(CultureInfo.InvariantCulture)).Append("px;");
+            }
+        }
+        else if (hasNatural)
+        {
+            // Explicit aspect-ratio ensures AwAUI recomputes height proportionally when wide/high-DPI
+            // product photos (e.g. 1200x1200) are constrained into narrower email columns.
+            if (naturalWidth <= 260)
+            {
+                sb.Append("width:").Append(naturalWidth.ToString(CultureInfo.InvariantCulture))
+                  .Append("px;max-width:100%;height:auto;");
+            }
+            else
+            {
+                sb.Append("width:100%;max-width:")
+                  .Append(Math.Min(naturalWidth, 720).ToString(CultureInfo.InvariantCulture))
+                  .Append("px;height:auto;");
+            }
+            sb.Append("aspect-ratio:").Append(naturalWidth.ToString(CultureInfo.InvariantCulture))
+              .Append('/').Append(naturalHeight.ToString(CultureInfo.InvariantCulture)).Append(';');
+        }
+        else
+        {
+            sb.Append("width:100%;max-width:100%;height:auto;");
         }
 
+        node.Style = sb.ToString();
         return node;
     }
 
-    private static ImageSource? TryDecodeDataImage(string dataUri)
+    private static (ImageSource Source, int Width, int Height)? TryDecodeDataImage(string dataUri)
     {
         var comma = dataUri.IndexOf(',');
         if (comma <= 0)
@@ -474,7 +599,8 @@ public sealed class HtmlEmailView : Component
             if (bytes.Length == 0 || ImageDecoder.DetectFormat(bytes) == ImageFormat.Unknown)
                 return null;
             var hash = Convert.ToHexString(SHA256.HashData(bytes));
-            return ImageSource.FromBytes(bytes, $"email-img-{hash}");
+            EmailImageLoader.TryReadImageDimensions(bytes, out var w, out var h);
+            return (ImageSource.FromBytes(bytes, $"email-img-{hash}"), w, h);
         }
         catch (FormatException)
         {
@@ -515,7 +641,11 @@ public sealed class HtmlEmailView : Component
         if (style.Monospace)
             sb.Append("font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;");
         if (style.FontSizePx is { } px)
+        {
             sb.Append("font-size:").Append(Math.Round(px, 1).ToString(CultureInfo.InvariantCulture)).Append("px;");
+            if (px >= 22)
+                sb.Append("line-height:1.25;");
+        }
         return sb.ToString();
     }
 
@@ -524,16 +654,44 @@ public sealed class HtmlEmailView : Component
         var sb = new StringBuilder();
         if (paperSurface && !string.IsNullOrWhiteSpace(style.BackgroundColor))
             sb.Append("background-color:").Append(style.BackgroundColor).Append(';');
+        if (style.HasPadding)
+        {
+            sb.Append("padding:")
+              .Append((style.PaddingTopPx ?? 0).ToString(CultureInfo.InvariantCulture)).Append("px ")
+              .Append((style.PaddingRightPx ?? 0).ToString(CultureInfo.InvariantCulture)).Append("px ")
+              .Append((style.PaddingBottomPx ?? 0).ToString(CultureInfo.InvariantCulture)).Append("px ")
+              .Append((style.PaddingLeftPx ?? 0).ToString(CultureInfo.InvariantCulture)).Append("px;");
+        }
+        if (style.BorderRadiusPx is > 0)
+            sb.Append("border-radius:").Append(style.BorderRadiusPx.Value.ToString(CultureInfo.InvariantCulture)).Append("px;");
+        if (style.MaxWidthPx is > 0)
+            sb.Append("max-width:").Append(style.MaxWidthPx.Value.ToString(CultureInfo.InvariantCulture)).Append("px;");
+        if (style.CenterBox)
+            sb.Append("align-self:center;");
         if (!string.IsNullOrWhiteSpace(style.TextAlign))
+        {
             sb.Append("text-align:").Append(style.TextAlign).Append(';');
+            if (string.Equals(style.TextAlign, "center", StringComparison.OrdinalIgnoreCase))
+                sb.Append("align-items:center;");
+            else if (string.Equals(style.TextAlign, "right", StringComparison.OrdinalIgnoreCase))
+                sb.Append("align-items:flex-end;");
+            else if (string.Equals(style.TextAlign, "left", StringComparison.OrdinalIgnoreCase))
+                sb.Append("align-items:flex-start;");
+        }
         return sb.ToString();
     }
 
-    private static string BuildCellStyle(HtmlStyleInfo style, int colSpan, bool paperSurface)
+    private static string BuildCellStyle(HtmlTableCellNode cell, bool isDataTable, int rowCellCount, bool paperSurface)
     {
-        var sb = new StringBuilder(BuildBlockStyle(style, paperSurface));
-        if (colSpan > 1)
-            sb.Append("flex:").Append(colSpan.ToString(CultureInfo.InvariantCulture)).Append(" 1 0;");
+        var sb = new StringBuilder(BuildBlockStyle(cell.Style, paperSurface));
+        if (!isDataTable && rowCellCount > 1 && cell.WidthPx is > 0 and <= 96)
+        {
+            sb.Append("flex:0 0 auto;width:").Append(cell.WidthPx.Value.ToString(CultureInfo.InvariantCulture)).Append("px;");
+        }
+        else if (cell.ColSpan > 1)
+        {
+            sb.Append("flex:").Append(cell.ColSpan.ToString(CultureInfo.InvariantCulture)).Append(" 1 0;");
+        }
         return sb.ToString();
     }
 

@@ -535,11 +535,23 @@ public sealed class FastmailJmapProvider : IMailProvider
         var archiveId = mailboxes.FirstOrDefault(m => string.Equals(m.Role, "archive", StringComparison.OrdinalIgnoreCase))?.Id;
         var trashId = mailboxes.FirstOrDefault(m => string.Equals(m.Role, "trash", StringComparison.OrdinalIgnoreCase))?.Id;
         var targetId = request.MailboxId;
-        if (string.IsNullOrWhiteSpace(targetId) && !string.IsNullOrWhiteSpace(request.Label))
+        if (request.Kind is MailMutationKind.AddLabel or MailMutationKind.RemoveLabel or MailMutationKind.MoveToMailbox)
         {
-            targetId = mailboxes.FirstOrDefault(m =>
-                string.Equals(m.Name, request.Label, StringComparison.OrdinalIgnoreCase)
-                || string.Equals(m.Id, request.Label, StringComparison.OrdinalIgnoreCase))?.Id ?? request.Label;
+            var lookupKey = !string.IsNullOrWhiteSpace(targetId) ? targetId : request.Label;
+            if (!string.IsNullOrWhiteSpace(lookupKey))
+            {
+                var matched = UserLabelResolver.FindMatchingLabel(mailboxes, lookupKey, userLabelsOnly: false);
+                if (matched is null)
+                {
+                    // Refresh mailbox cache once in case the label/folder was recently added in Fastmail.
+                    _mailboxCache.Remove(account.Id);
+                    mailboxes = await GetMailboxesCachedAsync(account, session, ct).ConfigureAwait(false);
+                    matched = UserLabelResolver.FindMatchingLabel(mailboxes, lookupKey, userLabelsOnly: false);
+                }
+
+                targetId = matched?.Id
+                    ?? throw new ProviderRejectedException($"Fastmail mailbox/label '{lookupKey}' does not exist.");
+            }
         }
 
         // Fetch current mailboxIds for accurate Labels-mode archive/remove_label behavior.
@@ -766,16 +778,27 @@ public sealed class FastmailJmapProvider : IMailProvider
         }
 
         var labels = new List<string>();
+        var seenLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         if (em.TryGetProperty("mailboxIds", out var mbs) && mbs.ValueKind == JsonValueKind.Object)
         {
             foreach (var p in mbs.EnumerateObject())
             {
                 if (p.Value.ValueKind != JsonValueKind.True)
                     continue;
+                string labelValue;
                 if (mailboxById.TryGetValue(p.Name, out var mb))
-                    labels.Add(string.IsNullOrWhiteSpace(mb.Role) ? mb.Name : mb.Role);
+                {
+                    labelValue = string.IsNullOrWhiteSpace(mb.Role)
+                        ? UserLabelResolver.BuildMailboxPath(mb, mailboxById)
+                        : mb.Role.ToLowerInvariant();
+                }
                 else
-                    labels.Add(p.Name);
+                {
+                    labelValue = p.Name;
+                }
+
+                if (!string.IsNullOrWhiteSpace(labelValue) && seenLabels.Add(labelValue))
+                    labels.Add(labelValue);
             }
         }
 

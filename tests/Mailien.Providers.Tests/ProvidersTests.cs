@@ -598,6 +598,174 @@ public sealed class ProvidersTests
         Assert.Contains(store.Errors, e => e.Scope == "outbox_rejected");
     }
 
+    [Fact]
+    public async Task GmailApiProvider_ResolvesUserLabelNames_FiltersCategories_AndMapsAddLabelNameToId()
+    {
+        var secrets = new InMemorySecretStore();
+        await secrets.SetAsync("gm_lbl:oauth_access_token", "gm-token");
+        var bodyB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("Invoice attached")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        var handler = new MockHttpMessageHandler((req, _) =>
+        {
+            var path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/labels"))
+            {
+                return MockHttpMessageHandler.JsonResponse("""
+                {
+                  "labels": [
+                    { "id": "INBOX", "name": "INBOX", "type": "system" },
+                    { "id": "CATEGORY_PROMOTIONS", "name": "CATEGORY_PROMOTIONS", "type": "system" },
+                    { "id": "CHAT", "name": "CHAT", "type": "system" },
+                    { "id": "Label_42", "name": "Finance/Receipts", "type": "user" }
+                  ]
+                }
+                """);
+            }
+            if (path.EndsWith("/messages") && req.Method == HttpMethod.Get)
+                return MockHttpMessageHandler.JsonResponse("""{"messages":[{"id":"m1","threadId":"th1"}],"historyId":"500"}""");
+            if (path.EndsWith("/history"))
+                return MockHttpMessageHandler.JsonResponse("""{"historyId":"501","history":[{"labelsAdded":[{"message":{"id":"m1"}}]}]}""");
+            if (path.EndsWith("/messages/m1"))
+            {
+                return MockHttpMessageHandler.JsonResponse($$"""
+                {
+                  "id":"m1","threadId":"th1","snippet":"Invoice attached","internalDate":"1734700000000",
+                  "labelIds":["INBOX","CATEGORY_PROMOTIONS","CHAT","Label_42"],
+                  "payload":{
+                    "headers":[{"name":"From","value":"Billing <billing@vendor.test>"},{"name":"Subject","value":"Invoice #1"}],
+                    "mimeType":"text/plain","body":{"data":"{{bodyB64}}"}
+                  }
+                }
+                """);
+            }
+            if (path.EndsWith("/messages/m1/modify"))
+                return MockHttpMessageHandler.JsonResponse("""{"id":"m1"}""");
+            return MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
+        });
+
+        using var http = new HttpClient(handler);
+        var provider = new GmailApiProvider(http, secrets, "https://gmail.test/gmail/v1");
+        var acc = MakeAccount("gm_lbl", "gmail_oauth", "rob@gmail.com");
+
+        var sync = await provider.SyncAsync(acc, null);
+        var msg = Assert.Single(sync.Messages);
+        Assert.Contains("inbox", msg.Labels);
+        Assert.Contains("Finance/Receipts", msg.Labels);
+        Assert.DoesNotContain("Label_42", msg.Labels);
+        Assert.DoesNotContain("CATEGORY_PROMOTIONS", msg.Labels);
+        Assert.DoesNotContain("CHAT", msg.Labels);
+
+        var userLabels = UserLabelResolver.ResolveUserLabels(sync.Mailboxes);
+        var onlyUser = Assert.Single(userLabels);
+        Assert.Equal("Label_42", onlyUser.Id);
+        Assert.Equal("Finance/Receipts", onlyUser.Name);
+
+        // Incremental history sync picks up labelsAdded
+        var inc = await provider.SyncAsync(acc, "500");
+        Assert.Equal("501", inc.NextCursor);
+        Assert.Single(inc.Messages);
+
+        // AddLabel by human name resolves to Label_42 and preserves INBOX
+        await provider.ApplyMutationAsync(acc, new MailMutationRequest(acc.Id, MailMutationKind.AddLabel, ["m1"], Label: "Finance/Receipts"));
+        var modifyBody = handler.Requests.Last().Body;
+        Assert.Contains("\"Label_42\"", modifyBody);
+        Assert.DoesNotContain("Finance/Receipts", modifyBody);
+        Assert.DoesNotContain("INBOX", modifyBody);
+
+        // Non-existent label throws ProviderRejectedException instead of sending a bogus label ID
+        await Assert.ThrowsAsync<ProviderRejectedException>(() =>
+            provider.ApplyMutationAsync(acc, new MailMutationRequest(acc.Id, MailMutationKind.AddLabel, ["m1"], Label: "NonExistent")));
+    }
+
+    [Fact]
+    public async Task FastmailJmap_ResolvesHierarchicalParentChildPaths_AndRejectsUnknownLabels()
+    {
+        var secrets = new InMemorySecretStore();
+        await secrets.SetAsync("fm_hier:jmap_token", "fm-tok");
+
+        var handler = new MockHttpMessageHandler((req, body) =>
+        {
+            if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath == "/jmap/session")
+            {
+                return MockHttpMessageHandler.JsonResponse("""
+                {
+                  "apiUrl": "https://api.fastmail.com/jmap/api/",
+                  "primaryAccounts": { "urn:ietf:params:jmap:mail": "u123" },
+                  "capabilities": { "urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {} }
+                }
+                """);
+            }
+
+            using var doc = JsonDocument.Parse(body);
+            var calls = doc.RootElement.GetProperty("methodCalls");
+            var responses = new JsonArray();
+            foreach (var c in calls.EnumerateArray())
+            {
+                var name = c[0].GetString()!;
+                var callId = c[2].GetString()!;
+                if (name == "Mailbox/get")
+                {
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""
+                    { "list": [
+                        { "id": "mb_inbox", "name": "Inbox", "role": "inbox" },
+                        { "id": "mb_finance", "name": "Finance", "parentId": null, "role": null },
+                        { "id": "mb_receipts", "name": "Receipts", "parentId": "mb_finance", "role": null }
+                    ]}
+                    """), callId));
+                }
+                else if (name == "Email/query")
+                {
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""{ "ids": ["e1"] }"""), callId));
+                }
+                else if (name == "Email/get")
+                {
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""
+                    { "state": "s1", "list": [{
+                        "id": "e1", "threadId": "t1",
+                        "mailboxIds": { "mb_inbox": true, "mb_receipts": true },
+                        "keywords": {},
+                        "from": [{ "name": "Stripe", "email": "receipts@stripe.com" }],
+                        "to": [{ "name": "Rob", "email": "rob@fastmail.com" }],
+                        "subject": "Your receipt",
+                        "receivedAt": "2026-12-20T12:00:00Z",
+                        "preview": "Receipt $20"
+                    }]}
+                    """), callId));
+                }
+                else if (name == "Thread/get")
+                {
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""{ "list": [{ "id": "t1", "emailIds": ["e1"] }] }"""), callId));
+                }
+                else if (name == "Email/set")
+                {
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""{ "updated": { "e1": null } }"""), callId));
+                }
+            }
+            return MockHttpMessageHandler.JsonResponse(new JsonObject { ["methodResponses"] = responses }.ToJsonString());
+        });
+
+        using var http = new HttpClient(handler);
+        var provider = new FastmailJmapProvider(http, secrets);
+        var acc = MakeAccount("fm_hier", "fastmail_jmap", "rob@fastmail.com", "https://api.fastmail.com/jmap/session");
+
+        var sync = await provider.SyncAsync(acc, null);
+        var msg = Assert.Single(sync.Messages);
+        Assert.Contains("inbox", msg.Labels);
+        Assert.Contains("Finance/Receipts", msg.Labels);
+
+        var userLabels = UserLabelResolver.ResolveUserLabels(sync.Mailboxes);
+        Assert.Contains(userLabels, l => l.Id == "mb_receipts" && l.Name == "Finance/Receipts");
+
+        // AddLabel by hierarchical path resolves to mb_receipts and keeps Inbox intact
+        await provider.ApplyMutationAsync(acc, new MailMutationRequest(acc.Id, MailMutationKind.AddLabel, ["e1"], Label: "Finance/Receipts"));
+        var updateBody = handler.Requests.Last().Body;
+        Assert.Contains("mailboxIds/mb_receipts", updateBody);
+        Assert.DoesNotContain("mb_inbox", updateBody);
+
+        // Non-existent label throws ProviderRejectedException
+        await Assert.ThrowsAsync<ProviderRejectedException>(() =>
+            provider.ApplyMutationAsync(acc, new MailMutationRequest(acc.Id, MailMutationKind.AddLabel, ["e1"], Label: "Does/Not/Exist")));
+    }
+
     private sealed class ManualTimeProvider(DateTimeOffset initial) : TimeProvider
     {
         private DateTimeOffset _now = initial;

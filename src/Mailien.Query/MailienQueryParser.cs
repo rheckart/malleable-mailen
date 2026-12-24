@@ -81,18 +81,40 @@ public static partial class MailienQueryParser
                 continue;
             }
 
-            if (key == "has")
+            if (key == "has" || key == "-has")
             {
+                var negated = key == "-has";
                 var lowerVal = value.ToLowerInvariant();
                 if (lowerVal is "attachment" or "attachments")
                 {
-                    parsed.HasAttachment = true;
+                    if (!negated)
+                        parsed.HasAttachment = true;
                 }
                 else if (lowerVal == "unsubscribe")
                 {
-                    parsed.HasUnsubscribe = true;
+                    parsed.HasUnsubscribe = !negated;
                 }
-                else if (lowerVal.StartsWith("annotation.", StringComparison.Ordinal))
+                else if (lowerVal.StartsWith("unsubscribe:", StringComparison.Ordinal))
+                {
+                    if (TryParseBool(lowerVal["unsubscribe:".Length..], out var b))
+                        parsed.HasUnsubscribe = negated ? !b : b;
+                    else
+                        parsed.ForceNoMatch = true;
+                }
+                else if (lowerVal is "userlabels" or "user_labels")
+                {
+                    parsed.HasUserLabels = !negated;
+                }
+                else if (lowerVal.StartsWith("userlabels:", StringComparison.Ordinal) ||
+                         lowerVal.StartsWith("user_labels:", StringComparison.Ordinal))
+                {
+                    var boolPart = lowerVal.Substring(lowerVal.IndexOf(':') + 1);
+                    if (TryParseBool(boolPart, out var b))
+                        parsed.HasUserLabels = negated ? !b : b;
+                    else
+                        parsed.ForceNoMatch = true;
+                }
+                else if (!negated && lowerVal.StartsWith("annotation.", StringComparison.Ordinal))
                 {
                     var ns = value["annotation.".Length..];
                     if (IsSafeIdentifier(ns))

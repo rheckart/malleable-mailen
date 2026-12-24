@@ -92,15 +92,19 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             new("lbl-scam", "Security", "Scam Review", "scam.score:>=25", await CountHighRiskThreadsAsync(threads, ct).ConfigureAwait(false), "shield")
         };
 
-        var builtInLabels = new HashSet<string>(["Inbox", "Sent", "Archive", "Trash", "Drafts", "Starred"], StringComparer.OrdinalIgnoreCase);
         var customLabels = threads
             .SelectMany(t => t.Labels)
-            .Where(l => !string.IsNullOrWhiteSpace(l) && !builtInLabels.Contains(l))
+            .Where(UserLabelResolver.IsUserLabel)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(l => l, StringComparer.OrdinalIgnoreCase);
 
         foreach (var label in customLabels)
-            scopes.Add(new UiScopeItem($"lbl-{label.ToLowerInvariant()}", "Labels", label, $"label:{label}", CountUnread(label), "tag"));
+        {
+            var queryToken = label.Any(char.IsWhiteSpace)
+                ? $"label:\"{label.Replace("\"", "\\\"", StringComparison.Ordinal)}\""
+                : $"label:{label}";
+            scopes.Add(new UiScopeItem($"lbl-{label.ToLowerInvariant()}", "Labels", label, queryToken, CountUnread(label), "tag"));
+        }
 
         return scopes;
     }
@@ -604,8 +608,19 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         {
             case "copy":
             case "copy_code":
-                var code = card.Fields.TryGetValue("code", out var c) ? c : string.Empty;
-                return new UiMailboxActionResult(true, string.IsNullOrEmpty(code) ? "Copied." : $"Copied code {code}.", ClipboardText: code);
+            case "copy_text":
+            case "copy_and_trash":
+                var textToCopy = ResolveCopyText(card, parameters);
+                if (normalized == "copy_and_trash")
+                    await ApplyThreadActionAsync(card.ThreadId, "trash", ct: ct).ConfigureAwait(false);
+                if (string.IsNullOrEmpty(textToCopy))
+                    return new UiMailboxActionResult(false, "No text available to copy.");
+                return new UiMailboxActionResult(
+                    true,
+                    normalized == "copy_and_trash"
+                        ? $"Copied {textToCopy} and moved thread to Trash."
+                        : $"Copied {textToCopy}.",
+                    ClipboardText: textToCopy);
             case "archive":
                 await ApplyThreadActionAsync(card.ThreadId, "archive", ct: ct).ConfigureAwait(false);
                 return new UiMailboxActionResult(true, "Thread archived.");
@@ -629,6 +644,33 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             default:
                 return new UiMailboxActionResult(true, $"Executed action '{action}'.");
         }
+    }
+
+    private static string ResolveCopyText(UiLensCardView card, IReadOnlyDictionary<string, object?>? parameters)
+    {
+        if (parameters is not null &&
+            parameters.TryGetValue("text", out var rawParam) &&
+            rawParam is not null)
+        {
+            var template = rawParam.ToString() ?? string.Empty;
+            var rendered = template;
+            foreach (var (key, val) in card.Fields)
+                rendered = rendered.Replace($"{{{{{key}}}}}", val ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+            rendered = rendered.Trim();
+            if (!string.IsNullOrEmpty(rendered) && !rendered.Contains("{{", StringComparison.Ordinal))
+                return rendered;
+        }
+
+        if (card.Fields.TryGetValue("code", out var code) && !string.IsNullOrWhiteSpace(code))
+            return code.Trim();
+
+        foreach (var val in card.Fields.Values)
+        {
+            if (!string.IsNullOrWhiteSpace(val))
+                return val.Trim();
+        }
+
+        return string.Empty;
     }
 
     private IReadOnlyList<string> BuildLensChips(MessageRecord msg)

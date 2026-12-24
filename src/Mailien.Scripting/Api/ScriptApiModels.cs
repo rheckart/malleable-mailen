@@ -44,6 +44,7 @@ public sealed record MessageView(
     public string FromDomain => From.Domain;
     public string Text => BodyText;
     public bool HasAttachments => Attachments.Count > 0;
+    public bool HasUserLabels => Mailien.Domain.UserLabelResolver.HasUserLabels(Labels);
 }
 
 public sealed record ThreadView(
@@ -52,7 +53,10 @@ public sealed record ThreadView(
     int MessageCount,
     int UnreadCount,
     bool IsStarred,
-    IReadOnlyList<string> Labels);
+    IReadOnlyList<string> Labels)
+{
+    public bool HasUserLabels => Mailien.Domain.UserLabelResolver.HasUserLabels(Labels);
+}
 
 public sealed record SenderView(
     string Email,
@@ -181,6 +185,27 @@ public sealed class ActionBuilder
     public ActionBuilder RemoveLabel(string label)
     {
         _actions.Add(new("remove_label", new Dictionary<string, object?> { ["label"] = label }));
+        return this;
+    }
+
+    public ActionBuilder ClassifyLabels(
+        string? decisionModel = null,
+        double? confidenceThreshold = null,
+        bool fallbackToChatClient = true,
+        bool onlyExistingUserLabels = true,
+        bool keepInInbox = true)
+    {
+        var p = new Dictionary<string, object?>
+        {
+            ["fallbackToChatClient"] = fallbackToChatClient,
+            ["onlyExistingUserLabels"] = onlyExistingUserLabels,
+            ["keepInInbox"] = keepInInbox
+        };
+        if (!string.IsNullOrWhiteSpace(decisionModel))
+            p["decisionModel"] = decisionModel.Trim();
+        if (confidenceThreshold.HasValue)
+            p["confidenceThreshold"] = confidenceThreshold.Value;
+        _actions.Add(new("classify_labels", p));
         return this;
     }
 

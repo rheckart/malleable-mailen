@@ -29,8 +29,12 @@ public sealed class MailienAwAuiHost
     public EmailImageLoader ImageLoader { get; }
     public StarlingEmailRenderer StarlingRenderer { get; }
     public ToastStore Toasts { get; } = new();
+    private int _startupSyncClaimed;
 
     public event Action<UiThreadSummary>? LabelPromptRequested;
+
+    public bool TryClaimStartupSync() =>
+        System.Threading.Interlocked.Exchange(ref _startupSyncClaimed, 1) == 0;
 
     public MailienAwAuiHost(IServiceProvider services, DesktopLaunchOptions options)
     {

@@ -197,6 +197,12 @@ public interface ILocalStore
     Task AddSpecRevisionAsync(SpecRevisionRecord revision, CancellationToken ct = default);
     Task SetActiveSpecRevisionAsync(string revisionId, CancellationToken ct = default);
 
+    // Installed / enabled add-on packs
+    Task<IReadOnlyList<SyncedPackRef>> GetInstalledPacksAsync(CancellationToken ct = default) =>
+        Task.FromResult<IReadOnlyList<SyncedPackRef>>([]);
+    Task UpsertInstalledPackAsync(SyncedPackRef pack, CancellationToken ct = default) =>
+        Task.CompletedTask;
+
     // Error logs
     Task AddErrorLogAsync(ErrorLogEntry entry, CancellationToken ct = default);
     Task<IReadOnlyList<ErrorLogEntry>> ListErrorLogsAsync(int limit = 200, int offset = 0, CancellationToken ct = default);

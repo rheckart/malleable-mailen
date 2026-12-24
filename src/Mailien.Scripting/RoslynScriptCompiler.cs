@@ -324,6 +324,10 @@ public sealed class RoslynScriptCompiler
                     case "label" or "remove_label" or "archive" or "trash" or "star" or "mark_read" or "mark_unread" or "snooze":
                         writes.Add("write:mail_state");
                         break;
+                    case "classify_labels":
+                        writes.Add("write:mail_state");
+                        writes.Add("write:annotations");
+                        break;
                     case "add_scam_score" or "escalate_ai":
                         writes.Add("write:scam_shield");
                         break;

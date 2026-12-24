@@ -19,6 +19,8 @@ public static class Program
         var options = DesktopLaunchOptions.ParseArgs(args);
         if (options.Mcp)
             return RunMcpModeAsync(options).GetAwaiter().GetResult();
+        if (options.Background)
+            return RunBackgroundModeAsync(options).GetAwaiter().GetResult();
 
         var services = new ServiceCollection();
         services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
@@ -56,21 +58,37 @@ public static class Program
 
             var host = new MailienAwAuiHost(provider, options);
             var awArgs = DesktopLaunchOptions.FilterOutMailienFlags(args);
+            using var bgCts = new CancellationTokenSource();
 
             if (!options.Demo && syncEngine is not null)
             {
-                var bgSyncEngine = syncEngine;
+                var bgSettings = settingsService;
+                var bgState = workspaceState;
+                var bgToken = bgCts.Token;
                 _ = Task.Run(async () =>
                 {
-                    try
+                    // Initial startup sync runs inside MailienShell.OnMount so the UI shows live
+                    // "Syncing..." progress and refreshes immediately; this loop handles hourly ticks.
+                    using var timer = new PeriodicTimer(TimeSpan.FromHours(1));
+                    while (!bgToken.IsCancellationRequested)
                     {
-                        await bgSyncEngine.SyncAllAccountsAsync().ConfigureAwait(false);
+                        try
+                        {
+                            if (!await timer.WaitForNextTickAsync(bgToken).ConfigureAwait(false))
+                                break;
+                            await bgSettings.SyncAllAccountsDetailedAsync(bgToken).ConfigureAwait(false);
+                            bgState.RaiseDataChanged();
+                        }
+                        catch (OperationCanceledException) when (bgToken.IsCancellationRequested)
+                        {
+                            break;
+                        }
+                        catch
+                        {
+                            // Continue periodic background sync + rules even if one tick fails.
+                        }
                     }
-                    catch
-                    {
-                        // Per-account failures are recorded and surfaced by SyncEngine.
-                    }
-                });
+                }, bgToken);
             }
 
             DesktopCoreServices.EnsureLinuxDisplayEnvironment();
@@ -78,14 +96,19 @@ public static class Program
             try
             {
                 return AwAppBuilder.Create()
+                    .UseAppId("mailien")
                     .UseDevToolsPanel()
                     .RunApplication(new MailienAwAuiApp(host), awArgs);
             }
             catch (PlatformNotSupportedException ex)
             {
                 Console.Error.WriteLine($"Unable to initialize desktop display: {ex.Message}");
-                Console.Error.WriteLine("Set WAYLAND_DISPLAY (e.g. wayland-1) or DISPLAY (e.g. :0), or run with --mcp for headless stdio mode.");
+                Console.Error.WriteLine("Set WAYLAND_DISPLAY (e.g. wayland-1) or DISPLAY (e.g. :0), or run with --mcp / --background for headless mode.");
                 return 1;
+            }
+            finally
+            {
+                bgCts.Cancel();
             }
         }
         finally
@@ -97,6 +120,62 @@ public static class Program
             }
             provider.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }
+    }
+
+    private static async Task<int> RunBackgroundModeAsync(DesktopLaunchOptions options)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        DesktopCoreServices.RegisterCoreServices(services, options);
+
+        await using var provider = services.BuildServiceProvider();
+        using var cts = new CancellationTokenSource();
+        Console.CancelKeyPress += (_, e) =>
+        {
+            e.Cancel = true;
+            cts.Cancel();
+        };
+
+        var dataAdapter = provider.GetRequiredService<IMailienUiDataAdapter>();
+        if (dataAdapter is LocalCoreUiDataAdapter localAdapter)
+            await localAdapter.EnsureInitializedAsync(cts.Token).ConfigureAwait(false);
+
+        var workspaceState = provider.GetRequiredService<WorkspaceStateService>();
+        await workspaceState.LoadPersistedRevisionsAsync(cts.Token).ConfigureAwait(false);
+
+        var settingsService = provider.GetRequiredService<LocalDesktopSettingsService>();
+        await settingsService.LoadAndApplySavedAiConfigAsync(cts.Token).ConfigureAwait(false);
+
+        Console.WriteLine("Mailien background sync & rule runner started (hourly interval). Press Ctrl+C to stop.");
+        using var timer = new PeriodicTimer(TimeSpan.FromHours(1));
+        while (!cts.Token.IsCancellationRequested)
+        {
+            try
+            {
+                var summary = await settingsService.SyncAllAccountsDetailedAsync(cts.Token).ConfigureAwait(false);
+                Console.WriteLine($"[{DateTimeOffset.Now:HH:mm:ss}] {summary.Summary}");
+            }
+            catch (OperationCanceledException) when (cts.Token.IsCancellationRequested)
+            {
+                break;
+            }
+            catch (Exception ex)
+            {
+                Console.Error.WriteLine($"[{DateTimeOffset.Now:HH:mm:ss}] Background sync error: {ex.Message}");
+            }
+
+            try
+            {
+                if (!await timer.WaitForNextTickAsync(cts.Token).ConfigureAwait(false))
+                    break;
+            }
+            catch (OperationCanceledException) when (cts.Token.IsCancellationRequested)
+            {
+                break;
+            }
+        }
+
+        return 0;
     }
 
     private static async Task<int> RunMcpModeAsync(DesktopLaunchOptions options)

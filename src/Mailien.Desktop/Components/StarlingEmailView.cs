@@ -340,12 +340,13 @@ public sealed class StarlingEmailView : Component
         }
 
         var doc = _rendered;
+        var hasHoveredLink = !string.IsNullOrWhiteSpace(_hoveredHref);
         var img = new Image
         {
             Source = doc.ImageSource,
             Alt = "Rendered email",
-            Class = "mln-aw-starling-img",
-            Style = $"width:100%;max-width:{doc.CssWidth}px;height:auto;flex-shrink:0;",
+            Class = hasHoveredLink ? "mln-aw-starling-img link-hover" : "mln-aw-starling-img",
+            Style = $"width:100%;max-width:{doc.CssWidth}px;height:auto;flex-shrink:0;cursor:{(hasHoveredLink ? "pointer" : "default")};",
             OnClick = HandleClick,
             OnPointerMove = HandlePointerMove,
             OnPointerLeave = _ => ClearHoveredHref()

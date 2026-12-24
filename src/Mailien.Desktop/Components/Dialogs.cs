@@ -41,6 +41,11 @@ public sealed class SettingsDialog : Component
     private bool _aiHasSavedKey;
     private string _aiApiKeyInput = string.Empty;
     private bool _clearApiKey;
+    private bool _hasDedicatedDecisionsKey;
+    private bool _hasEffectiveDecisionsKey;
+    private string _decisionsKeySource = "none";
+    private string _decisionsApiKeyInput = string.Empty;
+    private bool _clearDecisionsApiKey;
     private AiConnectionTestResult? _testResult;
 
     private IReadOnlyList<UiAccountSummary> _accounts = [];
@@ -139,6 +144,8 @@ public sealed class SettingsDialog : Component
         _aiBaseUrl = ai.BaseUrl;
         _aiEnabled = ai.Enabled;
         _aiHasSavedKey = ai.HasApiKey;
+        (_hasDedicatedDecisionsKey, _hasEffectiveDecisionsKey, _decisionsKeySource) =
+            await host.Settings.GetGeminiDecisionsKeyStatusAsync().ConfigureAwait(false);
         _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
         _errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
         _secretStoreDiag = await host.Settings.GetSecretStoreDiagnosticsAsync().ConfigureAwait(false);
@@ -293,7 +300,29 @@ public sealed class SettingsDialog : Component
                     },
                     _aiHasSavedKey && !_clearApiKey
                         ? (Node)UiHelpers.Btn("Clear Key", () => { _clearApiKey = true; _aiApiKeyInput = string.Empty; Invalidate(); })
-                        : UiHelpers.Chip("Secret Store", BadgeVariant.Secondary)))
+                        : UiHelpers.Chip("Secret Store", BadgeVariant.Secondary))),
+            UiHelpers.Field(
+                "Gemini Decisions API Key (gemini-decision-2, optional)",
+                UiHelpers.Box("mln-aw-row",
+                    new Input
+                    {
+                        Class = "flex-1",
+                        IsSensitive = true,
+                        Value = _decisionsApiKeyInput,
+                        ValueChanged = v => _decisionsApiKeyInput = v,
+                        Placeholder = _hasDedicatedDecisionsKey && !_clearDecisionsApiKey
+                            ? "Leave blank to keep stored Gemini Decisions key"
+                            : "Optional — reuses Gemini AI key or $GOOGLE_GEMINI_API_KEY"
+                    },
+                    _hasDedicatedDecisionsKey && !_clearDecisionsApiKey
+                        ? (Node)UiHelpers.Btn("Clear", () => { _clearDecisionsApiKey = true; _decisionsApiKeyInput = string.Empty; Invalidate(); })
+                        : UiHelpers.Chip(_decisionsKeySource switch
+                        {
+                            "gemini_ai" => "Using Gemini key",
+                            "env" => "Using env var",
+                            "dedicated" => "Dedicated key",
+                            _ => "Not set"
+                        }, _hasEffectiveDecisionsKey ? BadgeVariant.Secondary : BadgeVariant.Outline)))
         };
 
         if (_testResult is not null)
@@ -459,9 +488,22 @@ public sealed class SettingsDialog : Component
         SyncSpecDraftFromState(host);
 
         var (isValid, parseError, validation, parsedSpec) = ValidateDraftYaml(_yamlDraft);
-        var nodes = new List<Node>
+        var nodes = new List<Node>();
+
+        var activeOverlays = host.State.ActiveOverlayPacks;
+        if (activeOverlays.Count > 0)
         {
-            UiHelpers.Field("Active WorkspaceSpec YAML", new Textarea
+            var overlayChips = activeOverlays
+                .Select(p => (Node)UiHelpers.Chip(p.Name, BadgeVariant.Secondary))
+                .ToList();
+            nodes.Add(UiHelpers.Box("mln-aw-ok-box",
+                UiHelpers.Box("mln-aw-col",
+                    UiHelpers.Label($"Active add-on packs ({activeOverlays.Count}) · Effective workspace: {host.State.ActiveSpec.Perspectives.Count} perspectives · {host.State.ActiveSpec.Lenses.Count} lenses · {host.State.ActiveSpec.Rules.Count} rules"),
+                    UiHelpers.Box("mln-aw-tag-row", overlayChips))));
+        }
+
+        nodes.Add(
+            UiHelpers.Field("Active Base WorkspaceSpec YAML", new Textarea
             {
                 Class = "mln-aw-yaml-editor",
                 Rows = 16,
@@ -474,8 +516,7 @@ public sealed class SettingsDialog : Component
                     Invalidate();
                 },
                 Placeholder = "specVersion: 1\nmetadata:\n  name: My Workspace\n..."
-            })
-        };
+            }));
 
         if (isValid && parsedSpec is not null)
         {
@@ -505,6 +546,8 @@ public sealed class SettingsDialog : Component
                 Placeholder = "Summary (e.g. Added custom perspective)"
             },
             UiHelpers.Btn("Apply YAML", () => ApplySpecYaml(host), ButtonVariant.Default, ButtonSize.Sm, disabled: !isValid || _busy),
+            UiHelpers.Btn("Save as Pack", () => host.State.OpenPackPickerForSave(), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
+            UiHelpers.Btn(_busy ? "Running..." : "Run Rules", () => _ = RunRulesNowAsync(host), ButtonVariant.Secondary, ButtonSize.Sm, disabled: _busy),
             UiHelpers.Btn("Format", FormatSpecYaml, ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
             UiHelpers.Btn("Reset Draft", () => ResetSpecDraft(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy)));
 
@@ -604,6 +647,35 @@ public sealed class SettingsDialog : Component
         _yamlError = null;
         _yamlFeedback = "Draft reset to active spec.";
         Invalidate();
+    }
+
+    private async Task RunRulesNowAsync(MailienAwAuiHost host)
+    {
+        _busy = true;
+        _yamlError = null;
+        _yamlFeedback = null;
+        Invalidate();
+        try
+        {
+            var report = await host.Settings.RunWorkspaceRulesAsync(reprocessDeclined: false).ConfigureAwait(false);
+            var summary = report.FormatSummary();
+            _yamlFeedback = summary;
+            MailienAwAuiHost.PostToUi(Root, () =>
+            {
+                host.State.RaiseDataChanged();
+                host.ShowToast("Rules completed", summary, report.HasErrors ? ToastVariant.Info : ToastVariant.Success);
+            });
+        }
+        catch (Exception ex)
+        {
+            _yamlError = ex.Message;
+            MailienAwAuiHost.PostToUi(Root, () => host.ShowErrorToastWithLogsAction("Rule run failed", ex.Message));
+        }
+        finally
+        {
+            _busy = false;
+            MailienAwAuiHost.PostToUi(Root, Invalidate);
+        }
     }
 
     private void RestoreRevision(MailienAwAuiHost host, int index, string summary)
@@ -981,6 +1053,8 @@ public sealed class SettingsDialog : Component
         {
             var overrideKey = string.IsNullOrWhiteSpace(_aiApiKeyInput) ? null : _aiApiKeyInput;
             await host.Settings.SaveAiConfigAsync(DraftAi(), overrideKey, _clearApiKey).ConfigureAwait(false);
+            if (_clearDecisionsApiKey || !string.IsNullOrWhiteSpace(_decisionsApiKeyInput))
+                await host.Settings.SaveGeminiDecisionsApiKeyAsync(_decisionsApiKeyInput, _clearDecisionsApiKey).ConfigureAwait(false);
             var reloaded = await host.Settings.GetAiConfigAsync().ConfigureAwait(false);
             _aiProvider = AiProviderKind.Normalize(reloaded.Provider);
             _aiModel = reloaded.Model;
@@ -989,6 +1063,10 @@ public sealed class SettingsDialog : Component
             _aiHasSavedKey = reloaded.HasApiKey;
             _aiApiKeyInput = string.Empty;
             _clearApiKey = false;
+            (_hasDedicatedDecisionsKey, _hasEffectiveDecisionsKey, _decisionsKeySource) =
+                await host.Settings.GetGeminiDecisionsKeyStatusAsync().ConfigureAwait(false);
+            _decisionsApiKeyInput = string.Empty;
+            _clearDecisionsApiKey = false;
             _feedback = _aiEnabled
                 ? $"Saved {AiProviderKind.DisplayName(_aiProvider)} ({_aiModel}). Active immediately."
                 : "AI client disabled.";
@@ -1334,16 +1412,428 @@ public sealed class SettingsDialog : Component
 
 public sealed class PackPickerDialog : Component
 {
+    private MailienAwAuiHost? _host;
+    private bool _showSaveForm;
+    private string _packName = string.Empty;
+    private string _packSlug = string.Empty;
+    private bool _nameEditedManually;
+    private bool _slugEditedManually;
+    private bool _descEditedManually;
+    private bool _tagsEditedManually;
+    private string _packDescription = string.Empty;
+    private string _packTags = string.Empty;
+    private bool _saveCurrentViewOnly;
+    private bool _includeRulesAndLenses = true;
+    private bool _includeOverlays = true;
+    private string? _saveError;
+
+    protected override void OnMount()
+    {
+        _host = Use<MailienAwAuiHost>();
+        _host.State.Changed += OnStateChanged;
+        if (_host.State.ConsumePackPickerStartInSaveMode())
+        {
+            BeginSaveForm(_host);
+            Invalidate();
+        }
+    }
+
+    protected override void OnUnmount()
+    {
+        if (_host is not null)
+            _host.State.Changed -= OnStateChanged;
+    }
+
+    private void OnStateChanged()
+    {
+        MailienAwAuiHost.PostToUi(Root, () =>
+        {
+            if (_host is not null && _host.State.ConsumePackPickerStartInSaveMode())
+                BeginSaveForm(_host);
+            Invalidate();
+        });
+    }
+
+    private void BeginSaveForm(MailienAwAuiHost host)
+    {
+        _showSaveForm = true;
+        _saveError = null;
+        _nameEditedManually = false;
+        _slugEditedManually = false;
+        _descEditedManually = false;
+        _tagsEditedManually = false;
+
+        var isBuiltInBase = host.State.PackCatalog.IsBuiltInSlug(host.State.BaseSpec.Metadata.Slug);
+        var hasMultipleViews = host.State.BaseSpec.Perspectives.Count > 1;
+        var activeView = host.State.ActivePerspective;
+        var isOnSecondaryView = activeView is not null &&
+                                host.State.BaseSpec.Perspectives.Count > 1 &&
+                                !string.Equals(activeView.Id, host.State.BaseSpec.Perspectives[0].Id, StringComparison.Ordinal);
+
+        // When sculpting a view (e.g. TweetDeck) on top of a built-in pack, default to saving just that view as a clean layout pack.
+        _saveCurrentViewOnly = activeView is not null && (isOnSecondaryView || (isBuiltInBase && hasMultipleViews));
+        _includeRulesAndLenses = !_saveCurrentViewOnly;
+        _includeOverlays = _includeRulesAndLenses && host.State.ActiveOverlayPacks.Count > 0;
+
+        ApplySuggestedMetadata(host);
+    }
+
+    private void ApplySuggestedMetadata(MailienAwAuiHost host)
+    {
+        var current = host.State.BaseSpec.Metadata;
+        var isBuiltInBase = host.State.PackCatalog.IsBuiltInSlug(current.Slug);
+        var activeView = host.State.ActivePerspective;
+
+        string suggestedName;
+        string suggestedSlug;
+        string suggestedDesc;
+        string suggestedTags;
+
+        if (_saveCurrentViewOnly && activeView is not null)
+        {
+            suggestedName = string.IsNullOrWhiteSpace(activeView.Title) ? "Custom Layout" : activeView.Title.Trim();
+            suggestedSlug = StarterPackCatalog.Slugify(suggestedName);
+            if (string.IsNullOrEmpty(suggestedSlug) || host.State.PackCatalog.IsBuiltInSlug(suggestedSlug))
+                suggestedSlug = StarterPackCatalog.Slugify($"{suggestedName}-layout");
+            suggestedDesc = $"Custom layout pack for the {suggestedName} view.";
+            suggestedTags = suggestedSlug;
+        }
+        else if (!isBuiltInBase && !string.IsNullOrWhiteSpace(current.Name))
+        {
+            suggestedName = current.Name.Trim();
+            suggestedSlug = !string.IsNullOrWhiteSpace(current.Slug)
+                ? current.Slug!
+                : StarterPackCatalog.Slugify(suggestedName);
+            suggestedDesc = string.IsNullOrWhiteSpace(current.Description)
+                ? $"Custom workspace pack with {host.State.BaseSpec.Perspectives.Count} view(s)."
+                : current.Description;
+            suggestedTags = string.Join(", ", current.Tags.Where(t => !string.Equals(t, "starter", StringComparison.OrdinalIgnoreCase)));
+        }
+        else
+        {
+            var baseTitle = activeView is not null && !string.IsNullOrWhiteSpace(activeView.Title)
+                ? $"{activeView.Title.Trim()} Workspace"
+                : "My Custom Workspace";
+            suggestedName = baseTitle;
+            suggestedSlug = StarterPackCatalog.Slugify(baseTitle);
+            if (string.IsNullOrEmpty(suggestedSlug) || host.State.PackCatalog.IsBuiltInSlug(suggestedSlug))
+                suggestedSlug = $"{suggestedSlug}-custom";
+            suggestedDesc = $"Custom workspace pack with {host.State.BaseSpec.Perspectives.Count} view(s).";
+            suggestedTags = "workspace";
+        }
+
+        if (!_nameEditedManually)
+            _packName = suggestedName;
+        if (!_slugEditedManually)
+            _packSlug = suggestedSlug;
+        if (!_descEditedManually)
+            _packDescription = suggestedDesc;
+        if (!_tagsEditedManually)
+            _packTags = suggestedTags;
+    }
+
+    private void SaveCurrentPack(MailienAwAuiHost host)
+    {
+        _saveError = null;
+        var tags = _packTags
+            .Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+
+        var onlyViewId = _saveCurrentViewOnly ? host.State.ActivePerspective?.Id : null;
+        var (ok, error, pack) = host.State.SaveCurrentWorkspaceAsPack(
+            name: _packName,
+            slug: _packSlug,
+            description: _packDescription,
+            tags: tags.Count > 0 ? tags : null,
+            includeOverlayRules: _includeRulesAndLenses && _includeOverlays,
+            activateAfterSave: true,
+            onlyPerspectiveId: onlyViewId,
+            includeRulesAndLenses: _includeRulesAndLenses);
+
+        if (!ok || pack is null)
+        {
+            _saveError = error ?? "Could not save custom pack.";
+            Invalidate();
+            return;
+        }
+
+        _showSaveForm = false;
+        host.ShowToast("Custom pack saved", $"{pack.Name} ({pack.Slug})", ToastVariant.Success);
+        Invalidate();
+    }
+
     protected override Node Build()
     {
-        var host = Use<MailienAwAuiHost>();
+        var host = _host ??= Use<MailienAwAuiHost>();
+        if (host.State.ConsumePackPickerStartInSaveMode())
+            BeginSaveForm(host);
+
+        var baseSlug = host.State.BaseSpec.Metadata.Slug;
+        var activeOverlays = host.State.ActiveOverlayPacks;
+        var activeView = host.State.ActivePerspective;
+
+        var summaryChips = new List<Node>
+        {
+            UiHelpers.Chip($"Layout: {host.State.BaseSpec.Metadata.Name}", BadgeVariant.Default)
+        };
+        foreach (var ov in activeOverlays)
+            summaryChips.Add(UiHelpers.Chip($"+ {ov.Name}", BadgeVariant.Secondary));
+
+        var topControls = UiHelpers.Box("mln-aw-thread-top",
+            UiHelpers.Box("mln-aw-tag-row", summaryChips),
+            UiHelpers.Btn(
+                _showSaveForm ? "Hide Save Form" : "Save Current as Pack",
+                () =>
+                {
+                    if (_showSaveForm)
+                    {
+                        _showSaveForm = false;
+                        _saveError = null;
+                    }
+                    else
+                    {
+                        BeginSaveForm(host);
+                    }
+                    Invalidate();
+                },
+                _showSaveForm ? ButtonVariant.Outline : ButtonVariant.Default,
+                ButtonSize.Sm));
+
+        var dialogBody = new List<Node>();
+        if (_showSaveForm)
+        {
+            var baseViews = host.State.BaseSpec.Perspectives;
+            var savedViews = _saveCurrentViewOnly && activeView is not null
+                ? new[] { activeView }
+                : baseViews.ToArray();
+            var effectiveRuleCount = !_includeRulesAndLenses
+                ? 0
+                : (_includeOverlays ? host.State.ActiveSpec.Rules.Count : host.State.BaseSpec.Rules.Count);
+            var effectiveLensCount = !_includeRulesAndLenses
+                ? 0
+                : (_includeOverlays ? host.State.ActiveSpec.Lenses.Count : host.State.BaseSpec.Lenses.Count);
+            var savedViewNames = string.Join(", ", savedViews.Select(v => v.Title));
+            var previewSummary = $"Will save: {savedViews.Length} view{(savedViews.Length == 1 ? "" : "s")} ({savedViewNames}) · {effectiveRuleCount} rule{(effectiveRuleCount == 1 ? "" : "s")} · {effectiveLensCount} lens{(effectiveLensCount == 1 ? "" : "es")}";
+
+            var scopeRow = new List<Node>();
+            if (activeView is not null)
+            {
+                scopeRow.Add(UiHelpers.Btn(
+                    $"Current view only ({activeView.Title})",
+                    () =>
+                    {
+                        _saveCurrentViewOnly = true;
+                        _includeRulesAndLenses = false;
+                        _includeOverlays = false;
+                        ApplySuggestedMetadata(host);
+                        Invalidate();
+                    },
+                    _saveCurrentViewOnly ? ButtonVariant.Default : ButtonVariant.Outline,
+                    ButtonSize.Xs));
+            }
+            scopeRow.Add(UiHelpers.Btn(
+                $"All views ({baseViews.Count})",
+                () =>
+                {
+                    _saveCurrentViewOnly = false;
+                    _includeRulesAndLenses = true;
+                    _includeOverlays = activeOverlays.Count > 0;
+                    ApplySuggestedMetadata(host);
+                    Invalidate();
+                },
+                !_saveCurrentViewOnly ? ButtonVariant.Default : ButtonVariant.Outline,
+                ButtonSize.Xs));
+
+            var formNodes = new List<Node>
+            {
+                UiHelpers.Label("Save Current Workspace as Reusable Pack", "mln-aw-section-label"),
+                UiHelpers.Box("mln-aw-row", scopeRow),
+                UiHelpers.Box("mln-aw-ok-box", new UIText(previewSummary)),
+                UiHelpers.Box("mln-aw-grid-2",
+                    UiHelpers.Field("Pack Name", new Input
+                    {
+                        Key = "pack-save-name",
+                        Class = "w-full min-w-0 overflow-hidden",
+                        Value = _packName,
+                        ValueChanged = v =>
+                        {
+                            _nameEditedManually = true;
+                            _packName = v;
+                            if (!_slugEditedManually)
+                            {
+                                _packSlug = StarterPackCatalog.Slugify(v);
+                                Invalidate();
+                            }
+                        },
+                        Placeholder = "e.g. TweetDeck Labels"
+                    }),
+                    UiHelpers.Field("Slug (file name & id)", new Input
+                    {
+                        Key = "pack-save-slug",
+                        Class = "w-full min-w-0 overflow-hidden",
+                        Value = _packSlug,
+                        ValueChanged = v =>
+                        {
+                            _slugEditedManually = true;
+                            _packSlug = v;
+                        },
+                        Placeholder = "e.g. tweetdeck-labels"
+                    })),
+                UiHelpers.Field("Description", new Input
+                {
+                    Key = "pack-save-desc",
+                    Class = "w-full min-w-0 overflow-hidden",
+                    Value = _packDescription,
+                    ValueChanged = v =>
+                    {
+                        _descEditedManually = true;
+                        _packDescription = v;
+                    },
+                    Placeholder = "Short summary of views and rules in this pack"
+                }),
+                UiHelpers.Field("Tags (comma-separated, optional)", new Input
+                {
+                    Key = "pack-save-tags",
+                    Class = "w-full min-w-0 overflow-hidden",
+                    Value = _packTags,
+                    ValueChanged = v =>
+                    {
+                        _tagsEditedManually = true;
+                        _packTags = v;
+                    },
+                    Placeholder = "tweetdeck, labels, workflow"
+                })
+            };
+
+            var baseRuleCount = host.State.BaseSpec.Rules.Count;
+            var baseLensCount = host.State.BaseSpec.Lenses.Count;
+            if (baseRuleCount > 0 || baseLensCount > 0 || activeOverlays.Count > 0)
+            {
+                formNodes.Add(UiHelpers.Box("mln-aw-row",
+                    new Switch
+                    {
+                        Id = "aw-pack-save-rules",
+                        Checked = _includeRulesAndLenses,
+                        CheckedChanged = v =>
+                        {
+                            _includeRulesAndLenses = v;
+                            if (!v) _includeOverlays = false;
+                            Invalidate();
+                        }
+                    },
+                    new Label
+                    {
+                        For = "aw-pack-save-rules",
+                        Children = [new UIText($"Include rules & lenses ({baseRuleCount} rule{(baseRuleCount == 1 ? "" : "s")}, {baseLensCount} lens{(baseLensCount == 1 ? "" : "es")})")]
+                    }));
+            }
+
+            if (_includeRulesAndLenses && activeOverlays.Count > 0)
+            {
+                formNodes.Add(UiHelpers.Box("mln-aw-row",
+                    new Switch
+                    {
+                        Id = "aw-pack-save-overlays",
+                        Checked = _includeOverlays,
+                        CheckedChanged = v => { _includeOverlays = v; Invalidate(); }
+                    },
+                    new Label
+                    {
+                        For = "aw-pack-save-overlays",
+                        Children = [new UIText($"Also bundle rules & lenses from {activeOverlays.Count} active add-on pack(s)")]
+                    }));
+            }
+
+            if (!string.IsNullOrWhiteSpace(host.State.PackCatalog.UserPacksDirectory))
+            {
+                var previewSlug = string.IsNullOrWhiteSpace(_packSlug) ? "<slug>" : StarterPackCatalog.Slugify(_packSlug);
+                formNodes.Add(UiHelpers.Label(
+                    $"Saved to {System.IO.Path.Combine(host.State.PackCatalog.UserPacksDirectory!, $"{previewSlug}.mailien.yaml")}",
+                    "mln-aw-muted"));
+            }
+
+            if (!string.IsNullOrWhiteSpace(_saveError))
+                formNodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(_saveError)));
+
+            formNodes.Add(UiHelpers.Box("mln-aw-row",
+                UiHelpers.Btn("Save Pack", () => SaveCurrentPack(host), ButtonVariant.Default, ButtonSize.Sm),
+                UiHelpers.Btn("Cancel", () => { _showSaveForm = false; _saveError = null; Invalidate(); }, ButtonVariant.Outline, ButtonSize.Sm)));
+
+            dialogBody.Add(UiHelpers.Box("mln-aw-lens-card", formNodes));
+        }
+
         var cards = new List<Node>();
         foreach (var pack in host.State.PackCatalog.Packs)
         {
-            var isCurrent = string.Equals(host.State.ActiveSpec.Metadata.Slug, pack.Slug, StringComparison.OrdinalIgnoreCase);
-            var tagChips = pack.Tags.Select(t => (Node)UiHelpers.Chip(t, BadgeVariant.Outline)).ToList();
+            var isCurrentLayout = string.Equals(baseSlug, pack.Slug, StringComparison.OrdinalIgnoreCase);
+            var isOverlayEnabled = host.State.IsOverlayPackEnabled(pack.Slug);
+            var (viewCount, ruleCount, lensCount) = InspectPackCounts(pack.SpecYaml);
+            var countsLabel = $"{viewCount} view{(viewCount == 1 ? "" : "s")} · {ruleCount} rule{(ruleCount == 1 ? "" : "s")} · {lensCount} lens{(lensCount == 1 ? "" : "es")}";
+
+            var tagChips = new List<Node> { UiHelpers.Chip(countsLabel, BadgeVariant.Secondary) };
+            foreach (var t in pack.Tags)
+                tagChips.Add(UiHelpers.Chip(t, BadgeVariant.Outline));
+
+            var capturedPack = pack;
+            var controls = new List<Node>
+            {
+                UiHelpers.Btn(
+                    isCurrentLayout ? "Active Layout" : "Use Layout",
+                    () =>
+                    {
+                        host.State.SetSearchQuery(string.Empty);
+                        host.State.SwitchStarterPack(capturedPack.Slug);
+                        host.ShowToast("Layout pack applied", capturedPack.Name, ToastVariant.Success);
+                    },
+                    isCurrentLayout ? ButtonVariant.Outline : ButtonVariant.Default,
+                    ButtonSize.Sm)
+            };
+
+            if (ruleCount > 0 || lensCount > 0)
+            {
+                var switchId = $"aw-pack-overlay-{capturedPack.Slug}";
+                controls.Add(UiHelpers.Box("mln-aw-row",
+                    new Switch
+                    {
+                        Id = switchId,
+                        Checked = isOverlayEnabled,
+                        CheckedChanged = enabled =>
+                        {
+                            host.State.SetOverlayPackEnabled(capturedPack.Slug, enabled);
+                            host.ShowToast(
+                                enabled ? "Rules & lenses enabled" : "Rules & lenses disabled",
+                                capturedPack.Name,
+                                ToastVariant.Info);
+                        }
+                    },
+                    new Label
+                    {
+                        For = switchId,
+                        Children = [new UIText(isOverlayEnabled ? "Rules active" : "Add rules & lenses")]
+                    }));
+            }
+
+            if (capturedPack.IsCustom)
+            {
+                controls.Add(UiHelpers.Btn(
+                    "Delete",
+                    () =>
+                    {
+                        if (host.State.DeleteCustomPack(capturedPack.Slug))
+                            host.ShowToast("Custom pack deleted", capturedPack.Name, ToastVariant.Info);
+                    },
+                    ButtonVariant.Destructive,
+                    ButtonSize.Xs));
+            }
+
+            var headerBadges = new List<Node>();
+            if (capturedPack.IsCustom)
+                headerBadges.Add(UiHelpers.Chip("Custom", BadgeVariant.Default));
+            headerBadges.Add(UiHelpers.Chip($"v{pack.Version}", isCurrentLayout || isOverlayEnabled ? BadgeVariant.Default : BadgeVariant.Secondary));
+
             cards.Add(new Card
             {
+                Key = $"pack-card-{pack.Slug}",
                 Children =
                 [
                     new CardHeader
@@ -1352,7 +1842,7 @@ public sealed class PackPickerDialog : Component
                         [
                             UiHelpers.Box("mln-aw-thread-top",
                                 new CardTitle { Children = [new UIText(pack.Name)] },
-                                UiHelpers.Chip($"v{pack.Version}", isCurrent ? BadgeVariant.Default : BadgeVariant.Secondary)),
+                                UiHelpers.Box("mln-aw-row", headerBadges)),
                             new CardDescription { Children = [new UIText(pack.Description)] }
                         ]
                     },
@@ -1362,20 +1852,14 @@ public sealed class PackPickerDialog : Component
                         Children =
                         [
                             UiHelpers.Box("mln-aw-tag-row", tagChips),
-                            UiHelpers.Btn(
-                                isCurrent ? "Reload Pack" : "Apply Pack",
-                                () =>
-                                {
-                                    host.State.SetSearchQuery(string.Empty);
-                                    host.State.SwitchStarterPack(pack.Slug);
-                                    host.ShowToast("Starter pack loaded", pack.Name, ToastVariant.Success);
-                                },
-                                isCurrent ? ButtonVariant.Outline : ButtonVariant.Default)
+                            UiHelpers.Box("mln-aw-row", controls)
                         ]
                     }
                 ]
             });
         }
+
+        dialogBody.Add(UiHelpers.Box("mln-aw-grid-2", cards));
 
         return new Dialog
         {
@@ -1395,15 +1879,29 @@ public sealed class PackPickerDialog : Component
                         {
                             Children =
                             [
-                                new DialogTitle { Children = [new UIText("Starter Packs")] },
-                                new DialogDescription { Children = [new UIText("Swap the entire layout, keymaps, rules, and Lenses live.")] }
+                                new DialogTitle { Children = [new UIText("Workspace Packs")] },
+                                new DialogDescription { Children = [new UIText("Pick one Display Layout pack, toggle on any Rules & Lenses packs, or save your current sculpted setup as a reusable custom pack.")] }
                             ]
                         },
-                        UiHelpers.Box("mln-aw-grid-2", cards)
+                        topControls,
+                        UiHelpers.Box("mln-aw-dialog-scroll", UiHelpers.Box("mln-aw-col", dialogBody))
                     ]
                 }
             ]
         };
+    }
+
+    private static (int Views, int Rules, int Lenses) InspectPackCounts(string yaml)
+    {
+        try
+        {
+            var spec = WorkspaceSpecCodec.DeserializeYaml(yaml);
+            return (spec.Perspectives.Count, spec.Rules.Count, spec.Lenses.Count);
+        }
+        catch
+        {
+            return (0, 0, 0);
+        }
     }
 }
 

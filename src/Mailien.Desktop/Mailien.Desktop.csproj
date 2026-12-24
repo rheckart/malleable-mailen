@@ -17,5 +17,6 @@
   </ItemGroup>
   <ItemGroup>
     <AwAUITailwindStylesheet Include="Styles/mailien-awaui.css" />
+    <EmbeddedResource Include="Assets/mailien-icon.png" LogicalName="Mailien.Desktop.Assets.mailien-icon.png" />
   </ItemGroup>
 </Project>

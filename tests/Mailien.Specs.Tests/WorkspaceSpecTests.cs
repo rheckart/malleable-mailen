@@ -220,6 +220,7 @@ public sealed class WorkspaceSpecTests
 
     [Theory]
     [InlineData("classic-omamail.mailien.yaml", true)]
+    [InlineData("auto-label-inbox.mailien.yaml", true)]
     [InlineData("hey-screener.mailien.yaml", false)]
     [InlineData("dev-triage.mailien.yaml", false)]
     [InlineData("finance-receipts.mailien.yaml", false)]
@@ -237,5 +238,35 @@ public sealed class WorkspaceSpecTests
         var analysis = compiler.AnalyzeWorkspaceSpec(spec);
         Assert.True(analysis.IsValid, string.Join("\n", analysis.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         Assert.Equal(expectAotSafe, analysis.Capabilities.IsAotMobileSafe);
+    }
+
+    [Fact]
+    public void WorkspaceSpecComposer_MergesOverlayRulesLensesAndCapabilities_PreservingBaseLayout()
+    {
+        var packsDir = FindPacksDirectory();
+        var classic = WorkspaceSpecCodec.DeserializeYaml(File.ReadAllText(Path.Combine(packsDir, "classic-omamail.mailien.yaml")));
+        var autoLabel = WorkspaceSpecCodec.DeserializeYaml(File.ReadAllText(Path.Combine(packsDir, "auto-label-inbox.mailien.yaml")));
+        var finance = WorkspaceSpecCodec.DeserializeYaml(File.ReadAllText(Path.Combine(packsDir, "finance-receipts.mailien.yaml")));
+
+        var composed = WorkspaceSpecComposer.Compose(classic, [classic, autoLabel, finance]);
+
+        // Base perspectives & metadata preserved (not overwritten by overlays)
+        Assert.Equal("classic-omamail", composed.Metadata.Slug);
+        Assert.Equal(classic.Perspectives.Select(p => p.Id), composed.Perspectives.Select(p => p.Id));
+
+        // Rules merged & deduplicated (no duplicate classic rules when classic is passed as overlay too)
+        Assert.Contains(composed.Rules, r => r.Id == "quiet-evenings");
+        Assert.Contains(composed.Rules, r => r.Id == "auto-classify-inbox");
+        Assert.Contains(composed.Rules, r => r.Id == "auto-archive-small-receipts");
+        Assert.Equal(1, composed.Rules.Count(r => r.Id == "quiet-evenings"));
+
+        // Lenses & MCP exports merged
+        Assert.Contains(composed.Lenses, l => l.Id == "otp-code");
+        Assert.Contains(composed.Lenses, l => l.Id == "invoice-extractor");
+        Assert.Contains(composed.McpExports, m => m.Id == "unpaid-invoices");
+        Assert.Contains("write:mail_state", composed.DeclaredCapabilities);
+
+        var validation = WorkspaceSpecValidator.Validate(composed);
+        Assert.True(validation.IsValid, string.Join("\n", validation.Errors.Select(e => $"{e.Code}: {e.Message}")));
     }
 }

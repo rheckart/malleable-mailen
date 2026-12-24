@@ -7,6 +7,12 @@ public interface ISettingsService
     Task<AiClientConfig> GetAiConfigAsync(CancellationToken ct = default);
     Task<AiConnectionTestResult> TestAiConnectionAsync(AiClientConfig config, string? apiKeyOverride, CancellationToken ct = default);
     Task SaveAiConfigAsync(AiClientConfig config, string? apiKeyOverride, bool clearApiKey = false, CancellationToken ct = default);
+    Task<(bool HasDedicatedKey, bool HasEffectiveKey, string Source)> GetGeminiDecisionsKeyStatusAsync(CancellationToken ct = default) =>
+        Task.FromResult((false, !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("GOOGLE_GEMINI_API_KEY")), "env"));
+    Task SaveGeminiDecisionsApiKeyAsync(string? apiKey, bool clear = false, CancellationToken ct = default) =>
+        Task.CompletedTask;
+    Task<RuleExecutionReport> RunWorkspaceRulesAsync(bool reprocessDeclined = false, CancellationToken ct = default) =>
+        Task.FromResult(new RuleExecutionReport([], 0));
 
     Task<IReadOnlyList<UiAccountSummary>> GetAccountsAsync(CancellationToken ct = default);
     Task<UiAccountSummary> AddAccountAsync(UiAddAccountRequest request, CancellationToken ct = default);

@@ -27,22 +27,35 @@ public sealed class LocalDesktopSettingsService : ISettingsService
     private readonly ConfigurableChatClient _chatClient;
     private readonly ISyncEngine _syncEngine;
     private readonly DesktopCloudSyncService? _cloudSync;
+    private readonly WorkspaceRuleExecutionEngine? _ruleEngine;
+    private readonly WorkspaceStateService? _workspaceState;
+    private readonly GeminiDecisionsKeyProvider? _decisionsKeyProvider;
+    private readonly DesktopLaunchOptions? _launchOptions;
 
     public LocalDesktopSettingsService(
         LocalDbStore store,
         ISecretStore secrets,
         ConfigurableChatClient chatClient,
         ISyncEngine syncEngine,
-        DesktopCloudSyncService? cloudSync = null)
+        DesktopCloudSyncService? cloudSync = null,
+        WorkspaceRuleExecutionEngine? ruleEngine = null,
+        WorkspaceStateService? workspaceState = null,
+        GeminiDecisionsKeyProvider? decisionsKeyProvider = null,
+        DesktopLaunchOptions? launchOptions = null)
     {
         _store = store ?? throw new ArgumentNullException(nameof(store));
         _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
         _chatClient = chatClient ?? throw new ArgumentNullException(nameof(chatClient));
         _syncEngine = syncEngine ?? throw new ArgumentNullException(nameof(syncEngine));
         _cloudSync = cloudSync;
+        _ruleEngine = ruleEngine;
+        _workspaceState = workspaceState;
+        _decisionsKeyProvider = decisionsKeyProvider;
+        _launchOptions = launchOptions;
     }
 
     public static string AiSecretKey(string provider) => $"ai_api_key:{AiProviderKind.Normalize(provider)}";
+    public static string GeminiDecisionsSecretKey => "ai_api_key:gemini_decisions";
     public static string AccountJmapTokenKey(string accountId) => $"account_secret:{accountId}:jmap_token";
     public static string AccountAppPasswordKey(string accountId) => $"account_secret:{accountId}:app_password";
     public static string AccountCalDavPasswordKey(string accountId) => $"account_secret:{accountId}:caldav_password";
@@ -59,6 +72,70 @@ public sealed class LocalDesktopSettingsService : ISettingsService
             : await _secrets.GetAsync(AiSecretKey(config.Provider), ct).ConfigureAwait(false);
 
         _chatClient.Configure(config, apiKey);
+
+        if (_decisionsKeyProvider is not null)
+        {
+            var dedicatedKey = await _secrets.GetAsync(GeminiDecisionsSecretKey, ct).ConfigureAwait(false);
+            var geminiKey = config.Provider == AiProviderKind.Gemini
+                ? apiKey
+                : await _secrets.GetAsync(AiSecretKey(AiProviderKind.Gemini), ct).ConfigureAwait(false);
+            _decisionsKeyProvider.SetDedicatedKey(dedicatedKey);
+            _decisionsKeyProvider.SetGeminiAiKey(geminiKey);
+        }
+    }
+
+    public async Task<(bool HasDedicatedKey, bool HasEffectiveKey, string Source)> GetGeminiDecisionsKeyStatusAsync(CancellationToken ct = default)
+    {
+        if (_decisionsKeyProvider is not null)
+        {
+            var dedicatedKey = await _secrets.GetAsync(GeminiDecisionsSecretKey, ct).ConfigureAwait(false);
+            var geminiKey = await _secrets.GetAsync(AiSecretKey(AiProviderKind.Gemini), ct).ConfigureAwait(false);
+            _decisionsKeyProvider.SetDedicatedKey(dedicatedKey);
+            _decisionsKeyProvider.SetGeminiAiKey(geminiKey);
+            return _decisionsKeyProvider.GetStatus();
+        }
+
+        var storedDedicated = await _secrets.GetAsync(GeminiDecisionsSecretKey, ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(storedDedicated))
+            return (true, true, "dedicated");
+        var storedGemini = await _secrets.GetAsync(AiSecretKey(AiProviderKind.Gemini), ct).ConfigureAwait(false);
+        if (!string.IsNullOrWhiteSpace(storedGemini))
+            return (false, true, "gemini_ai");
+        var env = Environment.GetEnvironmentVariable("GOOGLE_GEMINI_API_KEY") ?? Environment.GetEnvironmentVariable("GEMINI_API_KEY");
+        return !string.IsNullOrWhiteSpace(env) ? (false, true, "env") : (false, false, "none");
+    }
+
+    public async Task SaveGeminiDecisionsApiKeyAsync(string? apiKey, bool clear = false, CancellationToken ct = default)
+    {
+        if (clear)
+        {
+            await _secrets.DeleteAsync(GeminiDecisionsSecretKey, ct).ConfigureAwait(false);
+            _decisionsKeyProvider?.SetDedicatedKey(null);
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(apiKey))
+        {
+            var trimmed = apiKey.Trim();
+            await _secrets.SetAsync(GeminiDecisionsSecretKey, trimmed, ct).ConfigureAwait(false);
+            _decisionsKeyProvider?.SetDedicatedKey(trimmed);
+        }
+    }
+
+    public async Task<RuleExecutionReport> RunWorkspaceRulesAsync(bool reprocessDeclined = false, CancellationToken ct = default)
+    {
+        await _store.InitializeAsync(ct).ConfigureAwait(false);
+        if (_ruleEngine is null || _workspaceState is null)
+            return new RuleExecutionReport([], 0);
+
+        var isDemo = _launchOptions?.Demo == true;
+        return await _ruleEngine.ExecuteAsync(
+            _workspaceState.ActiveSpec,
+            new RuleExecutionOptions(
+                Target: "desktop",
+                FlushOutbox: !isDemo,
+                ReprocessPreviouslyDeclined: reprocessDeclined),
+            ct).ConfigureAwait(false);
     }
 
     public async Task<AiClientConfig> GetAiConfigAsync(CancellationToken ct = default)
@@ -146,6 +223,9 @@ public sealed class LocalDesktopSettingsService : ISettingsService
             HasApiKey: !string.IsNullOrEmpty(effectiveKey));
 
         _chatClient.Configure(updated, effectiveKey);
+
+        if (_decisionsKeyProvider is not null && provider == AiProviderKind.Gemini)
+            _decisionsKeyProvider.SetGeminiAiKey(effectiveKey);
     }
 
     public async Task<IReadOnlyList<UiAccountSummary>> GetAccountsAsync(CancellationToken ct = default)
@@ -252,7 +332,8 @@ public sealed class LocalDesktopSettingsService : ISettingsService
             var res = await _syncEngine.SyncAccountAsync(accountId, ct).ConfigureAwait(false);
             var account = await _store.GetAccountAsync(accountId, ct).ConfigureAwait(false);
             var label = account?.Email ?? accountId;
-            return $"Synced {res.Messages.Count} message(s) for {label}.";
+            var ruleSuffix = await TryRunRulesAfterSyncAsync(accountId, ct).ConfigureAwait(false);
+            return $"Synced {res.Messages.Count} message(s) for {label}.{ruleSuffix}";
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
@@ -274,16 +355,42 @@ public sealed class LocalDesktopSettingsService : ISettingsService
         try
         {
             await _syncEngine.SyncAllAccountsAsync(ct).ConfigureAwait(false);
+            var ruleSuffix = await TryRunRulesAfterSyncAsync(accountId: null, ct).ConfigureAwait(false);
             var updated = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
             var failing = updated.Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.LastError)).ToList();
             var summary = failing.Count == 0
-                ? $"Synced {enabledCount} account(s)."
-                : $"Synced {enabledCount} account(s) ({failing.Count} with errors).";
+                ? $"Synced {enabledCount} account(s).{ruleSuffix}"
+                : $"Synced {enabledCount} account(s) ({failing.Count} with errors).{ruleSuffix}";
             return new UiSyncSummary(failing.Count == 0, enabledCount, failing.Count, summary, failing.FirstOrDefault()?.LastError);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             return new UiSyncSummary(false, enabledCount, enabledCount, $"Sync failed: {ex.Message}", ex.Message);
+        }
+    }
+
+    private async Task<string> TryRunRulesAfterSyncAsync(string? accountId, CancellationToken ct)
+    {
+        if (_ruleEngine is null || _workspaceState is null || _launchOptions?.Demo == true)
+            return string.Empty;
+
+        var spec = _workspaceState.ActiveSpec;
+        if (!spec.Rules.Any(r => r.Enabled && WorkspaceRuleExecutionEngine.MatchesTarget(r.RunOn, "desktop")))
+            return string.Empty;
+
+        try
+        {
+            var report = await _ruleEngine.ExecuteAsync(
+                spec,
+                new RuleExecutionOptions(Target: "desktop", AccountId: accountId, FlushOutbox: true),
+                ct).ConfigureAwait(false);
+            return report.TotalLabeled > 0
+                ? $" Rules labeled {report.TotalLabeled} message(s)."
+                : string.Empty;
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            return string.Empty;
         }
     }
 

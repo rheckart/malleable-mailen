@@ -24,6 +24,7 @@ public sealed class RuleConditionSpec
     public List<string>? HasAttachmentExts { get; set; }
     public bool? SenderInContacts { get; set; }
     public bool? HasListUnsubscribe { get; set; }
+    public bool? HasUserLabels { get; set; }
     public int? DomainAgeDaysLessThan { get; set; }
     public int? ScamScoreAtLeast { get; set; }
     public RuleConditionSpec? Not { get; set; }

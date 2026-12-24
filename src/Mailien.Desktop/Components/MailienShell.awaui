@@ -1,9 +1,16 @@
 <div class="mln-aw-root" tabindex="0" @onkeydown="HandleKeyDown">
-    <div class="mln-aw-topbar">
+    <div @key='"topbar"' class="mln-aw-topbar">
         <div class="mln-aw-brand">
+            <MailienBrandIcon />
             <text class="mln-aw-brand-name">Mailien</text>
             <Badge Variant="BadgeVariant.Default">AwAUI</Badge>
-            <Badge Variant="BadgeVariant.Outline">@Host.State.ActiveSpec.Metadata.Name</Badge>
+            <div class="mln-aw-pack-badge">
+                <Badge Variant="BadgeVariant.Outline">@Host.State.BaseSpec.Metadata.Name</Badge>
+            </div>
+            @if (Host.State.ActiveOverlayPacks.Count > 0)
+            {
+                <Badge Variant="BadgeVariant.Secondary">@($"+{Host.State.ActiveOverlayPacks.Count} rules")</Badge>
+            }
         </div>
 
         @if (!Host.State.IsMobile)
@@ -50,7 +57,7 @@
 
     @if (_syncErrorCount > 0 && !_errorStripDismissed)
     {
-        <div class="mln-aw-error-strip">
+        <div @key='"error-strip"' class="mln-aw-error-strip">
             <text class="mln-aw-error-strip-text">@ErrorStripMessage</text>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Xs" @onclick='() => Host.State.OpenSettings("logs")'>View Logs</AwAUI.Shadcn.Button>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Xs" @onclick='() => Host.State.OpenSettings("accounts")'>Accounts</AwAUI.Shadcn.Button>
@@ -60,13 +67,13 @@
 
     @if (!string.IsNullOrWhiteSpace(Host.State.StatusMessage))
     {
-        <div class="mln-aw-toast-strip">
+        <div @key='"toast-strip"' class="mln-aw-toast-strip">
             <text>@Host.State.StatusMessage</text>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Ghost" Size="ButtonSize.Xs" @onclick="() => Host.State.Notify(null)">Dismiss</AwAUI.Shadcn.Button>
         </div>
     }
 
-    <div class="mln-aw-workspace">
+    <div @key='"workspace"' class="mln-aw-workspace">
         @if (Host.State.ActivePerspective is { } perspective)
         {
             var rootNode = Host.State.IsMobile && perspective.MobileLayout is not null
@@ -83,7 +90,7 @@
 
     @if (Host.State.IsMobile)
     {
-        <div class="mln-aw-mobile-nav">
+        <div @key='"mobile-nav"' class="mln-aw-mobile-nav">
             @foreach (var p in Host.State.ActiveSpec.Perspectives)
             {
                 var active = string.Equals(p.Id, Host.State.ActivePerspective?.Id, StringComparison.Ordinal);
@@ -100,35 +107,35 @@
 
     @if (Host.State.IsSculptorOpen)
     {
-        <div class="mln-aw-drawer">
-            <AiSculptorPanel ShowCloseButton="true" OnClose="() => Host.State.ToggleSculptor(false)" />
+        <div @key='"sculptor-drawer"' class="mln-aw-drawer">
+            <AiSculptorPanel @key='"sculptor-panel"' ShowCloseButton="true" OnClose="CloseSculptor" />
         </div>
     }
 
     @if (Host.State.IsSettingsOpen)
     {
-        <SettingsDialog />
+        <SettingsDialog @key='"settings-dialog"' />
     }
 
     @if (Host.State.IsPackPickerOpen)
     {
-        <PackPickerDialog />
+        <PackPickerDialog @key='"pack-picker-dialog"' />
     }
 
     @if (Host.State.IsComposeOpen)
     {
-        <ComposeDialog />
+        <ComposeDialog @key='"compose-dialog"' />
     }
 
     @if (Host.State.InspectedLens is not null)
     {
-        <LensInspectorDialog />
+        <LensInspectorDialog @key='"lens-inspector-dialog"' />
     }
 
     @if (_labelThread is not null)
     {
-        <LabelPromptDialog Thread="@_labelThread" OnClose="CloseLabelPrompt" />
+        <LabelPromptDialog @key='"label-prompt-dialog"' Thread="@_labelThread" OnClose="CloseLabelPrompt" />
     }
 
-    <Toaster Store="@Host.Toasts" Position="ToasterPosition.BottomRight" RichColors="true" CloseButton="true" />
+    <Toaster @key='"toaster"' Store="@Host.Toasts" Position="ToasterPosition.BottomRight" RichColors="true" CloseButton="true" />
 </div>
