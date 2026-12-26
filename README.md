@@ -1,5 +1,7 @@
 # Malleable Mailien
 
+[![built with: dna](https://img.shields.io/badge/built%20with-dna-512BD4)](https://github.com/VincentH-Net/dotnet-agentic-engineering)
+
 A malleable, cross-platform, AI-sculptable communication platform built on **.NET 11 / C#**.
 
 All four phases are implemented and integrated in this repository:
