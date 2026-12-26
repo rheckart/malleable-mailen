@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -28,30 +27,69 @@ public sealed class GoogleContactsProvider : IContactsProvider
     public async Task<ContactsSyncResult> SyncContactsAsync(AccountRecord account, string? cursor, CancellationToken ct = default)
     {
         var defaultBook = new AddressBookRecord($"google:{account.Id}:contacts", account.Id, "Google Contacts", IsDefault: true, IsReadOnly: false);
-        var url = $"{_baseUrl}/people/me/connections?personFields=names,emailAddresses,memberships&requestSyncToken=true";
-        if (!string.IsNullOrWhiteSpace(cursor))
-            url += $"&syncToken={Uri.EscapeDataString(cursor)}";
+        var activeCursor = string.IsNullOrWhiteSpace(cursor) ? null : cursor;
+        var didFullSync = activeCursor is null;
 
-        using var doc = await GetJsonAsync(account, url, ct).ConfigureAwait(false);
-        var nextCursor = doc.RootElement.TryGetProperty("nextSyncToken", out var nst) ? nst.GetString() : cursor;
-        var contacts = new List<ContactRecord>();
-        var deletedIds = new List<string>();
-
-        if (doc.RootElement.TryGetProperty("connections", out var arr) && arr.ValueKind == JsonValueKind.Array)
+        for (var attempt = 0; attempt < 2; attempt++)
         {
-            foreach (var person in arr.EnumerateArray())
+            var contacts = new List<ContactRecord>();
+            var deletedIds = new List<string>();
+            string? pageToken = null;
+            var nextCursor = activeCursor;
+            var retryFullSync = false;
+
+            do
             {
-                var id = person.TryGetProperty("resourceName", out var rn) ? rn.GetString() ?? string.Empty : string.Empty;
-                if (person.TryGetProperty("metadata", out var meta) && meta.TryGetProperty("deleted", out var del) && del.ValueKind == JsonValueKind.True)
+                var url = $"{_baseUrl}/people/me/connections?personFields=names,emailAddresses,memberships&pageSize=200&requestSyncToken=true";
+                if (!string.IsNullOrWhiteSpace(activeCursor))
+                    url += $"&syncToken={Uri.EscapeDataString(activeCursor)}";
+                if (!string.IsNullOrWhiteSpace(pageToken))
+                    url += $"&pageToken={Uri.EscapeDataString(pageToken)}";
+
+                using var resp = await GoogleOAuthHttpHelper.SendWithAuthRetryAsync(
+                    _http, _secrets, account, () => new HttpRequestMessage(HttpMethod.Get, url), "Google Contacts", ct).ConfigureAwait(false);
+                var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+
+                if (resp.StatusCode == HttpStatusCode.Gone && !string.IsNullOrWhiteSpace(activeCursor) && attempt == 0)
                 {
-                    deletedIds.Add(id);
-                    continue;
+                    activeCursor = null;
+                    didFullSync = true;
+                    retryFullSync = true;
+                    break;
                 }
-                contacts.Add(ParsePerson(person));
+
+                if (!resp.IsSuccessStatusCode)
+                    throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Google Contacts");
+
+                using var doc = JsonDocument.Parse(body);
+                if (doc.RootElement.TryGetProperty("nextSyncToken", out var nst) && nst.GetString() is { } tok && !string.IsNullOrWhiteSpace(tok))
+                    nextCursor = tok;
+
+                if (doc.RootElement.TryGetProperty("connections", out var arr) && arr.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var person in arr.EnumerateArray())
+                    {
+                        var id = person.TryGetProperty("resourceName", out var rn) ? rn.GetString() ?? string.Empty : string.Empty;
+                        if (person.TryGetProperty("metadata", out var meta) && meta.TryGetProperty("deleted", out var del) && del.ValueKind == JsonValueKind.True)
+                        {
+                            deletedIds.Add(id);
+                            continue;
+                        }
+                        contacts.Add(ParsePerson(person));
+                    }
+                }
+
+                pageToken = doc.RootElement.TryGetProperty("nextPageToken", out var npt) ? npt.GetString() : null;
             }
+            while (!string.IsNullOrWhiteSpace(pageToken));
+
+            if (retryFullSync)
+                continue;
+
+            return new ContactsSyncResult(account.Id, nextCursor, [defaultBook], contacts, deletedIds, FullSync: didFullSync);
         }
 
-        return new ContactsSyncResult(account.Id, nextCursor, [defaultBook], contacts, deletedIds, FullSync: string.IsNullOrWhiteSpace(cursor));
+        return new ContactsSyncResult(account.Id, null, [defaultBook], [], [], FullSync: true);
     }
 
     public async Task<ContactRecord> UpsertContactAsync(AccountRecord account, string addressBookId, ContactRecord contact, CancellationToken ct = default)
@@ -72,17 +110,22 @@ public sealed class GoogleContactsProvider : IContactsProvider
             ["emailAddresses"] = new JsonArray(contact.Emails.Select(e => (JsonNode)new JsonObject { ["value"] = e }).ToArray())
         };
 
+        var payloadJson = payload.ToJsonString();
         var url = contact.Id.StartsWith("people/", StringComparison.Ordinal)
             ? $"{_baseUrl}/{contact.Id}:updateContact?updatePersonFields=names,emailAddresses"
             : $"{_baseUrl}/people:createContact";
         var method = contact.Id.StartsWith("people/", StringComparison.Ordinal) ? new HttpMethod("PATCH") : HttpMethod.Post;
 
-        using var req = new HttpRequestMessage(method, url)
-        {
-            Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
-        };
-        await ApplyBearerAsync(req, account, ct).ConfigureAwait(false);
-        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        using var resp = await GoogleOAuthHttpHelper.SendWithAuthRetryAsync(
+            _http,
+            _secrets,
+            account,
+            () => new HttpRequestMessage(method, url)
+            {
+                Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
+            },
+            "Google Contacts",
+            ct).ConfigureAwait(false);
         var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, json, "Google Contacts");
@@ -94,30 +137,10 @@ public sealed class GoogleContactsProvider : IContactsProvider
     public async Task DeleteContactAsync(AccountRecord account, string addressBookId, string contactId, CancellationToken ct = default)
     {
         var url = $"{_baseUrl}/{contactId}:deleteContact";
-        using var req = new HttpRequestMessage(HttpMethod.Delete, url);
-        await ApplyBearerAsync(req, account, ct).ConfigureAwait(false);
-        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
+        using var resp = await GoogleOAuthHttpHelper.SendWithAuthRetryAsync(
+            _http, _secrets, account, () => new HttpRequestMessage(HttpMethod.Delete, url), "Google Contacts", ct).ConfigureAwait(false);
         if (resp.StatusCode != HttpStatusCode.NotFound && !resp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "Google Contacts");
-    }
-
-    private async Task<JsonDocument> GetJsonAsync(AccountRecord account, string url, CancellationToken ct)
-    {
-        using var req = new HttpRequestMessage(HttpMethod.Get, url);
-        await ApplyBearerAsync(req, account, ct).ConfigureAwait(false);
-        using var resp = await _http.SendAsync(req, ct).ConfigureAwait(false);
-        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
-            throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Google Contacts");
-        return JsonDocument.Parse(body);
-    }
-
-    private async Task ApplyBearerAsync(HttpRequestMessage req, AccountRecord account, CancellationToken ct)
-    {
-        var token = await AccountSecretKeys.GetFirstSecretAsync(
-            _secrets, ct, AccountSecretKeys.OAuthAccessTokenKeys(account.Id)).ConfigureAwait(false);
-        if (!string.IsNullOrEmpty(token))
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }
 
     private static ContactRecord ParsePerson(JsonElement person)

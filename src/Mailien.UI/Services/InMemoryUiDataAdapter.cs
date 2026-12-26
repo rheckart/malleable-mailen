@@ -38,13 +38,17 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
 
     private readonly object _gate = new();
     private readonly List<StoredMessage> _messages = [];
+    private readonly List<UiCalendarInfo> _calendars = [];
     private readonly List<UiCalendarEventView> _events = [];
+    private bool _deduplicateEvents;
     private readonly List<UiContactView> _contacts = [];
     private readonly Dictionary<string, DomainIntelRecord> _domainIntel = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _remoteImageAllowedSenders = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<string> _trustedSenders = new(StringComparer.OrdinalIgnoreCase);
     private readonly List<UiLensCardView> _lensCards = [];
     private readonly List<UiAnnotationRow> _annotations = [];
+    private readonly List<UiSendIdentity> _identities = [];
+    private readonly Dictionary<string, (UiComposeDraft Draft, DateTimeOffset UpdatedAt)> _drafts = new(StringComparer.Ordinal);
     private readonly DateTimeOffset _now = DateTimeOffset.UtcNow;
     private int _nextId = 100;
 
@@ -110,7 +114,8 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
                         m.Date, m.IsRead, m.IsStarred, m.HasListUnsubscribe, m.AuthResults,
                         hasBlocked, blockedUrls, m.Attachments, m.Labels.ToList(), m.LocalScamScore,
                         HasHtmlBody: !string.IsNullOrWhiteSpace(m.RawHtml),
-                        RichHtmlDocument: !string.IsNullOrWhiteSpace(m.RawHtml) ? m.RawHtml : null);
+                        RichHtmlDocument: !string.IsNullOrWhiteSpace(m.RawHtml) ? m.RawHtml : null,
+                        AccountId: m.AccountId);
                 })
                 .ToList();
 
@@ -136,12 +141,69 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
         }
     }
 
+    public Task<IReadOnlyList<UiCalendarInfo>> GetCalendarsAsync(CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult<IReadOnlyList<UiCalendarInfo>>(_calendars.ToList());
+        }
+    }
+
+    public Task SetCalendarVisibleAsync(string calendarId, bool isVisible, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            var idx = _calendars.FindIndex(c => string.Equals(c.Id, calendarId, StringComparison.Ordinal));
+            if (idx >= 0)
+                _calendars[idx] = _calendars[idx] with { IsVisible = isVisible };
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task<bool> GetCalendarDeduplicateAsync(CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            return Task.FromResult(_deduplicateEvents);
+        }
+    }
+
+    public Task SetCalendarDeduplicateAsync(bool enabled, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            _deduplicateEvents = enabled;
+            return Task.CompletedTask;
+        }
+    }
+
     public Task<IReadOnlyList<UiCalendarEventView>> GetCalendarEventsAsync(string mode = "month", CancellationToken ct = default)
     {
         lock (_gate)
         {
-            return Task.FromResult<IReadOnlyList<UiCalendarEventView>>(
-                _events.OrderBy(e => e.Start).ToList());
+            var calById = _calendars.ToDictionary(c => c.Id, StringComparer.Ordinal);
+            var visible = _events
+                .Where(e => !calById.TryGetValue(e.CalendarId, out var c) || c.IsVisible)
+                .ToList();
+            return Task.FromResult(CalendarViewHelper.ApplyDeduplication(visible, calById, filterDuplicates: false).Events);
+        }
+    }
+
+    public Task<IReadOnlyList<UiCalendarEventView>> GetCalendarEventsInRangeAsync(
+        DateTimeOffset start,
+        DateTimeOffset end,
+        bool includeHiddenCalendars = false,
+        bool deduplicate = false,
+        CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            var calById = _calendars.ToDictionary(c => c.Id, StringComparer.Ordinal);
+            var filtered = _events
+                .Where(e => e.End >= start && e.Start <= end)
+                .Where(e => includeHiddenCalendars || !calById.TryGetValue(e.CalendarId, out var c) || c.IsVisible)
+                .ToList();
+            return Task.FromResult(CalendarViewHelper.ApplyDeduplication(filtered, calById, deduplicate).Events);
         }
     }
 
@@ -355,26 +417,106 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
         {
             var id = $"msg-sent-{++_nextId}";
             var threadId = string.IsNullOrWhiteSpace(draft.ReplyToThreadId) ? $"th-sent-{_nextId}" : draft.ReplyToThreadId!;
+            var selectedIdentity = _identities.FirstOrDefault(i =>
+                (!string.IsNullOrWhiteSpace(draft.IdentityId) && string.Equals(i.IdentityId, draft.IdentityId, StringComparison.Ordinal))
+                || (!string.IsNullOrWhiteSpace(draft.FromEmail) && string.Equals(i.Email, draft.FromEmail, StringComparison.OrdinalIgnoreCase)))
+                ?? _identities.FirstOrDefault(i => i.IsDefault)
+                ?? _identities.FirstOrDefault();
+
+            var fromEmail = !string.IsNullOrWhiteSpace(draft.FromEmail) ? draft.FromEmail!.Trim() : selectedIdentity?.Email ?? "rob@example.org";
+            var fromName = !string.IsNullOrWhiteSpace(draft.FromName) ? draft.FromName!.Trim() : selectedIdentity?.DisplayName ?? "Rob Vance";
+            var accountId = !string.IsNullOrWhiteSpace(draft.AccountId) ? draft.AccountId! : selectedIdentity?.AccountId ?? "demo-acct";
+            var bodyHtml = !string.IsNullOrWhiteSpace(draft.BodyHtml)
+                ? draft.BodyHtml!
+                : $"<p>{System.Net.WebUtility.HtmlEncode(draft.BodyText).Replace("\n", "<br/>", StringComparison.Ordinal)}</p>";
+            var bodyText = !string.IsNullOrWhiteSpace(draft.BodyText)
+                ? draft.BodyText
+                : ComposeHtmlHelper.HtmlToPlainText(bodyHtml);
+            var attachments = draft.Attachments?.Select((a, idx) => new AttachmentRecord(
+                Id: a.ContentId ?? $"att-sent-{idx}",
+                Filename: a.Filename,
+                MimeType: a.MimeType,
+                SizeBytes: a.SizeBytes,
+                IsInline: a.IsInline)).ToList() ?? [];
+
             var msg = new StoredMessage
             {
                 Id = id,
-                AccountId = "demo-acct",
+                AccountId = accountId,
                 ThreadId = threadId,
-                From = new EmailAddress("Rob Vance", "rob@example.org"),
-                To = ParseAddresses(draft.To),
-                Cc = ParseAddresses(draft.Cc),
+                From = new EmailAddress(fromName, fromEmail),
+                To = ComposeHtmlHelper.ParseAddressList(draft.To).ToList(),
+                Cc = ComposeHtmlHelper.ParseAddressList(draft.Cc).ToList(),
                 Subject = string.IsNullOrWhiteSpace(draft.Subject) ? "(No subject)" : draft.Subject,
-                Snippet = draft.BodyText.Length > 100 ? draft.BodyText[..100] : draft.BodyText,
-                BodyText = draft.BodyText,
-                RawHtml = $"<p>{System.Net.WebUtility.HtmlEncode(draft.BodyText).Replace("\n", "<br/>", StringComparison.Ordinal)}</p>",
+                Snippet = ComposeHtmlHelper.BuildSnippet(bodyText, 100),
+                BodyText = bodyText,
+                RawHtml = bodyHtml,
                 Date = DateTimeOffset.UtcNow,
                 IsRead = true,
                 Labels = new HashSet<string>(["Sent"], StringComparer.OrdinalIgnoreCase),
+                Attachments = attachments,
                 SenderInContacts = true
             };
             _messages.Add(msg);
+            if (!string.IsNullOrWhiteSpace(draft.DraftId))
+                _drafts.Remove(draft.DraftId);
             return Task.CompletedTask;
         }
+    }
+
+    public Task<IReadOnlyList<UiSendIdentity>> GetSendIdentitiesAsync(CancellationToken ct = default)
+    {
+        lock (_gate)
+            return Task.FromResult<IReadOnlyList<UiSendIdentity>>(_identities.ToList());
+    }
+
+    public Task<IReadOnlyList<UiDraftSummary>> GetDraftsAsync(CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            var list = _drafts
+                .OrderByDescending(kv => kv.Value.UpdatedAt)
+                .Select(kv =>
+                {
+                    var d = kv.Value.Draft;
+                    var text = !string.IsNullOrWhiteSpace(d.BodyText) ? d.BodyText : ComposeHtmlHelper.HtmlToPlainText(d.BodyHtml);
+                    return new UiDraftSummary(
+                        Id: kv.Key,
+                        AccountId: d.AccountId ?? "demo-acct",
+                        IdentityId: d.IdentityId,
+                        To: d.To,
+                        Subject: string.IsNullOrWhiteSpace(d.Subject) ? "(No subject)" : d.Subject,
+                        Snippet: ComposeHtmlHelper.BuildSnippet(text, 80),
+                        UpdatedAt: kv.Value.UpdatedAt,
+                        AttachmentCount: d.Attachments?.Count ?? 0);
+                })
+                .ToList();
+            return Task.FromResult<IReadOnlyList<UiDraftSummary>>(list);
+        }
+    }
+
+    public Task<UiComposeDraft?> GetDraftAsync(string draftId, CancellationToken ct = default)
+    {
+        lock (_gate)
+            return Task.FromResult(_drafts.TryGetValue(draftId, out var entry) ? entry.Draft with { DraftId = draftId } : null);
+    }
+
+    public Task<string> SaveDraftAsync(UiComposeDraft draft, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        lock (_gate)
+        {
+            var id = string.IsNullOrWhiteSpace(draft.DraftId) ? $"draft-{++_nextId}" : draft.DraftId!;
+            _drafts[id] = (draft with { DraftId = id }, DateTimeOffset.UtcNow);
+            return Task.FromResult(id);
+        }
+    }
+
+    public Task DeleteDraftAsync(string draftId, CancellationToken ct = default)
+    {
+        lock (_gate)
+            _drafts.Remove(draftId);
+        return Task.CompletedTask;
     }
 
     public Task SaveContactAsync(UiContactView contact, CancellationToken ct = default)
@@ -394,11 +536,35 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
     {
         lock (_gate)
         {
-            var idx = _events.FindIndex(e => string.Equals(e.Id, calendarEvent.Id, StringComparison.Ordinal));
+            var targetId = !string.IsNullOrWhiteSpace(calendarEvent.SourceEventId)
+                ? calendarEvent.SourceEventId!
+                : calendarEvent.Id;
+            var cal = _calendars.FirstOrDefault(c => string.Equals(c.Id, calendarEvent.CalendarId, StringComparison.Ordinal))
+                      ?? _calendars.FirstOrDefault(c => !c.IsReadOnly);
+            var normalized = calendarEvent with
+            {
+                Id = string.IsNullOrWhiteSpace(targetId) ? $"ev-{++_nextId}" : targetId,
+                SourceEventId = string.IsNullOrWhiteSpace(targetId) ? null : targetId,
+                CalendarId = cal?.Id ?? calendarEvent.CalendarId,
+                CalendarName = cal?.Name ?? calendarEvent.CalendarName,
+                CalendarColor = cal?.Color ?? calendarEvent.CalendarColor ?? CalendarViewHelper.SafeColor(null),
+                IsReadOnly = cal?.IsReadOnly ?? calendarEvent.IsReadOnly
+            };
+            var idx = _events.FindIndex(e => string.Equals(e.Id, normalized.Id, StringComparison.Ordinal));
             if (idx >= 0)
-                _events[idx] = calendarEvent;
+                _events[idx] = normalized;
             else
-                _events.Add(calendarEvent with { Id = string.IsNullOrWhiteSpace(calendarEvent.Id) ? $"ev-{++_nextId}" : calendarEvent.Id });
+                _events.Add(normalized);
+            return Task.CompletedTask;
+        }
+    }
+
+    public Task DeleteCalendarEventAsync(string eventId, CancellationToken ct = default)
+    {
+        lock (_gate)
+        {
+            _events.RemoveAll(e => string.Equals(e.Id, eventId, StringComparison.Ordinal)
+                                   || string.Equals(e.SourceEventId, eventId, StringComparison.Ordinal));
             return Task.CompletedTask;
         }
     }
@@ -643,6 +809,13 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
 
     private void Seed()
     {
+        _identities.AddRange([
+            new UiSendIdentity("demo-acct:id-main", "demo-acct", "id-main", "Rob Vance", "rob@example.org", "fastmail_jmap",
+                SignatureHtml: "<p style=\"color:#6b7280;margin:0;\">Best,<br /><strong>Rob Vance</strong></p>", IsDefault: true),
+            new UiSendIdentity("demo-northstar:id-work", "demo-northstar", "id-work", "Rob (Northstar)", "rob@northstar.dev", "gmail_oauth",
+                SignatureHtml: "<p style=\"color:#6b7280;margin:0;\">Rob Vance — <em>Northstar Labs</em></p>", ReplyTo: "rob@example.org", IsDefault: false)
+        ]);
+
         _domainIntel["github.com"] = new("github.com", 6200, "MarkMonitor", true, true, "github");
         _domainIntel["stripe.com"] = new("stripe.com", 5400, "MarkMonitor", true, true, "mailgun");
         _domainIntel["pagerduty.com"] = new("pagerduty.com", 5100, "SafeNames", true, true, "sendgrid");
@@ -658,10 +831,45 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
             new("ct-5", "Marcus Chen", ["marcus@northstar.dev"], ["Team"], "Northstar Labs", "Staff backend engineer")
         ]);
 
+        _calendars.AddRange([
+            new("cal-personal", "demo-acct", "rob@example.org", "Personal", "#7ab89d", IsDefault: true, IsReadOnly: false, IsVisible: true),
+            new("cal-work", "demo-acct", "rob@example.org", "Work", "#60a5fa", IsDefault: false, IsReadOnly: false, IsVisible: true),
+            new("cal-family", "demo-northstar", "rob@northstar.dev", "Family", "#f691b2", IsDefault: false, IsReadOnly: false, IsVisible: true),
+            new("cal-holidays", "demo-northstar", "rob@northstar.dev", "US Holidays", "#c084fc", IsDefault: false, IsReadOnly: true, IsVisible: true)
+        ]);
+
+        var todayLocal = DateOnly.FromDateTime(DateTime.Now);
+        var localTz = TimeZoneInfo.Local;
+        DateTimeOffset LocalAt(int dayOffset, int hour, int minute = 0)
+        {
+            var dt = todayLocal.AddDays(dayOffset).ToDateTime(new TimeOnly(hour, minute), DateTimeKind.Unspecified);
+            return new DateTimeOffset(dt, localTz.GetUtcOffset(dt));
+        }
+        DateTimeOffset AllDayAt(int dayOffset) =>
+            new(todayLocal.AddDays(dayOffset).ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified), TimeSpan.Zero);
+
         _events.AddRange([
-            new("ev-1", "cal-work", "Work", "Mailien Spec Architecture Review", _now.AddHours(2), _now.AddHours(3), false, ["elena@northstar.dev", "marcus@northstar.dev"], "Zoom"),
-            new("ev-2", "cal-work", "Work", "Quarterly Infra Retrospective", _now.AddDays(1).AddHours(3), _now.AddDays(1).AddHours(4), false, ["elena@northstar.dev"], "Room 4B"),
-            new("ev-3", "cal-personal", "Personal", "Release Freeze Checkpoint", _now.AddDays(2), _now.AddDays(2).AddHours(1), false, ["marcus@northstar.dev"], "Meet")
+            new("ev-1", "cal-work", "Work", "Mailien Spec Architecture Review", LocalAt(0, 9, 30), LocalAt(0, 10, 30), false,
+                ["elena@northstar.dev", "marcus@northstar.dev"], "Zoom",
+                Description: "Review CalendarPane multi-view layout and dedupe scoring.", CalendarColor: "#60a5fa", SourceEventId: "ev-1"),
+            new("ev-sync-work", "cal-work", "Work", "Weekly Design Sync", LocalAt(0, 14, 0), LocalAt(0, 15, 0), false,
+                ["elena@northstar.dev"], "Studio A",
+                Description: "Cross-calendar sync review with design.", CalendarColor: "#60a5fa", IsRecurring: true, RRule: "FREQ=WEEKLY", SourceEventId: "ev-sync-work"),
+            new("ev-sync-personal", "cal-personal", "Personal", "Weekly Design Sync", LocalAt(0, 14, 0), LocalAt(0, 15, 0), false,
+                ["elena@northstar.dev"], "Studio A",
+                Description: "Personal copy of Weekly Design Sync.", CalendarColor: "#7ab89d", IsRecurring: true, RRule: "FREQ=WEEKLY", SourceEventId: "ev-sync-personal"),
+            new("ev-2", "cal-work", "Work", "Q1 Product Roadmap Review", LocalAt(1, 11, 0), LocalAt(1, 12, 0), false,
+                ["elena@northstar.dev"], "Boardroom North",
+                Description: "Quarterly planning and milestones.", CalendarColor: "#60a5fa", SourceEventId: "ev-2"),
+            new("ev-3", "cal-personal", "Personal", "1:1 with Soren", LocalAt(2, 16, 0), LocalAt(2, 16, 45), false,
+                ["marcus@northstar.dev"], "Meet",
+                Description: "Sync on sync engine reliability.", CalendarColor: "#7ab89d", SourceEventId: "ev-3"),
+            new("ev-all-day", "cal-family", "Family", "Nordic Open Source Summit", AllDayAt(1), AllDayAt(2), true,
+                [], "Copenhagen / Stream",
+                Description: "All-day conference talks.", CalendarColor: "#f691b2", SourceEventId: "ev-all-day"),
+            new("ev-holiday", "cal-holidays", "US Holidays", "Winter Observance", AllDayAt(3), AllDayAt(4), true,
+                [], null,
+                Description: "Public holiday.", CalendarColor: "#c084fc", IsReadOnly: true, SourceEventId: "ev-holiday")
         ]);
 
         var otpLens = new LensSpec

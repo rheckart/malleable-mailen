@@ -290,9 +290,9 @@ public static class DesktopCoreServices
         services.TryAddSingleton(sp => new FastmailJmapProvider(sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<ISecretStore>()));
         services.TryAddSingleton(sp => new GmailApiProvider(sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<ISecretStore>()));
         services.TryAddSingleton(sp => new ImapSmtpProvider(sp.GetRequiredService<ISecretStore>()));
-        services.TryAddSingleton(sp => new CalDavProvider(sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<ISecretStore>()));
+        services.TryAddSingleton(sp => new CalDavProvider(sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<ISecretStore>(), sp.GetService<ILocalStore>()));
         services.TryAddSingleton(sp => new GoogleCalendarProvider(sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<ISecretStore>()));
-        services.TryAddSingleton(sp => new CardDavProvider(sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<ISecretStore>()));
+        services.TryAddSingleton(sp => new CardDavProvider(sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<ISecretStore>(), sp.GetService<ILocalStore>()));
         services.TryAddSingleton(sp => new GoogleContactsProvider(sp.GetRequiredService<HttpClient>(), sp.GetRequiredService<ISecretStore>()));
 
         if (!services.Any(d => d.ServiceType == typeof(IMailProvider)))
@@ -359,7 +359,8 @@ public static class DesktopCoreServices
     {
         var handler = new SocketsHttpHandler
         {
-            PooledConnectionLifetime = TimeSpan.FromMinutes(5)
+            PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+            AllowAutoRedirect = false
         };
         var client = new HttpClient(handler)
         {

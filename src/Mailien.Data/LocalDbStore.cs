@@ -979,9 +979,11 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         => await ReadAsync(async (conn, token) =>
         {
             var sb = new StringBuilder("""
-                SELECT id, calendar_id, title, start_ms, end_ms, attendee_emails_json, is_all_day
+                SELECT id, calendar_id, title, start_ms, end_ms, attendee_emails_json, is_all_day,
+                       location, description, rrule
                 FROM events
-                WHERE start_ms <= @end_ms AND end_ms >= @start_ms
+                WHERE ((start_ms <= @end_ms AND end_ms >= @start_ms)
+                       OR (rrule IS NOT NULL AND rrule != '' AND start_ms <= @end_ms))
                 """);
             using var cmd = conn.CreateCommand();
             cmd.Parameters.AddWithValue("@start_ms", start.ToUnixTimeMilliseconds());
@@ -1004,7 +1006,10 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(3)),
                     DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(4)),
                     DeserializeStrings(reader.GetString(5)),
-                    reader.GetInt64(6) != 0));
+                    reader.GetInt64(6) != 0,
+                    ReadOptString(reader, 7),
+                    ReadOptString(reader, 8),
+                    ReadOptString(reader, 9)));
             }
             return (IReadOnlyList<CalendarEventRecord>)list;
         }, ct).ConfigureAwait(false);
@@ -1017,15 +1022,22 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         await WriteAsync(async (conn, tx, token) =>
         {
             const string sql = """
-                INSERT INTO events(id, calendar_id, title, start_ms, end_ms, attendee_emails_json, is_all_day)
-                VALUES (@id, @calendar_id, @title, @start_ms, @end_ms, @attendee_emails_json, @is_all_day)
+                INSERT INTO events(
+                    id, calendar_id, title, start_ms, end_ms, attendee_emails_json, is_all_day,
+                    location, description, rrule)
+                VALUES (
+                    @id, @calendar_id, @title, @start_ms, @end_ms, @attendee_emails_json, @is_all_day,
+                    @location, @description, @rrule)
                 ON CONFLICT(id) DO UPDATE SET
                     calendar_id = excluded.calendar_id,
                     title = excluded.title,
                     start_ms = excluded.start_ms,
                     end_ms = excluded.end_ms,
                     attendee_emails_json = excluded.attendee_emails_json,
-                    is_all_day = excluded.is_all_day;
+                    is_all_day = excluded.is_all_day,
+                    location = excluded.location,
+                    description = excluded.description,
+                    rrule = excluded.rrule;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
             foreach (var ev in events)
@@ -1038,6 +1050,9 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 cmd.Parameters.AddWithValue("@end_ms", ev.End.ToUnixTimeMilliseconds());
                 cmd.Parameters.AddWithValue("@attendee_emails_json", SerializeStrings(ev.AttendeeEmails));
                 cmd.Parameters.AddWithValue("@is_all_day", ev.IsAllDay ? 1 : 0);
+                cmd.Parameters.AddWithValue("@location", DbVal(ev.Location));
+                cmd.Parameters.AddWithValue("@description", DbVal(ev.Description));
+                cmd.Parameters.AddWithValue("@rrule", DbVal(ev.RRule));
                 await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
         }, ct).ConfigureAwait(false);

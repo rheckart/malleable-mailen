@@ -1,77 +1,693 @@
+@using System.Globalization
 @implements IDisposable
 @inject IMailienUiDataAdapter Data
 @inject WorkspaceStateService State
 
 <section class="mln-pane mln-calendar-pane" aria-label="Calendar">
-    <div class="mln-pane-header">
-        <span>Calendar (@_mode)</span>
-        <div class="mln-action-row">
-            @foreach (var mode in Modes)
+    <div class="mln-cal-shell">
+        @if (!_compact)
+        {
+            <aside class="mln-cal-sidebar">
+                <button type="button" class="mln-btn mln-btn-accent" @onclick="() => OpenNewEvent(_anchorDate, 9)">+ New Event</button>
+
+                <div class="mln-cal-mini">
+                    <div class="mln-cal-mini-head">
+                        <strong>@_miniMonthDate.ToDateTime(TimeOnly.MinValue).ToString("MMM yyyy", CultureInfo.InvariantCulture)</strong>
+                        <div class="mln-action-row">
+                            <button type="button" class="mln-btn mln-btn-sm" @onclick="() => StepMiniMonth(-1)">&lt;</button>
+                            <button type="button" class="mln-btn mln-btn-sm" @onclick="() => StepMiniMonth(1)">&gt;</button>
+                        </div>
+                    </div>
+                    <div class="mln-cal-mini-grid">
+                        @foreach (var dow in MiniDowLabels)
+                        {
+                            <span class="mln-cal-mini-dow">@dow</span>
+                        }
+                        @foreach (var cell in CalendarViewHelper.BuildMonthGrid(_miniMonthDate, DayOfWeek.Sunday, _today))
+                        {
+                            var cls = "mln-cal-mini-cell";
+                            if (!cell.InMonth) cls += " muted";
+                            if (cell.IsToday) cls += " today";
+                            if (cell.Date == _anchorDate) cls += " selected";
+                            <button type="button" class="@cls" @onclick="() => SetAnchorDate(cell.Date)">
+                                <span>@cell.Date.Day</span>
+                                @if (_groupedByDate.ContainsKey(cell.Date))
+                                {
+                                    <span class="mln-cal-mini-dot"></span>
+                                }
+                            </button>
+                        }
+                    </div>
+                </div>
+
+                <div class="mln-settings-divider"></div>
+
+                <label class="mln-settings-check mln-cal-dedupe">
+                    <input type="checkbox" checked="@_deduplicate" @onchange="OnDedupeChanged" />
+                    <span>Deduplicate events</span>
+                    @if (_deduplicate && _duplicateCount > 0)
+                    {
+                        <span class="mln-chip">@_duplicateCount hidden</span>
+                    }
+                </label>
+
+                <div class="mln-section-label">Calendars</div>
+                <div class="mln-cal-list">
+                    @if (_calendars.Count == 0)
+                    {
+                        <div class="mln-muted mln-small">No calendars yet.</div>
+                    }
+                    else
+                    {
+                        @foreach (var cal in _calendars)
+                        {
+                            <label class="mln-cal-list-item">
+                                <input type="checkbox" checked="@cal.IsVisible" @onchange="e => ToggleCalendarVisible(cal, e)" />
+                                <span class="mln-cal-dot" style="background-color:@CalendarViewHelper.SafeColor(cal.Color)"></span>
+                                <span class="mln-cal-list-meta">
+                                    <span class="mln-truncate">@cal.Name</span>
+                                    @if (!string.IsNullOrWhiteSpace(cal.AccountEmail))
+                                    {
+                                        <span class="mln-muted mln-small mln-truncate">@cal.AccountEmail</span>
+                                    }
+                                </span>
+                                @if (cal.IsReadOnly)
+                                {
+                                    <span class="mln-chip">Read-only</span>
+                                }
+                            </label>
+                        }
+                    }
+                </div>
+            </aside>
+        }
+
+        <div class="mln-cal-main">
+            <div class="mln-pane-header">
+                <div class="mln-action-row">
+                    <button type="button" class="mln-btn mln-btn-sm" @onclick="() => StepPeriod(-1)">&lt;</button>
+                    <button type="button" class="mln-btn mln-btn-sm" @onclick="GoToday">Today</button>
+                    <button type="button" class="mln-btn mln-btn-sm" @onclick="() => StepPeriod(1)">&gt;</button>
+                    <span class="mln-cal-title">@CalendarViewHelper.FormatHeaderTitle(_anchorDate, _mode)</span>
+                </div>
+                <div class="mln-action-row">
+                    @foreach (var mode in CalendarViewHelper.AllModes)
+                    {
+                        <button type="button"
+                                class="mln-btn mln-btn-sm @(string.Equals(_mode, mode, StringComparison.OrdinalIgnoreCase) ? "mln-btn-accent" : "")"
+                                @onclick="() => SetMode(mode)">
+                            @CalendarViewHelper.ModeDisplayLabel(mode)
+                        </button>
+                    }
+                </div>
+            </div>
+
+            @if (_mode == "month")
             {
-                <button type="button"
-                        class="mln-btn mln-btn-sm @(string.Equals(_mode, mode, StringComparison.OrdinalIgnoreCase) ? "mln-btn-accent" : "")"
-                        @onclick="() => _mode = mode">
-                    @mode
-                </button>
+                var monthCells = CalendarViewHelper.BuildMonthGrid(_anchorDate, DayOfWeek.Sunday, _today);
+                <div class="mln-cal-month">
+                    <div class="mln-cal-month-hdr">
+                        @foreach (var d in WeekdayHeaders)
+                        {
+                            <span>@d</span>
+                        }
+                    </div>
+                    <div class="mln-cal-month-grid">
+                        @foreach (var cell in monthCells)
+                        {
+                            var evs = EventsForDate(cell.Date);
+                            var cls = "mln-cal-month-cell";
+                            if (!cell.InMonth) cls += " muted";
+                            if (cell.Date == _anchorDate) cls += " selected";
+                            <div class="@cls">
+                                <div class="mln-cal-cell-top">
+                                    <span class="mln-cal-day-pill @(cell.IsToday ? "today" : "")">@cell.Date.Day</span>
+                                    <button type="button" class="mln-btn-link mln-small" @onclick="() => OpenNewEvent(cell.Date, 9)">+</button>
+                                </div>
+                                @foreach (var ev in evs.Take(3))
+                                {
+                                    <button type="button"
+                                            class="mln-cal-chip"
+                                            style="border-left: 3px solid @CalendarViewHelper.SafeColor(ev.CalendarColor)"
+                                            @onclick="() => OpenEditEvent(ev)">
+                                        @if (!ev.IsAllDay)
+                                        {
+                                            <span>@CalendarViewHelper.FormatStartTimeShort(ev) </span>
+                                        }
+                                        @(ev.IsRecurring ? "↻ " : "")@ev.Title
+                                    </button>
+                                }
+                                @if (evs.Count > 3)
+                                {
+                                    <button type="button" class="mln-btn-link mln-small" @onclick="() => SetAnchorDate(cell.Date, true)">
+                                        +@(evs.Count - 3) more
+                                    </button>
+                                }
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+            else if (_mode == "workweek")
+            {
+                var days = CalendarViewHelper.BuildWorkWeekDays(_anchorDate, _today);
+                var anyAllDay = days.Any(d => EventsForDate(d.Date).Any(e => e.IsAllDay));
+                var hours = CalendarViewHelper.ComputeWorkdayHours(days.SelectMany(d => EventsForDate(d.Date).Where(e => !e.IsAllDay)));
+                <div class="mln-cal-grid-wrap">
+                    <div class="mln-cal-col-hdr workweek">
+                        <span class="mln-cal-gutter">Time</span>
+                        @foreach (var d in days)
+                        {
+                            <button type="button" class="mln-cal-col-hdr-btn @(d.IsAnchor ? "selected" : "")" @onclick="() => SetAnchorDate(d.Date)">
+                                <span>@d.Date.ToDateTime(TimeOnly.MinValue).ToString("ddd", CultureInfo.InvariantCulture)</span>
+                                <span class="mln-cal-day-pill @(d.IsToday ? "today" : "")">@d.Date.Day</span>
+                            </button>
+                        }
+                    </div>
+                    @if (anyAllDay)
+                    {
+                        <div class="mln-cal-allday-row workweek">
+                            <span class="mln-cal-gutter">All Day</span>
+                            @foreach (var d in days)
+                            {
+                                <div class="mln-cal-slot">
+                                    @foreach (var ev in EventsForDate(d.Date).Where(e => e.IsAllDay))
+                                    {
+                                        <button type="button" class="mln-cal-chip" style="border-left: 3px solid @CalendarViewHelper.SafeColor(ev.CalendarColor)" @onclick="() => OpenEditEvent(ev)">
+                                            @(ev.IsRecurring ? "↻ " : "")@ev.Title
+                                        </button>
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                    <div class="mln-cal-scroll">
+                        @foreach (var hour in hours)
+                        {
+                            <div class="mln-cal-hour-row workweek">
+                                <span class="mln-cal-gutter">@($"{hour:00}:00")</span>
+                                @foreach (var d in days)
+                                {
+                                    <div class="mln-cal-slot @(d.IsToday ? "today" : "")">
+                                        @foreach (var ev in EventsForDate(d.Date).Where(e => !e.IsAllDay && GetEffectiveStartHourForDate(e, d.Date) == hour))
+                                        {
+                                            <button type="button" class="mln-cal-card-btn" style="border-left: 3px solid @CalendarViewHelper.SafeColor(ev.CalendarColor)" @onclick="() => OpenEditEvent(ev)">
+                                                <div class="mln-muted mln-small">@CalendarViewHelper.FormatTimeRange(ev) @(ev.IsRecurring ? "↻" : "")</div>
+                                                <strong>@ev.Title</strong>
+                                                @if (!string.IsNullOrWhiteSpace(ev.Location))
+                                                {
+                                                    <div class="mln-muted mln-small">@ev.Location</div>
+                                                }
+                                            </button>
+                                        }
+                                        <button type="button" class="mln-cal-slot-add" @onclick="() => OpenNewEvent(d.Date, hour)">+</button>
+                                    </div>
+                                }
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+            else if (_mode == "week")
+            {
+                var days = CalendarViewHelper.BuildWeekDays(_anchorDate, DayOfWeek.Sunday, _today);
+                <div class="mln-cal-grid-wrap">
+                    <div class="mln-cal-col-hdr week">
+                        <span class="mln-cal-gutter">Day</span>
+                        @foreach (var d in days)
+                        {
+                            <button type="button" class="mln-cal-col-hdr-btn @(d.IsAnchor ? "selected" : "")" @onclick="() => SetAnchorDate(d.Date)">
+                                <span>@d.Date.ToDateTime(TimeOnly.MinValue).ToString("ddd", CultureInfo.InvariantCulture)</span>
+                                <span class="mln-cal-day-pill @(d.IsToday ? "today" : "")">@d.Date.Day</span>
+                            </button>
+                        }
+                    </div>
+                    <div class="mln-cal-week-cols">
+                        <span class="mln-cal-gutter">Events</span>
+                        @foreach (var d in days)
+                        {
+                            <div class="mln-cal-slot @(d.IsAnchor ? "today" : "")">
+                                @foreach (var ev in EventsForDate(d.Date))
+                                {
+                                    <button type="button" class="mln-cal-card-btn" style="border-left: 3px solid @CalendarViewHelper.SafeColor(ev.CalendarColor)" @onclick="() => OpenEditEvent(ev)">
+                                        <div class="mln-muted mln-small">@CalendarViewHelper.FormatTimeRange(ev) @(ev.IsRecurring ? "↻" : "")</div>
+                                        <strong>@ev.Title</strong>
+                                        @if (!string.IsNullOrWhiteSpace(ev.Location))
+                                        {
+                                            <div class="mln-muted mln-small">@ev.Location</div>
+                                        }
+                                    </button>
+                                }
+                                <button type="button" class="mln-cal-slot-add" @onclick="() => OpenNewEvent(d.Date, 9)">+ Add</button>
+                            </div>
+                        }
+                    </div>
+                </div>
+            }
+            else if (_mode == "day")
+            {
+                var dayEvents = EventsForDate(_anchorDate);
+                <div class="mln-cal-day-split">
+                    <div class="mln-cal-scroll">
+                        @if (dayEvents.Any(e => e.IsAllDay))
+                        {
+                            <div class="mln-cal-day-allday">
+                                <span class="mln-cal-gutter">All Day</span>
+                                <div class="mln-tag-row">
+                                    @foreach (var ev in dayEvents.Where(e => e.IsAllDay))
+                                    {
+                                        <button type="button" class="mln-cal-chip" style="border-left: 3px solid @CalendarViewHelper.SafeColor(ev.CalendarColor)" @onclick="() => OpenEditEvent(ev)">
+                                            @ev.Title
+                                        </button>
+                                    }
+                                </div>
+                            </div>
+                        }
+                        @for (var h = 0; h < 24; h++)
+                        {
+                            var hour = h;
+                            <div class="mln-cal-day-hour @(hour is >= 8 and < 18 ? "work" : "")">
+                                <span class="mln-cal-gutter">@($"{hour:00}:00")</span>
+                                <div class="mln-cal-slot">
+                                    @foreach (var ev in dayEvents.Where(e => !e.IsAllDay && GetEffectiveStartHourForDate(e, _anchorDate) == hour))
+                                    {
+                                        <button type="button" class="mln-cal-card-btn" style="border-left: 3px solid @CalendarViewHelper.SafeColor(ev.CalendarColor)" @onclick="() => OpenEditEvent(ev)">
+                                            <div class="mln-muted mln-small">@CalendarViewHelper.FormatTimeRange(ev)</div>
+                                            <strong>@ev.Title</strong>
+                                            @if (!string.IsNullOrWhiteSpace(ev.Location))
+                                            {
+                                                <div class="mln-muted mln-small">@ev.Location</div>
+                                            }
+                                        </button>
+                                    }
+                                    <button type="button" class="mln-cal-slot-add" @onclick="() => OpenNewEvent(_anchorDate, hour)">+</button>
+                                </div>
+                            </div>
+                        }
+                    </div>
+                    <aside class="mln-cal-details">
+                        <div class="mln-pane-header">
+                            <span>Day Details</span>
+                            <span class="mln-chip">@dayEvents.Count</span>
+                        </div>
+                        <div class="mln-pane-body">
+                            @if (dayEvents.Count == 0)
+                            {
+                                <div class="mln-empty-card">No events scheduled for this day.</div>
+                            }
+                            else
+                            {
+                                @foreach (var ev in dayEvents)
+                                {
+                                    <div class="mln-event-card" style="border-left: 3px solid @CalendarViewHelper.SafeColor(ev.CalendarColor)" @onclick="() => OpenEditEvent(ev)">
+                                        <div class="mln-event-time">@CalendarViewHelper.FormatTimeRange(ev)</div>
+                                        <div class="mln-event-title">@ev.Title</div>
+                                        <div class="mln-tag-row">
+                                            <span class="mln-chip">@ev.CalendarName</span>
+                                            @if (!string.IsNullOrWhiteSpace(ev.Location))
+                                            {
+                                                <span class="mln-chip">@ev.Location</span>
+                                            }
+                                        </div>
+                                        @if (!string.IsNullOrWhiteSpace(ev.Description))
+                                        {
+                                            <div class="mln-muted mln-small">@ev.Description</div>
+                                        }
+                                    </div>
+                                }
+                            }
+                        </div>
+                    </aside>
+                </div>
+            }
+            else
+            {
+                var agendaGrouped = CalendarViewHelper.GroupEventsByLocalDate(_shownEvents, _anchorDate, _anchorDate.AddDays(30));
+                <div class="mln-pane-body">
+                    @if (agendaGrouped.Count == 0)
+                    {
+                        <div class="mln-empty-card">No upcoming events in this range.</div>
+                    }
+                    else
+                    {
+                        @foreach (var kv in agendaGrouped.OrderBy(k => k.Key))
+                        {
+                            <div class="mln-cal-agenda-sec">
+                                <strong>@kv.Key.ToDateTime(TimeOnly.MinValue).ToString("dddd, MMM d, yyyy", CultureInfo.InvariantCulture)</strong>
+                                @if (kv.Key == _today)
+                                {
+                                    <span class="mln-chip mln-chip-accent">Today</span>
+                                }
+                            </div>
+                            @foreach (var ev in kv.Value)
+                            {
+                                <div class="mln-event-card" style="border-left: 4px solid @CalendarViewHelper.SafeColor(ev.CalendarColor)" @onclick="() => OpenEditEvent(ev)">
+                                    <div class="mln-event-time">@CalendarViewHelper.FormatTimeRange(ev)</div>
+                                    <div class="mln-event-title">@ev.Title</div>
+                                    <div class="mln-tag-row">
+                                        <span class="mln-chip">@ev.CalendarName</span>
+                                        @if (ev.IsRecurring)
+                                        {
+                                            <span class="mln-chip">↻ Recurring</span>
+                                        }
+                                        @if (!string.IsNullOrWhiteSpace(ev.Location))
+                                        {
+                                            <span class="mln-chip">@ev.Location</span>
+                                        }
+                                    </div>
+                                </div>
+                            }
+                        }
+                    }
+                </div>
             }
         </div>
     </div>
-    <div class="mln-pane-body">
-        @if (_events.Count == 0)
-        {
-            <div class="mln-empty-card">No upcoming events.</div>
-        }
-        else
-        {
-            var shown = _showDeduplicated ? _events.Where(e => !e.IsDuplicate).ToList() : _events;
-            <div class="mln-event-list">
-                @foreach (var evt in shown)
-                {
-                    <div class="mln-event-card">
-                        <div class="mln-event-time">@evt.Start.ToString("ddd, MMM d · HH:mm") — @evt.End.ToString("HH:mm")</div>
-                        <div class="mln-event-title">@evt.Title</div>
-                        <div class="mln-tag-row">
-                            <span class="mln-chip">@evt.CalendarName</span>
-                            @if (!string.IsNullOrWhiteSpace(evt.Location))
+
+    @if (_isDialogOpen)
+    {
+        <div class="mln-modal-backdrop" @onclick="CloseDialog">
+            <div class="mln-modal" @onclick:stopPropagation="true">
+                <div class="mln-modal-header">
+                    <strong>@(_isNewEvent ? "New Event" : (_editingReadOnly ? "Event Details" : "Edit Event"))</strong>
+                    <button type="button" class="mln-btn mln-btn-sm" @onclick="CloseDialog">Close</button>
+                </div>
+                <div class="mln-settings-body">
+                    <div class="mln-settings-field-group">
+                        <label class="mln-field-label">Title</label>
+                        <input class="mln-input" disabled="@_editingReadOnly" @bind="_editTitle" />
+                    </div>
+                    @if (_calendars.Count > 0)
+                    {
+                        <div class="mln-settings-field-group">
+                            <label class="mln-field-label">Calendar</label>
+                            <select class="mln-input" disabled="@_editingReadOnly" @bind="_editCalendarId">
+                                @foreach (var cal in _calendars.Where(c => !c.IsReadOnly || string.Equals(c.Id, _editCalendarId, StringComparison.Ordinal)))
+                                {
+                                    <option value="@cal.Id">@($"{cal.Name}{(string.IsNullOrWhiteSpace(cal.AccountEmail) ? "" : $" ({cal.AccountEmail})")}")</option>
+                                }
+                            </select>
+                        </div>
+                    }
+                    <label class="mln-settings-check">
+                        <input type="checkbox" disabled="@_editingReadOnly" @bind="_editAllDay" />
+                        <span>All day</span>
+                    </label>
+                    <div class="mln-settings-grid">
+                        <div class="mln-settings-field-group">
+                            <label class="mln-field-label">Start Date</label>
+                            <input class="mln-input" type="date" disabled="@_editingReadOnly" value="@_editStartDate" @onchange="e => _editStartDate = e.Value?.ToString() ?? string.Empty" />
+                        </div>
+                        @if (!_editAllDay)
+                        {
+                            <div class="mln-settings-field-group">
+                                <label class="mln-field-label">Start Time</label>
+                                <input class="mln-input" type="time" disabled="@_editingReadOnly" value="@_editStartTime" @onchange="e => _editStartTime = e.Value?.ToString() ?? string.Empty" />
+                            </div>
+                        }
+                        <div class="mln-settings-field-group">
+                            <label class="mln-field-label">End Date</label>
+                            <input class="mln-input" type="date" disabled="@_editingReadOnly" value="@_editEndDate" @onchange="e => _editEndDate = e.Value?.ToString() ?? string.Empty" />
+                        </div>
+                        @if (!_editAllDay)
+                        {
+                            <div class="mln-settings-field-group">
+                                <label class="mln-field-label">End Time</label>
+                                <input class="mln-input" type="time" disabled="@_editingReadOnly" value="@_editEndTime" @onchange="e => _editEndTime = e.Value?.ToString() ?? string.Empty" />
+                            </div>
+                        }
+                    </div>
+                    <div class="mln-settings-field-group">
+                        <label class="mln-field-label">Location</label>
+                        <input class="mln-input" disabled="@_editingReadOnly" @bind="_editLocation" />
+                    </div>
+                    <div class="mln-settings-field-group">
+                        <label class="mln-field-label">Attendees</label>
+                        <input class="mln-input" disabled="@_editingReadOnly" @bind="_editAttendees" />
+                    </div>
+                    <div class="mln-settings-field-group">
+                        <label class="mln-field-label">Description</label>
+                        <textarea class="mln-textarea" rows="3" disabled="@_editingReadOnly" @bind="_editDescription"></textarea>
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(_editError))
+                    {
+                        <div class="mln-error-text">@_editError</div>
+                    }
+                    <div class="mln-settings-row mln-space-between">
+                        <div>
+                            @if (!_isNewEvent && !_editingReadOnly)
                             {
-                                <span class="mln-chip">@evt.Location</span>
+                                <button type="button" class="mln-btn mln-btn-danger" @onclick="DeleteEventAsync">Delete</button>
                             }
-                            @if (evt.AttendeeEmails.Count > 0)
+                        </div>
+                        <div class="mln-action-row">
+                            <button type="button" class="mln-btn" @onclick="CloseDialog">Close</button>
+                            @if (!_editingReadOnly)
                             {
-                                <span class="mln-muted mln-small">@string.Join(", ", evt.AttendeeEmails)</span>
+                                <button type="button" class="mln-btn mln-btn-accent" @onclick="SaveEventAsync">Save</button>
                             }
                         </div>
                     </div>
-                }
+                </div>
             </div>
-        }
-    </div>
+        </div>
+    }
 </section>
 
 @code {
     [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
 
-    private static readonly string[] Modes = ["day", "week", "month", "agenda"];
-    private IReadOnlyList<UiCalendarEventView> _events = [];
+    private static readonly string[] MiniDowLabels = ["S", "M", "T", "W", "T", "F", "S"];
+    private static readonly string[] WeekdayHeaders = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+    private IReadOnlyList<UiCalendarInfo> _calendars = [];
+    private IReadOnlyList<UiCalendarEventView> _allEvents = [];
+    private IReadOnlyList<UiCalendarEventView> _shownEvents = [];
+    private Dictionary<DateOnly, List<UiCalendarEventView>> _groupedByDate = [];
+    private DateOnly _today = DateOnly.FromDateTime(DateTime.Now);
+    private DateOnly _anchorDate = DateOnly.FromDateTime(DateTime.Now);
+    private DateOnly _miniMonthDate = new(DateTime.Now.Year, DateTime.Now.Month, 1);
     private string _mode = "month";
-    private bool _showDeduplicated = true;
+    private bool _deduplicate;
+    private int _duplicateCount;
+    private bool _compact;
+
+    private bool _isDialogOpen;
+    private bool _isNewEvent;
+    private bool _editingReadOnly;
+    private string? _editingEventId;
+    private string _editCalendarId = string.Empty;
+    private string _editTitle = string.Empty;
+    private bool _editAllDay;
+    private string _editStartDate = string.Empty;
+    private string _editStartTime = "09:00";
+    private string _editEndDate = string.Empty;
+    private string _editEndTime = "10:00";
+    private string _editLocation = string.Empty;
+    private string _editAttendees = string.Empty;
+    private string _editDescription = string.Empty;
+    private string? _editRRule;
+    private string? _editError;
 
     protected override async Task OnInitializedAsync()
     {
         State.DataChanged += OnDataChanged;
-        _mode = WidgetHelpers.GetString(Props, "mode", "month");
-        _showDeduplicated = WidgetHelpers.GetBool(Props, "showDeduplicated", true);
-        _events = await Data.GetCalendarEventsAsync(_mode);
+        _mode = CalendarViewHelper.NormalizeMode(WidgetHelpers.GetString(Props, "mode", "month"));
+        _compact = WidgetHelpers.GetBool(Props, "compact", false);
+        _deduplicate = await Data.GetCalendarDeduplicateAsync();
+        await ReloadAsync();
     }
 
     private void OnDataChanged()
     {
         _ = InvokeAsync(async () =>
         {
-            _events = await Data.GetCalendarEventsAsync(_mode);
+            await ReloadAsync();
             StateHasChanged();
         });
     }
+
+    private async Task ReloadAsync()
+    {
+        _today = DateOnly.FromDateTime(DateTime.Now);
+        _calendars = await Data.GetCalendarsAsync();
+        var (start, end) = GetFetchRange();
+        _allEvents = await Data.GetCalendarEventsInRangeAsync(start, end, includeHiddenCalendars: false, deduplicate: false);
+        RecomputeDerived();
+    }
+
+    private (DateTimeOffset Start, DateTimeOffset End) GetFetchRange()
+    {
+        var main = CalendarViewHelper.ComputeQueryRange(_anchorDate, _mode);
+        var mini = CalendarViewHelper.ComputeQueryRange(_miniMonthDate, "month");
+        return (main.Start < mini.Start ? main.Start : mini.Start, main.End > mini.End ? main.End : mini.End);
+    }
+
+    private void RecomputeDerived()
+    {
+        var calById = _calendars.ToDictionary(c => c.Id, StringComparer.Ordinal);
+        var res = CalendarViewHelper.ApplyDeduplication(_allEvents, calById, _deduplicate);
+        _shownEvents = res.Events;
+        _duplicateCount = res.DuplicateCount;
+        var (start, end) = GetFetchRange();
+        _groupedByDate = CalendarViewHelper.GroupEventsByLocalDate(
+            _shownEvents,
+            DateOnly.FromDateTime(start.ToLocalTime().DateTime),
+            DateOnly.FromDateTime(end.ToLocalTime().DateTime));
+    }
+
+    private List<UiCalendarEventView> EventsForDate(DateOnly date) =>
+        _groupedByDate.TryGetValue(date, out var list) ? list : [];
+
+    private async Task SetMode(string mode)
+    {
+        _mode = CalendarViewHelper.NormalizeMode(mode);
+        await ReloadAsync();
+    }
+
+    private async Task SetAnchorDate(DateOnly date, bool switchToDay = false)
+    {
+        _anchorDate = date;
+        _miniMonthDate = new DateOnly(date.Year, date.Month, 1);
+        if (switchToDay)
+            _mode = "day";
+        await ReloadAsync();
+    }
+
+    private Task StepPeriod(int delta) => SetAnchorDate(CalendarViewHelper.StepAnchor(_anchorDate, _mode, delta));
+    private Task GoToday() => SetAnchorDate(DateOnly.FromDateTime(DateTime.Now));
+
+    private async Task StepMiniMonth(int delta)
+    {
+        _miniMonthDate = _miniMonthDate.AddMonths(delta);
+        await ReloadAsync();
+    }
+
+    private async Task OnDedupeChanged(ChangeEventArgs e)
+    {
+        _deduplicate = e.Value is bool b && b;
+        await Data.SetCalendarDeduplicateAsync(_deduplicate);
+        RecomputeDerived();
+    }
+
+    private async Task ToggleCalendarVisible(UiCalendarInfo cal, ChangeEventArgs e)
+    {
+        var next = e.Value is bool b && b;
+        await Data.SetCalendarVisibleAsync(cal.Id, next);
+        await ReloadAsync();
+    }
+
+    private void OpenNewEvent(DateOnly date, int startHour)
+    {
+        var cal = _calendars.FirstOrDefault(c => c.IsDefault && !c.IsReadOnly)
+                  ?? _calendars.FirstOrDefault(c => !c.IsReadOnly)
+                  ?? _calendars.FirstOrDefault();
+        _isNewEvent = true;
+        _editingReadOnly = false;
+        _editingEventId = null;
+        _editCalendarId = cal?.Id ?? string.Empty;
+        _editTitle = string.Empty;
+        _editAllDay = false;
+        _editStartDate = date.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        _editStartTime = $"{Math.Clamp(startHour, 0, 23):00}:00";
+        _editEndDate = _editStartDate;
+        _editEndTime = startHour >= 23 ? "23:59" : $"{startHour + 1:00}:00";
+        _editLocation = string.Empty;
+        _editAttendees = string.Empty;
+        _editDescription = string.Empty;
+        _editRRule = null;
+        _editError = null;
+        _isDialogOpen = true;
+    }
+
+    private void OpenEditEvent(UiCalendarEventView ev)
+    {
+        var cal = _calendars.FirstOrDefault(c => string.Equals(c.Id, ev.CalendarId, StringComparison.Ordinal));
+        _isNewEvent = false;
+        _editingReadOnly = ev.IsReadOnly || (cal?.IsReadOnly ?? false);
+        _editingEventId = ev.SourceEventId ?? ev.Id;
+        _editCalendarId = ev.CalendarId;
+        _editTitle = ev.Title;
+        _editAllDay = ev.IsAllDay;
+        _editStartDate = CalendarViewHelper.GetEventLocalStartDate(ev).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        _editEndDate = CalendarViewHelper.GetEventLocalEndDate(ev, inclusive: false).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        _editStartTime = ev.IsAllDay ? "00:00" : ev.Start.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
+        _editEndTime = ev.IsAllDay ? "00:00" : ev.End.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
+        _editLocation = ev.Location ?? string.Empty;
+        _editAttendees = string.Join(", ", ev.AttendeeEmails);
+        _editDescription = ev.Description ?? string.Empty;
+        _editRRule = ev.RRule;
+        _editError = null;
+        _isDialogOpen = true;
+    }
+
+    private void CloseDialog() => _isDialogOpen = false;
+
+    private async Task SaveEventAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_editTitle))
+        {
+            _editError = "Enter an event title.";
+            return;
+        }
+        if (!DateOnly.TryParseExact(_editStartDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var sd)
+            || !DateOnly.TryParseExact(_editEndDate, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out var ed))
+        {
+            _editError = "Enter valid start and end dates.";
+            return;
+        }
+
+        DateTimeOffset sDto;
+        DateTimeOffset eDto;
+        if (_editAllDay)
+        {
+            if (ed <= sd) ed = sd.AddDays(1);
+            sDto = new DateTimeOffset(sd.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified), TimeSpan.Zero);
+            eDto = new DateTimeOffset(ed.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified), TimeSpan.Zero);
+        }
+        else
+        {
+            TimeOnly.TryParse(_editStartTime, CultureInfo.InvariantCulture, out var st);
+            TimeOnly.TryParse(_editEndTime, CultureInfo.InvariantCulture, out var et);
+            var sDt = sd.ToDateTime(st, DateTimeKind.Unspecified);
+            var eDt = ed.ToDateTime(et, DateTimeKind.Unspecified);
+            sDto = new DateTimeOffset(sDt, TimeZoneInfo.Local.GetUtcOffset(sDt));
+            eDto = new DateTimeOffset(eDt, TimeZoneInfo.Local.GetUtcOffset(eDt));
+        }
+
+        var attendees = _editAttendees
+            .Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .ToList();
+        var cal = _calendars.FirstOrDefault(c => string.Equals(c.Id, _editCalendarId, StringComparison.Ordinal));
+        await Data.SaveCalendarEventAsync(new UiCalendarEventView(
+            _isNewEvent ? string.Empty : (_editingEventId ?? string.Empty),
+            _editCalendarId,
+            cal?.Name ?? "Calendar",
+            _editTitle.Trim(),
+            sDto,
+            eDto,
+            _editAllDay,
+            attendees,
+            string.IsNullOrWhiteSpace(_editLocation) ? null : _editLocation.Trim(),
+            Description: string.IsNullOrWhiteSpace(_editDescription) ? null : _editDescription.Trim(),
+            CalendarColor: cal?.Color,
+            RRule: _editRRule,
+            SourceEventId: _isNewEvent ? null : _editingEventId));
+        _isDialogOpen = false;
+        await ReloadAsync();
+    }
+
+    private async Task DeleteEventAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_editingEventId))
+            return;
+        await Data.DeleteCalendarEventAsync(_editingEventId);
+        _isDialogOpen = false;
+        await ReloadAsync();
+    }
+
+    private static int GetEffectiveStartHourForDate(UiCalendarEventView ev, DateOnly date) =>
+        date > CalendarViewHelper.GetEventLocalStartDate(ev) ? 0 : ev.Start.ToLocalTime().Hour;
 
     public void Dispose() => State.DataChanged -= OnDataChanged;
 }

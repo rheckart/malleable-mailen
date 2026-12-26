@@ -199,6 +199,31 @@ public sealed class KeymapService
             case "open_compose":
                 _state.ToggleCompose(true);
                 return true;
+            case "reply":
+            case "reply_all":
+            case "forward":
+                if (_state.SelectedThreadId is { } rfThreadId)
+                {
+                    var msgs = await _data.GetThreadMessagesAsync(rfThreadId, ct: ct);
+                    var latest = msgs.LastOrDefault();
+                    if (latest is null)
+                        return false;
+                    var lower = action.ToLowerInvariant();
+                    UiComposeRequest req;
+                    if (lower == "forward")
+                    {
+                        req = ComposeHtmlHelper.BuildForwardRequest(latest);
+                    }
+                    else
+                    {
+                        var identities = await _data.GetSendIdentitiesAsync(ct);
+                        var selfEmail = identities.FirstOrDefault(i => i.IsDefault)?.Email ?? identities.FirstOrDefault()?.Email;
+                        req = ComposeHtmlHelper.BuildReplyRequest(latest, lower == "reply_all", selfEmail);
+                    }
+                    _state.OpenCompose(req);
+                    return true;
+                }
+                return false;
             case "open_sculptor":
                 _state.ToggleSculptor(true);
                 return true;

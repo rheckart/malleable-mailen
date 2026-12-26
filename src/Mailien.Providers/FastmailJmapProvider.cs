@@ -111,6 +111,7 @@ public sealed class FastmailJmapProvider : IMailProvider
     private readonly ISecretStore _secrets;
     private readonly Dictionary<string, JmapSessionInfo> _sessions = new(StringComparer.Ordinal);
     private readonly Dictionary<string, IReadOnlyList<MailboxRecord>> _mailboxCache = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, IReadOnlyList<IdentityRecord>> _identityCache = new(StringComparer.Ordinal);
 
     public string ProviderKind => "fastmail_jmap";
 
@@ -215,9 +216,11 @@ public sealed class FastmailJmapProvider : IMailProvider
         if (!ProviderHttpHelpers.IsSafeEndpointUrl(sessionUri))
             throw new ProviderRejectedException($"Unsafe JMAP session URL: {sessionUrl}");
 
-        using var req = new HttpRequestMessage(HttpMethod.Get, sessionUri);
-        await ApplyAuthHeaderAsync(req, account, ct).ConfigureAwait(false);
-        using var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
+        using var resp = await SendWithRedirectsAsync(
+            sessionUri,
+            uri => new HttpRequestMessage(HttpMethod.Get, uri),
+            account,
+            ct).ConfigureAwait(false);
         var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, json, "Fastmail JMAP");
@@ -255,19 +258,89 @@ public sealed class FastmailJmapProvider : IMailProvider
         var list = new List<IdentityRecord>();
         if (resp.TryGetProperty("list", out var arr) && arr.ValueKind == JsonValueKind.Array)
         {
-            var idx = 0;
+            var raw = new List<(string Id, string Email, string Name, string? ReplyTo, string Signature)>();
             foreach (var item in arr.EnumerateArray())
             {
                 var id = item.TryGetProperty("id", out var idp) ? idp.GetString() ?? string.Empty : string.Empty;
                 var email = item.TryGetProperty("email", out var ep) ? ep.GetString() ?? string.Empty : string.Empty;
                 var name = item.TryGetProperty("name", out var np) ? np.GetString() ?? string.Empty : string.Empty;
-                var sig = item.TryGetProperty("htmlSignature", out var sp) ? sp.GetString() ?? string.Empty : string.Empty;
-                var maySend = !item.TryGetProperty("mayDelete", out _) || true;
-                list.Add(new IdentityRecord(id, account.Id, email, name, null, sig, idx == 0, maySend));
-                idx++;
+                string? replyTo = null;
+                if (item.TryGetProperty("replyTo", out var rtp) && rtp.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var rItem in rtp.EnumerateArray())
+                    {
+                        var rEmail = rItem.TryGetProperty("email", out var rep) ? rep.GetString()?.Trim() : null;
+                        if (!string.IsNullOrWhiteSpace(rEmail))
+                        {
+                            replyTo = rEmail;
+                            break;
+                        }
+                    }
+                }
+                var htmlSig = item.TryGetProperty("htmlSignature", out var sp) ? sp.GetString() ?? string.Empty : string.Empty;
+                if (string.IsNullOrWhiteSpace(htmlSig)
+                    && item.TryGetProperty("textSignature", out var tsp)
+                    && tsp.GetString() is { Length: > 0 } textSig)
+                {
+                    htmlSig = System.Net.WebUtility.HtmlEncode(textSig)
+                        .Replace("\r\n", "<br />", StringComparison.Ordinal)
+                        .Replace("\n", "<br />", StringComparison.Ordinal);
+                }
+                raw.Add((id, email, name, replyTo, htmlSig));
+            }
+
+            var hasAccountMatch = raw.Any(r => string.Equals(r.Email, account.Email, StringComparison.OrdinalIgnoreCase));
+            for (var i = 0; i < raw.Count; i++)
+            {
+                var r = raw[i];
+                var isDefault = hasAccountMatch
+                    ? string.Equals(r.Email, account.Email, StringComparison.OrdinalIgnoreCase)
+                    : i == 0;
+                list.Add(new IdentityRecord(r.Id, account.Id, r.Email, r.Name, r.ReplyTo, r.Signature, isDefault, MaySend: true));
             }
         }
+        _identityCache[account.Id] = list;
         return list;
+    }
+
+    private async Task<string> UploadBlobAsync(
+        AccountRecord account,
+        JmapSessionInfo session,
+        byte[] content,
+        string mimeType,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(session.UploadUrl))
+            throw new ProviderRejectedException("JMAP session does not advertise an uploadUrl for attachments.");
+
+        var uploadUrl = session.UploadUrl.Replace(
+            "{accountId}",
+            Uri.EscapeDataString(session.PrimaryMailAccountId),
+            StringComparison.Ordinal);
+        if (!Uri.TryCreate(uploadUrl, UriKind.Absolute, out var uploadUri) || !ProviderHttpHelpers.IsSafeEndpointUrl(uploadUri))
+            throw new ProviderRejectedException($"Unsafe JMAP upload URL: {uploadUrl}");
+
+        var sanitizedMime = string.IsNullOrWhiteSpace(mimeType) ? "application/octet-stream" : mimeType.Trim();
+        using var req = new HttpRequestMessage(HttpMethod.Post, uploadUri)
+        {
+            Content = new ByteArrayContent(content)
+        };
+        if (!MediaTypeHeaderValue.TryParse(sanitizedMime, out var mediaType))
+            mediaType = new MediaTypeHeaderValue("application/octet-stream");
+        req.Content.Headers.ContentType = mediaType;
+        await ApplyAuthHeaderAsync(req, account, ct).ConfigureAwait(false);
+
+        using var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
+        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        if (!resp.IsSuccessStatusCode)
+            throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Fastmail JMAP upload");
+
+        using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
+        var blobId = doc.RootElement.TryGetProperty("blobId", out var bid) ? bid.GetString() : null;
+        if (string.IsNullOrWhiteSpace(blobId))
+            throw new ProviderRejectedException("JMAP blob upload response was missing 'blobId'.");
+
+        return blobId;
     }
 
     public async Task<ProviderSyncResult> SyncAsync(AccountRecord account, string? cursor, CancellationToken ct = default)
@@ -461,14 +534,62 @@ public sealed class FastmailJmapProvider : IMailProvider
 
         if (sentBox is not null)
             emailObj["mailboxIds"] = new JsonObject { [sentBox.Id] = true };
+        emailObj["keywords"] = new JsonObject { ["$seen"] = true };
+        if (request.ReplyTo is not null && !string.IsNullOrWhiteSpace(request.ReplyTo.Email))
+            emailObj["replyTo"] = ToJmapAddresses([request.ReplyTo]);
         if (!string.IsNullOrWhiteSpace(request.InReplyTo))
             emailObj["inReplyTo"] = new JsonArray { request.InReplyTo };
         if (!string.IsNullOrWhiteSpace(request.References))
             emailObj["references"] = new JsonArray { request.References };
 
+        if (request.Attachments is { Count: > 0 })
+        {
+            var attachmentsArr = new JsonArray();
+            foreach (var att in request.Attachments)
+            {
+                var blobId = await UploadBlobAsync(account, session, att.Content, att.MimeType, ct).ConfigureAwait(false);
+                var attObj = new JsonObject
+                {
+                    ["blobId"] = blobId,
+                    ["type"] = string.IsNullOrWhiteSpace(att.MimeType) ? "application/octet-stream" : att.MimeType.Trim(),
+                    ["name"] = string.IsNullOrWhiteSpace(att.Filename) ? "attachment" : att.Filename.Trim(),
+                    ["disposition"] = att.IsInline ? "inline" : "attachment"
+                };
+                if (att.IsInline && !string.IsNullOrWhiteSpace(att.ContentId))
+                    attObj["cid"] = att.ContentId.Trim();
+                attachmentsArr.Add(attObj);
+            }
+            emailObj["attachments"] = attachmentsArr;
+        }
+
+        var resolvedIdentityId = request.IdentityId?.Trim();
+        if (string.IsNullOrWhiteSpace(resolvedIdentityId))
+        {
+            IReadOnlyList<IdentityRecord>? identities = null;
+            if (!_identityCache.TryGetValue(account.Id, out identities))
+            {
+                try
+                {
+                    identities = await GetIdentitiesAsync(account, ct).ConfigureAwait(false);
+                }
+                catch (ProviderException)
+                {
+                    identities = null;
+                }
+            }
+
+            if (identities is { Count: > 0 })
+            {
+                var matched = identities.FirstOrDefault(i => string.Equals(i.Email, request.From.Email, StringComparison.OrdinalIgnoreCase))
+                              ?? identities.FirstOrDefault(i => i.IsDefault)
+                              ?? identities[0];
+                resolvedIdentityId = matched.Id;
+            }
+        }
+
         var submissionObj = new JsonObject
         {
-            ["identityId"] = string.IsNullOrWhiteSpace(request.IdentityId) ? "default" : request.IdentityId,
+            ["identityId"] = string.IsNullOrWhiteSpace(resolvedIdentityId) ? "default" : resolvedIdentityId,
             ["emailId"] = "#draft1"
         };
 
@@ -650,17 +771,55 @@ public sealed class FastmailJmapProvider : IMailProvider
 
     private async Task<JsonDocument> PostJmapAsync(AccountRecord account, string apiUrl, JsonObject payload, CancellationToken ct)
     {
-        using var req = new HttpRequestMessage(HttpMethod.Post, apiUrl)
-        {
-            Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
-        };
-        await ApplyAuthHeaderAsync(req, account, ct).ConfigureAwait(false);
-        using var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
+        var jsonPayload = payload.ToJsonString();
+        using var resp = await SendWithRedirectsAsync(
+            new Uri(apiUrl, UriKind.Absolute),
+            uri => new HttpRequestMessage(HttpMethod.Post, uri)
+            {
+                Content = new StringContent(jsonPayload, Encoding.UTF8, "application/json")
+            },
+            account,
+            ct).ConfigureAwait(false);
         var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Fastmail JMAP");
 
         return JsonDocument.Parse(body);
+    }
+
+    private async Task<HttpResponseMessage> SendWithRedirectsAsync(
+        Uri startUri,
+        Func<Uri, HttpRequestMessage> requestFactory,
+        AccountRecord account,
+        CancellationToken ct)
+    {
+        var currentUri = startUri;
+        for (var hop = 0; hop <= 5; hop++)
+        {
+            if (!ProviderHttpHelpers.IsSafeEndpointUrl(currentUri))
+                throw new ProviderRejectedException($"Unsafe Fastmail JMAP URL: {currentUri}");
+
+            using var req = requestFactory(currentUri);
+            await ApplyAuthHeaderAsync(req, account, ct).ConfigureAwait(false);
+            var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
+            if (resp.StatusCode is System.Net.HttpStatusCode.MovedPermanently
+                    or System.Net.HttpStatusCode.Found
+                    or System.Net.HttpStatusCode.SeeOther
+                    or System.Net.HttpStatusCode.TemporaryRedirect
+                    or System.Net.HttpStatusCode.PermanentRedirect
+                && resp.Headers.Location is { } loc
+                && hop < 5)
+            {
+                var nextUri = loc.IsAbsoluteUri ? loc : new Uri(currentUri, loc);
+                resp.Dispose();
+                if (!ProviderHttpHelpers.IsSafeEndpointUrl(nextUri))
+                    throw new ProviderRejectedException($"Fastmail JMAP redirected to an unsafe URL: {nextUri}");
+                currentUri = nextUri;
+                continue;
+            }
+            return resp;
+        }
+        throw new ProviderRejectedException("Fastmail JMAP exceeded maximum redirect count (5).");
     }
 
     private async Task<HttpResponseMessage> SendHttpAsync(HttpRequestMessage req, CancellationToken ct)

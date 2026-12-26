@@ -94,6 +94,7 @@ public static partial class IcalCodec
         var lines = UnfoldLines(ics);
         var events = new List<IcalEventData>();
         var inEvent = false;
+        var nestedDepth = 0;
         string? calMethod = null;
 
         var uid = string.Empty;
@@ -117,6 +118,7 @@ public static partial class IcalCodec
 
         void ResetEvent()
         {
+            nestedDepth = 0;
             uid = string.Empty;
             title = string.Empty;
             description = null;
@@ -155,8 +157,23 @@ public static partial class IcalCodec
                 continue;
             }
 
-            if (cl.Name == "END" && cl.Value.Equals("VEVENT", StringComparison.OrdinalIgnoreCase))
+            if (cl.Name == "BEGIN")
             {
+                nestedDepth++;
+                continue;
+            }
+
+            if (cl.Name == "END")
+            {
+                if (nestedDepth > 0)
+                {
+                    nestedDepth--;
+                    continue;
+                }
+
+                if (!cl.Value.Equals("VEVENT", StringComparison.OrdinalIgnoreCase))
+                    continue;
+
                 if (hasStart)
                 {
                     var effectiveEnd = hasEnd
@@ -190,6 +207,9 @@ public static partial class IcalCodec
                 inEvent = false;
                 continue;
             }
+
+            if (nestedDepth > 0)
+                continue;
 
             switch (cl.Name)
             {
@@ -289,7 +309,10 @@ public static partial class IcalCodec
             Start: ev.Start,
             End: ev.End,
             AttendeeEmails: (ev.Attendees ?? []).Select(a => a.Email).ToList(),
-            IsAllDay: ev.IsAllDay);
+            IsAllDay: ev.IsAllDay,
+            Location: ev.Location,
+            Description: ev.Description,
+            RRule: ev.RRule);
 
     public static string SerializeEvent(IcalEventData ev)
     {
@@ -482,7 +505,10 @@ public static partial class IcalCodec
                     Start: occStart,
                     End: occEnd,
                     AttendeeEmails: (ev.Attendees ?? []).Select(a => a.Email).ToList(),
-                    IsAllDay: ev.IsAllDay));
+                    IsAllDay: ev.IsAllDay,
+                    Location: ev.Location,
+                    Description: ev.Description,
+                    RRule: ev.RRule));
             }
 
             return results.Count < maxOccurrences && occStart <= rangeEnd;

@@ -336,13 +336,178 @@ public sealed class ProvidersTests
         var mime = ImapSmtpProvider.BuildMimeMessage(new SendMessageRequest(
             gm.Id, null, new EmailAddress("Maya", gm.Email),
             [new EmailAddress("Bob", "bob@example.org")], [], [],
-            "With attachment", "Plain text", "<p>HTML</p>",
+            "With attachment", "Plain text", "<p>HTML</p><img src=\"cid:logo1@mailien\" />",
             InReplyTo: "<orig@example.org>",
-            Attachments: [new OutgoingAttachment("note.txt", "text/plain", Encoding.UTF8.GetBytes("hi"))]));
+            Attachments:
+            [
+                new OutgoingAttachment("note.txt", "text/plain", Encoding.UTF8.GetBytes("hi")),
+                new OutgoingAttachment("logo.png", "image/png", [137, 80, 78, 71], IsInline: true, ContentId: "logo1@mailien")
+            ],
+            ReplyTo: new EmailAddress("Maya Reply", "reply@example.org")));
 
         Assert.Equal("With attachment", mime.Subject);
         Assert.Equal("orig@example.org", mime.InReplyTo);
+        Assert.Equal("reply@example.org", mime.ReplyTo.Mailboxes.Single().Address);
         Assert.Single(mime.Attachments);
+        Assert.Contains(mime.BodyParts.OfType<MimeKit.MimePart>(), p => p.ContentId == "logo1@mailien");
+    }
+
+    [Fact]
+    public async Task FastmailJmap_GetIdentities_And_SendWithHtmlReplyToAndAttachments()
+    {
+        var secrets = new InMemorySecretStore();
+        await secrets.SetAsync("fm2:jmap_token", "fm-tok");
+
+        var uploadedCount = 0;
+        string? lastSendBody = null;
+
+        var handler = new MockHttpMessageHandler((req, body) =>
+        {
+            if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath == "/jmap/session")
+            {
+                return MockHttpMessageHandler.JsonResponse("""
+                {
+                  "apiUrl": "https://api.fastmail.com/jmap/api/",
+                  "uploadUrl": "https://api.fastmail.com/jmap/upload/{accountId}/",
+                  "primaryAccounts": { "urn:ietf:params:jmap:mail": "u123" },
+                  "capabilities": { "urn:ietf:params:jmap:core": {}, "urn:ietf:params:jmap:mail": {}, "urn:ietf:params:jmap:submission": {} }
+                }
+                """);
+            }
+
+            if (req.Method == HttpMethod.Post && req.RequestUri!.AbsolutePath == "/jmap/upload/u123/")
+            {
+                uploadedCount++;
+                return MockHttpMessageHandler.JsonResponse($$"""{ "blobId": "blob-{{uploadedCount}}" }""");
+            }
+
+            using var doc = JsonDocument.Parse(body);
+            var calls = doc.RootElement.GetProperty("methodCalls");
+            var responses = new JsonArray();
+            foreach (var c in calls.EnumerateArray())
+            {
+                var name = c[0].GetString()!;
+                var callId = c[2].GetString()!;
+                if (name == "Identity/get")
+                {
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""
+                    { "list": [
+                        { "id": "id_alias", "name": "Alias", "email": "alias@example.com", "textSignature": "Cheers\nAlias" },
+                        { "id": "id_primary", "name": "Maya", "email": "maya@fastmail.example", "replyTo": [{"email": "reply@fastmail.example"}], "htmlSignature": "<p>Best, Maya</p>" }
+                    ]}
+                    """), callId));
+                }
+                else if (name == "Mailbox/get")
+                {
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""{ "list": [{ "id": "mb_sent", "name": "Sent", "role": "sent" }] }"""), callId));
+                }
+                else if (name == "Email/set")
+                {
+                    lastSendBody = body;
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""{ "created": { "draft1": { "id": "sent_html_1" } } }"""), callId));
+                }
+                else if (name == "EmailSubmission/set")
+                {
+                    responses.Add(new JsonArray(name, JsonNode.Parse("""{ "created": { "sub1": { "id": "sub_1" } } }"""), callId));
+                }
+            }
+            return MockHttpMessageHandler.JsonResponse(new JsonObject { ["methodResponses"] = responses }.ToJsonString());
+        });
+
+        using var http = new HttpClient(handler);
+        var provider = new FastmailJmapProvider(http, secrets);
+        var acc = MakeAccount("fm2", "fastmail_jmap", "maya@fastmail.example", "https://api.fastmail.com/jmap/session");
+
+        var identities = await provider.GetIdentitiesAsync(acc);
+        Assert.Equal(2, identities.Count);
+        var primary = Assert.Single(identities, i => i.IsDefault);
+        Assert.Equal("id_primary", primary.Id);
+        Assert.Equal("reply@fastmail.example", primary.ReplyTo);
+        var alias = Assert.Single(identities, i => !i.IsDefault);
+        Assert.Contains("Cheers<br />Alias", alias.Signature, StringComparison.Ordinal);
+
+        var sentId = await provider.SendMessageAsync(acc, new SendMessageRequest(
+            AccountId: acc.Id,
+            IdentityId: null,
+            From: new EmailAddress("Alias", "alias@example.com"),
+            To: [new EmailAddress("Bob", "bob@example.org")],
+            Cc: [],
+            Bcc: [],
+            Subject: "Rich HTML",
+            BodyText: "Hello",
+            BodyHtml: "<h1>Hello</h1><img src=\"cid:pic1\" />",
+            Attachments:
+            [
+                new OutgoingAttachment("report.pdf", "application/pdf", [1, 2, 3]),
+                new OutgoingAttachment("pic.png", "image/png", [137, 80, 78, 71], IsInline: true, ContentId: "pic1")
+            ],
+            ReplyTo: new EmailAddress("Support", "support@example.com")));
+
+        Assert.Equal("sent_html_1", sentId);
+        Assert.Equal(2, uploadedCount);
+        Assert.NotNull(lastSendBody);
+        Assert.Contains("\"identityId\":\"id_alias\"", lastSendBody!, StringComparison.Ordinal);
+        Assert.Contains("\"blobId\":\"blob-1\"", lastSendBody!, StringComparison.Ordinal);
+        Assert.Contains("\"blobId\":\"blob-2\"", lastSendBody!, StringComparison.Ordinal);
+        Assert.Contains("\"disposition\":\"inline\"", lastSendBody!, StringComparison.Ordinal);
+        Assert.Contains("\"cid\":\"pic1\"", lastSendBody!, StringComparison.Ordinal);
+        Assert.Contains("\"support@example.com\"", lastSendBody!, StringComparison.Ordinal);
+        Assert.Contains("\"$seen\":true", lastSendBody!, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task GmailApiProvider_GetSendAsIdentities_And_SendIncludesThreadId()
+    {
+        var secrets = new InMemorySecretStore();
+        await secrets.SetAsync("gm-sa:oauth_access_token", "gm-token");
+        string? sendPayload = null;
+
+        var handler = new MockHttpMessageHandler((req, body) =>
+        {
+            if (req.RequestUri!.AbsolutePath.EndsWith("/settings/sendAs"))
+            {
+                return MockHttpMessageHandler.JsonResponse("""
+                { "sendAs": [
+                    { "sendAsEmail": "maya@gmail.example", "displayName": "Maya", "isPrimary": true, "isDefault": true, "signature": "<p>Maya</p>" },
+                    { "sendAsEmail": "team@example.org", "displayName": "Team", "replyToAddress": "reply@example.org", "verificationStatus": "accepted", "signature": "<p>Team</p>" },
+                    { "sendAsEmail": "unverified@example.org", "verificationStatus": "pending" }
+                ]}
+                """);
+            }
+            if (req.RequestUri.AbsolutePath.EndsWith("/messages/send"))
+            {
+                sendPayload = body;
+                return MockHttpMessageHandler.JsonResponse("""{ "id": "gm_sent_2" }""");
+            }
+            return MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
+        });
+
+        using var http = new HttpClient(handler);
+        var provider = new GmailApiProvider(http, secrets, "https://gmail.test/gmail/v1");
+        var acc = MakeAccount("gm-sa", "gmail_oauth", "maya@gmail.example");
+
+        var identities = await provider.GetSendAsIdentitiesAsync(acc);
+        Assert.Equal(2, identities.Count);
+        Assert.Contains(identities, i => i.Email == "maya@gmail.example" && i.IsDefault);
+        Assert.Contains(identities, i => i.Email == "team@example.org" && i.ReplyTo == "reply@example.org");
+
+        var sentId = await provider.SendMessageAsync(acc, new SendMessageRequest(
+            AccountId: acc.Id,
+            IdentityId: null,
+            From: new EmailAddress("Team", "team@example.org"),
+            To: [new EmailAddress("Bob", "bob@example.org")],
+            Cc: [],
+            Bcc: [],
+            Subject: "Threaded HTML",
+            BodyText: "Hi",
+            BodyHtml: "<p><strong>Hi</strong></p>",
+            ReplyTo: new EmailAddress("Reply", "reply@example.org"),
+            ThreadId: "18c1234567890"));
+
+        Assert.Equal("gm_sent_2", sentId);
+        Assert.NotNull(sendPayload);
+        Assert.Contains("\"threadId\":\"18c1234567890\"", sendPayload!, StringComparison.Ordinal);
+        Assert.Contains("\"raw\":", sendPayload!, StringComparison.Ordinal);
     }
 
     [Fact]
@@ -764,6 +929,43 @@ public sealed class ProvidersTests
         // Non-existent label throws ProviderRejectedException
         await Assert.ThrowsAsync<ProviderRejectedException>(() =>
             provider.ApplyMutationAsync(acc, new MailMutationRequest(acc.Id, MailMutationKind.AddLabel, ["e1"], Label: "Does/Not/Exist")));
+    }
+
+    [Fact]
+    public void IcalCodec_ParseEvents_IgnoresNestedValarmProperties()
+    {
+        const string ics = """
+            BEGIN:VCALENDAR
+            VERSION:2.0
+            PRODID:-//Test//Calendar//EN
+            BEGIN:VEVENT
+            UID:cirillo-1
+            DTSTART:20261231T180000Z
+            DTEND:20261231T190000Z
+            SUMMARY:Rob / Dr. Cirillo
+            DESCRIPTION:Post Op appointment
+            ATTENDEE:mailto:rob@example.org
+            BEGIN:VALARM
+            ACTION:DISPLAY
+            TRIGGER:-PT60M
+            SUMMARY:Alarm Summary
+            DESCRIPTION:'Rob / Dr. Cirillo' starts in 60 minutes
+            DURATION:PT15M
+            ATTENDEE:mailto:alarm@example.org
+            END:VALARM
+            END:VEVENT
+            END:VCALENDAR
+            """;
+
+        var ev = Assert.Single(IcalCodec.ParseEvents(ics, "cal-1"));
+        Assert.Equal("cirillo-1", ev.Uid);
+        Assert.Equal("Rob / Dr. Cirillo", ev.Title);
+        Assert.Equal("Post Op appointment", ev.Description);
+        Assert.Equal(new DateTimeOffset(2026, 12, 31, 18, 0, 0, TimeSpan.Zero), ev.Start);
+        Assert.Equal(new DateTimeOffset(2026, 12, 31, 19, 0, 0, TimeSpan.Zero), ev.End);
+        Assert.Single(ev.Attendees!);
+        Assert.Equal("rob@example.org", ev.Attendees![0].Email);
+        Assert.DoesNotContain(ev.Attendees!, a => a.Email == "alarm@example.org");
     }
 
     private sealed class ManualTimeProvider(DateTimeOffset initial) : TimeProvider

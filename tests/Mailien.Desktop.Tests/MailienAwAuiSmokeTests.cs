@@ -22,6 +22,7 @@ using Mailien.AI;
 using Mailien.Data;
 using Mailien.Desktop;
 using Mailien.Desktop.Components;
+using Mailien.Domain;
 using Mailien.Intelligence;
 using Mailien.Providers;
 using Mailien.Query;
@@ -1515,5 +1516,325 @@ public sealed class MailienAwAuiSmokeTests
         PumpFrames(root);
 
         Assert.False(host.State.PackCatalog.TryGet("tweetdeck", out _));
+    }
+
+    [Fact]
+    public async Task ComposeDialog_FromDropdownContactsAutocompleteHtmlPreviewDraftsAndSend_WorkEndToEnd()
+    {
+        var (root, host) = MountShell();
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        host.State.ToggleCompose(true);
+        await Task.Delay(120);
+        PumpFrames(root);
+
+        var text = CollectAllText(root);
+        Assert.Contains("New Message", text, StringComparison.Ordinal);
+        Assert.Contains("From", text, StringComparison.Ordinal);
+        Assert.Contains("To", text, StringComparison.Ordinal);
+        Assert.Contains("Cc", text, StringComparison.Ordinal);
+        Assert.Contains("HTML Source", text, StringComparison.Ordinal);
+        Assert.Contains("Live Preview", text, StringComparison.Ordinal);
+        Assert.Contains("rob@example.org", text, StringComparison.Ordinal);
+
+        // Type in To box and pick Elena Rostova from contacts autocomplete.
+        var toInput = WalkAll(root)
+            .OfType<InputElement>()
+            .First(e => (e.Placeholder ?? string.Empty).Contains("Add recipient", StringComparison.Ordinal));
+        ReplaceInputText(root, toInput, "elena");
+        await Task.Delay(50);
+        PumpFrames(root);
+
+        var elenaOption = WalkAll(root)
+            .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-contact-option", StringComparison.Ordinal)
+                                 && CollectText(e).Contains("elena@northstar.dev", StringComparison.Ordinal));
+        Assert.NotNull(elenaOption);
+        root.Input.DispatchClick(elenaOption!);
+        PumpFrames(root);
+        Assert.Contains("Elena Rostova <elena@northstar.dev>", CollectAllText(root), StringComparison.Ordinal);
+
+        // Type in Cc box and pick Marcus Chen from contacts autocomplete.
+        var ccInput = WalkAll(root)
+            .OfType<InputElement>()
+            .First(e => (e.Placeholder ?? string.Empty).Contains("Add Cc", StringComparison.Ordinal));
+        ReplaceInputText(root, ccInput, "marcus");
+        await Task.Delay(50);
+        PumpFrames(root);
+
+        var marcusOption = WalkAll(root)
+            .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-contact-option", StringComparison.Ordinal)
+                                 && CollectText(e).Contains("marcus@northstar.dev", StringComparison.Ordinal));
+        Assert.NotNull(marcusOption);
+        root.Input.DispatchClick(marcusOption!);
+        PumpFrames(root);
+        Assert.Contains("Marcus Chen <marcus@northstar.dev>", CollectAllText(root), StringComparison.Ordinal);
+
+        // Enter Subject.
+        var subjectInput = WalkAll(root)
+            .OfType<InputElement>()
+            .First(e => string.Equals(e.Placeholder, "Subject", StringComparison.Ordinal));
+        ReplaceInputText(root, subjectInput, "HTML Launch Update");
+
+        // Switch to HTML Source mode, enter full HTML document, verify live preview renders it.
+        var htmlSourceBtn = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "HTML Source", StringComparison.Ordinal));
+        root.Input.DispatchClick(htmlSourceBtn);
+        PumpFrames(root);
+
+        var rawEditor = WalkAll(root)
+            .OfType<InputElement>()
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-compose-html-src", StringComparison.Ordinal));
+        ReplaceInputText(root, rawEditor, "<!DOCTYPE html><html><body><h2>Big Launch</h2><p>Welcome <strong>everyone</strong>!</p></body></html>");
+        await Task.Delay(50);
+        PumpFrames(root);
+
+        // Click Preview to confirm live HtmlEmailView renders full HTML.
+        var previewBtn = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Preview", StringComparison.Ordinal));
+        root.Input.DispatchClick(previewBtn);
+        PumpFrames(root);
+
+        var previewSurface = Walk(root.Overlay!.Element!)
+            .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-surface", StringComparison.Ordinal));
+        Assert.NotNull(previewSurface);
+        Assert.Contains("Big Launch", CollectText(previewSurface!), StringComparison.Ordinal);
+
+        // Save Draft and verify it appears in Drafts list.
+        var saveDraftBtn = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Save Draft", StringComparison.Ordinal));
+        root.Input.DispatchClick(saveDraftBtn);
+        await Task.Delay(80);
+        PumpFrames(root);
+
+        var drafts = await host.Data.GetDraftsAsync();
+        Assert.Single(drafts);
+        Assert.Equal("HTML Launch Update", drafts[0].Subject);
+
+        // Send message and verify it lands in Sent with HTML body and deletes the draft.
+        var sendBtn = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Send", StringComparison.Ordinal));
+        root.Input.DispatchClick(sendBtn);
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        Assert.False(host.State.IsComposeOpen);
+        Assert.Empty(await host.Data.GetDraftsAsync());
+        var sentThreads = await host.Data.QueryThreadsAsync("in:sent");
+        var sentThread = Assert.Single(sentThreads, t => t.Subject == "HTML Launch Update");
+        var sentMsgs = await host.Data.GetThreadMessagesAsync(sentThread.Id);
+        var sent = Assert.Single(sentMsgs);
+        Assert.Equal("rob@example.org", sent.From.Email);
+        Assert.Equal("elena@northstar.dev", sent.To.Single().Email);
+        Assert.Equal("marcus@northstar.dev", sent.Cc.Single().Email);
+        Assert.True(sent.HasHtmlBody);
+        Assert.Contains("Big Launch", sent.SanitizedHtml, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task ThreadReader_ReplyAndForwardButtons_OpenPrefilledComposeDialog()
+    {
+        var (root, host) = MountShell();
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        host.State.SelectThread("th-pd-1");
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        var replyBtn = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Reply", StringComparison.Ordinal));
+        root.Input.DispatchClick(replyBtn);
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        Assert.True(host.State.IsComposeOpen);
+        var dialogText = CollectAllText(root);
+        Assert.Contains("alerts@pagerduty.com", dialogText, StringComparison.Ordinal);
+        var subjectInput = WalkAll(root)
+            .OfType<InputElement>()
+            .First(e => string.Equals(e.Placeholder, "Subject", StringComparison.Ordinal));
+        Assert.StartsWith("Re:", subjectInput.Value, StringComparison.Ordinal);
+        Assert.Contains("OUTAGE", subjectInput.Value, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CalendarPane_SupportsMonthWorkWeekWeekDayAgenda_Dedupe_Visibility_AndCreateEvent()
+    {
+        var (root, host) = MountShell();
+        await Task.Delay(80);
+        PumpFrames(root);
+
+        host.State.SetPerspective("calendar");
+        await Task.Delay(120);
+        PumpFrames(root);
+
+        var workspaceText = () => CollectText(
+            Walk(root.RootElement).First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-workspace", StringComparison.Ordinal)));
+
+        var initial = workspaceText();
+        Assert.Contains("Deduplicate events", initial, StringComparison.Ordinal);
+        Assert.Contains("Calendars", initial, StringComparison.Ordinal);
+        Assert.Contains("Personal", initial, StringComparison.Ordinal);
+        Assert.Contains("Work", initial, StringComparison.Ordinal);
+        Assert.Contains("Work Week", initial, StringComparison.Ordinal);
+        Assert.Contains("Agenda", initial, StringComparison.Ordinal);
+
+        // Toggle "Deduplicate events" checkbox on and verify duplicate badge appears & persists.
+        var dedupeCheck = WalkAll(root)
+            .FirstOrDefault(e => string.Equals(e.GetAttribute("id"), "cal-dedupe-check", StringComparison.Ordinal)
+                                 || string.Equals(e.GetAttribute("data-slot"), "checkbox", StringComparison.Ordinal));
+        Assert.NotNull(dedupeCheck);
+        root.Input.DispatchClick(dedupeCheck!);
+        await Task.Delay(80);
+        PumpFrames(root);
+        Assert.True(await host.Data.GetCalendarDeduplicateAsync());
+        Assert.Contains("1 hidden", workspaceText(), StringComparison.Ordinal);
+
+        // Switch through Work Week, Week, Day, and Agenda views.
+        foreach (var (btnText, expected) in new[]
+                 {
+                     ("Work Week", "Time"),
+                     ("Week", "Day"),
+                     ("Day", "Day Details"),
+                     ("Agenda", "Weekly Design Sync")
+                 })
+        {
+            var btn = WalkAll(root)
+                .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals((e.TextContent ?? string.Empty).Trim(), btnText, StringComparison.Ordinal));
+            root.Input.DispatchClick(btn);
+            await Task.Delay(80);
+            PumpFrames(root);
+            Assert.Contains(expected, workspaceText(), StringComparison.Ordinal);
+        }
+
+        // Toggle Work calendar hidden and verify Work-only event disappears.
+        Assert.Contains("Mailien Spec Architecture Review", workspaceText(), StringComparison.Ordinal);
+        await host.Data.SetCalendarVisibleAsync("cal-work", false);
+        host.State.RaiseDataChanged();
+        await Task.Delay(80);
+        PumpFrames(root);
+        Assert.DoesNotContain("Mailien Spec Architecture Review", workspaceText(), StringComparison.Ordinal);
+
+        // Create a new event via "+ New Event" dialog and verify it appears in Agenda.
+        var newBtn = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "+ New Event", StringComparison.Ordinal));
+        root.Input.DispatchClick(newBtn);
+        await Task.Delay(60);
+        PumpFrames(root);
+
+        var titleInput = WalkAll(root)
+            .OfType<InputElement>()
+            .First(e => string.Equals(e.Placeholder, "Event title", StringComparison.Ordinal));
+        ReplaceInputText(root, titleInput, "Launch Prep Sync");
+
+        var saveBtn = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Save", StringComparison.Ordinal));
+        root.Input.DispatchClick(saveBtn);
+        await Task.Delay(120);
+        PumpFrames(root);
+
+        Assert.Contains("Launch Prep Sync", workspaceText(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task CalendarPane_EditEventDialog_SelectsExactCalendarAcrossEvents_AndDedupePrefersDefaultCalendar()
+    {
+        await using var store = new LocalDbStore(":memory:");
+        await store.InitializeAsync();
+
+        var now = DateTimeOffset.Now;
+        var todayLocal = DateOnly.FromDateTime(now.DateTime);
+        var start1 = new DateTimeOffset(todayLocal.ToDateTime(new TimeOnly(13, 0), DateTimeKind.Unspecified), TimeZoneInfo.Local.GetUtcOffset(todayLocal.ToDateTime(new TimeOnly(13, 0), DateTimeKind.Unspecified)));
+        var start2 = start1.AddDays(1);
+
+        await store.UpsertAccountAsync(new AccountRecord(
+            "gm_1", "rob@gmail.com", "Rob", "gmail_oauth", null, "rob@gmail.com", true, now, now));
+        await store.UpsertCalendarAsync(new CalendarRecord(
+            "rob@gmail.com", "gm_1", "rob@gmail.com", "#92e1c0", IsDefault: true, IsReadOnly: false, IsVisible: true));
+        await store.UpsertCalendarAsync(new CalendarRecord(
+            "danielle@gmail.com", "gm_1", "danielle@gmail.com", "#cd74e6", IsDefault: false, IsReadOnly: false, IsVisible: true));
+        await store.UpsertCalendarEventsAsync([
+            new CalendarEventRecord("rob@gmail.com::ev::ev1", "rob@gmail.com", "Rob / Dr. Cirillo", start1, start1.AddHours(1), ["rob@gmail.com", "danielle@gmail.com"], Description: "Post Op appointment"),
+            new CalendarEventRecord("danielle@gmail.com::ev::ev1", "danielle@gmail.com", "Rob / Dr. Cirillo", start1, start1.AddHours(1), ["rob@gmail.com", "danielle@gmail.com"], Description: "Post Op appointment"),
+            new CalendarEventRecord("danielle@gmail.com::ev::ev2", "danielle@gmail.com", "Danielle Dentist", start2, start2.AddHours(1), ["danielle@gmail.com"])
+        ]);
+        await store.SetSettingAsync(CalendarViewHelper.SettingDeduplicateEvents, "1");
+
+        var syncEngine = new SyncEngine(store, []);
+        var query = new ReactiveQueryService(store);
+        using var chat = new ConfigurableChatClient();
+        using var http = new HttpClient();
+        var scam = new ScamShieldEngine(store, new DomainIntelChecker(store, http), new ScamShieldAiAnalyzer(chat));
+        var sanitizer = new HtmlEmailSanitizer();
+        var lensRuntime = new LensRuntime();
+        var options = new DesktopLaunchOptions(Demo: false, Mcp: false, Background: false);
+        var localAdapter = new LocalCoreUiDataAdapter(store, query, syncEngine, scam, sanitizer, lensRuntime, options);
+
+        _ = new HeadlessPlatform();
+        var services = new ServiceCollection();
+        services.AddMailienUiServices();
+        services.AddSingleton<IMailienUiDataAdapter>(localAdapter);
+        var provider = services.BuildServiceProvider();
+        var host = new MailienAwAuiHost(provider, options);
+
+        var dispatcher = new ImmediateDispatcher();
+        Reactive.DefaultDispatcher = dispatcher;
+        var root = new UIRoot(dispatcher);
+        root.Mount(Context.Provide(host, new MailienShell()));
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        host.State.SetPerspective("calendar");
+        await Task.Delay(120);
+        PumpFrames(root);
+
+        var agendaBtn = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Agenda", StringComparison.Ordinal));
+        root.Input.DispatchClick(agendaBtn);
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        // 1. Open shared event -> dedupe must pick default calendar (rob@gmail.com), and SelectTrigger must display it.
+        var cirilloCard = WalkAll(root)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-cal-agenda-card", StringComparison.Ordinal)
+                        && (e.TextContent ?? string.Empty).Contains("Rob / Dr. Cirillo", StringComparison.Ordinal));
+        root.Input.DispatchClick(cirilloCard);
+        await Task.Delay(80);
+        PumpFrames(root);
+
+        var selectTrigger1 = WalkAll(root)
+            .FirstOrDefault(e => string.Equals(e.GetAttribute("data-slot"), "select-trigger", StringComparison.Ordinal));
+        Assert.NotNull(selectTrigger1);
+        Assert.Equal("rob@gmail.com (rob@gmail.com)", (selectTrigger1!.TextContent ?? string.Empty).Trim());
+
+        var closeBtn = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Close", StringComparison.Ordinal));
+        root.Input.DispatchClick(closeBtn);
+        await Task.Delay(60);
+        PumpFrames(root);
+
+        // 2. Open Danielle-only event -> SelectTrigger must switch to danielle@gmail.com.
+        var dentistCard = WalkAll(root)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-cal-agenda-card", StringComparison.Ordinal)
+                        && (e.TextContent ?? string.Empty).Contains("Danielle Dentist", StringComparison.Ordinal));
+        root.Input.DispatchClick(dentistCard);
+        await Task.Delay(80);
+        PumpFrames(root);
+
+        var selectTrigger2 = WalkAll(root)
+            .FirstOrDefault(e => string.Equals(e.GetAttribute("data-slot"), "select-trigger", StringComparison.Ordinal));
+        Assert.NotNull(selectTrigger2);
+        Assert.Equal("danielle@gmail.com (rob@gmail.com)", (selectTrigger2!.TextContent ?? string.Empty).Trim());
     }
 }

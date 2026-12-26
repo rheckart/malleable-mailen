@@ -525,4 +525,76 @@ public sealed class DesktopSyncWiringTests
         _ = provider.GetRequiredService<LinuxDesktopBridge>();
         _ = provider.GetRequiredService<ISecretStore>();
     }
+
+    [Fact]
+    public async Task LocalCoreUiDataAdapter_IdentitiesRoutingHtmlAttachmentsAndDraftCrud_WorkEndToEnd()
+    {
+        await using var store = new LocalDbStore(":memory:");
+        await store.InitializeAsync();
+        var acct1 = MakeAccount("fm-1", "jmap", "maya@fastmail.com");
+        var acct2 = MakeAccount("gm-2", "gmail_oauth", "maya@gmail.com");
+        await store.UpsertAccountAsync(acct1);
+        await store.UpsertAccountAsync(acct2);
+        await store.UpsertIdentityAsync(new IdentityRecord("id-fm-alias", acct1.Id, "team@fastmail.com", "Maya Team", "reply@fastmail.com", "<p>Team sig</p>", IsDefault: false, MaySend: true));
+        await store.UpsertIdentityAsync(new IdentityRecord("id-gm-main", acct2.Id, "maya@gmail.com", "Maya Gmail", null, string.Empty, IsDefault: true, MaySend: true));
+
+        var fmProvider = new RecordingMailProvider("fastmail_jmap");
+        var gmProvider = new RecordingMailProvider("gmail_oauth");
+        var syncEngine = new SyncEngine(store, [fmProvider, gmProvider]);
+        var query = new ReactiveQueryService(store);
+        using var chat = new ConfigurableChatClient();
+        var scam = new ScamShieldEngine(store, new DomainIntelChecker(store, new HttpClient()), new ScamShieldAiAnalyzer(chat));
+        var adapter = new LocalCoreUiDataAdapter(store, query, syncEngine, scam, new HtmlEmailSanitizer(), new LensRuntime(),
+            new DesktopLaunchOptions(Demo: false, Mcp: false, Background: false));
+
+        var identities = await adapter.GetSendIdentitiesAsync();
+        Assert.Equal(3, identities.Count);
+        Assert.Contains(identities, i => i.AccountId == acct1.Id && i.Email == "team@fastmail.com" && i.IdentityId == "id-fm-alias");
+        Assert.Contains(identities, i => i.AccountId == acct1.Id && i.Email == "maya@fastmail.com" && i.IdentityId is null);
+        Assert.Contains(identities, i => i.AccountId == acct2.Id && i.Email == "maya@gmail.com" && i.IdentityId == "id-gm-main");
+
+        // Save, list, reload draft
+        var draftId = await adapter.SaveDraftAsync(new UiComposeDraft(
+            To: "\"Doe, Jane\" <jane@example.org>",
+            Cc: "bob@example.org",
+            Bcc: "secret@example.org",
+            Subject: "Draft HTML",
+            BodyText: "Hello Jane",
+            AccountId: acct2.Id,
+            IdentityId: "id-gm-main",
+            FromEmail: "maya@gmail.com",
+            BodyHtml: "<h1>Hello Jane</h1>"));
+
+        var drafts = await adapter.GetDraftsAsync();
+        Assert.Single(drafts);
+        var loaded = await adapter.GetDraftAsync(draftId);
+        Assert.NotNull(loaded);
+        Assert.Equal("Draft HTML", loaded!.Subject);
+        Assert.Equal("<h1>Hello Jane</h1>", loaded.BodyHtml);
+        Assert.Equal("secret@example.org", loaded.Bcc);
+
+        // Sending routes to second account/identity, persists BodyHtml & Attachments, and deletes draft.
+        await adapter.SendMessageAsync(loaded with
+        {
+            ReplyTo = "custom-reply@example.org",
+            Attachments = [new UiComposeAttachment("spec.txt", "text/plain", Encoding.UTF8.GetBytes("spec"))],
+            DraftId = draftId
+        });
+
+        Assert.Empty(fmProvider.SentRequests);
+        var sentReq = Assert.Single(gmProvider.SentRequests);
+        Assert.Equal("id-gm-main", sentReq.IdentityId);
+        Assert.Equal("maya@gmail.com", sentReq.From.Email);
+        Assert.Equal("custom-reply@example.org", sentReq.ReplyTo?.Email);
+        Assert.Equal("jane@example.org", sentReq.To.Single().Email);
+        Assert.Equal("Doe, Jane", sentReq.To.Single().Name);
+        Assert.Equal("<h1>Hello Jane</h1>", sentReq.BodyHtml);
+        Assert.Single(sentReq.Attachments!);
+
+        var savedMsg = await store.GetMessageAsync("remote-sent-id-1");
+        Assert.NotNull(savedMsg);
+        Assert.Equal("<h1>Hello Jane</h1>", savedMsg!.BodyHtml);
+        Assert.Single(savedMsg.Attachments);
+        Assert.Empty(await adapter.GetDraftsAsync());
+    }
 }

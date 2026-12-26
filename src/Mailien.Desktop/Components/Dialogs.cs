@@ -1905,63 +1905,6 @@ public sealed class PackPickerDialog : Component
     }
 }
 
-public sealed class ComposeDialog : Component
-{
-    private string _to = string.Empty;
-    private string _cc = string.Empty;
-    private string _subject = string.Empty;
-    private string _body = string.Empty;
-
-    protected override Node Build()
-    {
-        var host = Use<MailienAwAuiHost>();
-        return new Dialog
-        {
-            Open = true,
-            OpenChanged = open => { if (!open) host.State.ToggleCompose(false); },
-            Children =
-            [
-                new DialogContent
-                {
-                    Size = DialogSize.Default,
-                    ShowCloseButton = true,
-                    CloseOnEscape = true,
-                    CloseOnOutsideClick = true,
-                    Children =
-                    [
-                        new DialogHeader
-                        {
-                            Children = [new DialogTitle { Children = [new UIText("New Message")] }]
-                        },
-                        UiHelpers.Box("mln-aw-col",
-                            UiHelpers.Field("To", new Input { Value = _to, ValueChanged = v => _to = v, Placeholder = "recipient@example.org" }),
-                            UiHelpers.Field("Cc", new Input { Value = _cc, ValueChanged = v => _cc = v, Placeholder = "optional" }),
-                            UiHelpers.Field("Subject", new Input { Value = _subject, ValueChanged = v => _subject = v, Placeholder = "Subject" }),
-                            UiHelpers.Field("Message", new Textarea { Value = _body, ValueChanged = v => _body = v, Rows = 6, Placeholder = "Write your message..." })),
-                        new DialogFooter
-                        {
-                            Children =
-                            [
-                                UiHelpers.Btn("Cancel", () => host.State.ToggleCompose(false), ButtonVariant.Outline),
-                                UiHelpers.Btn("Send", () => _ = host.RunUiAsync(Root, async () =>
-                                {
-                                    await host.Data.SendMessageAsync(new UiComposeDraft(_to, _cc, string.Empty, _subject, _body)).ConfigureAwait(false);
-                                    MailienAwAuiHost.PostToUi(Root, () =>
-                                    {
-                                        host.State.ToggleCompose(false);
-                                        host.State.RaiseDataChanged();
-                                        host.ShowToast("Message sent", _subject, ToastVariant.Success);
-                                    });
-                                }, Invalidate), ButtonVariant.Default)
-                            ]
-                        }
-                    ]
-                }
-            ]
-        };
-    }
-}
-
 public sealed class LensInspectorDialog : Component
 {
     private LensSpec? _loaded;

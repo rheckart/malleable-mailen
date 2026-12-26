@@ -6,7 +6,7 @@ namespace Mailien.Data;
 
 internal static class SqliteSchemaMigrator
 {
-    public const int CurrentSchemaVersion = 3;
+    public const int CurrentSchemaVersion = 5;
 
     private const string CanonicalTablesSql = """
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -152,7 +152,10 @@ internal static class SqliteSchemaMigrator
             start_ms INTEGER NOT NULL,
             end_ms INTEGER NOT NULL,
             attendee_emails_json TEXT NOT NULL DEFAULT '[]',
-            is_all_day INTEGER NOT NULL DEFAULT 0
+            is_all_day INTEGER NOT NULL DEFAULT 0,
+            location TEXT,
+            description TEXT,
+            rrule TEXT
         );
 
         CREATE TABLE IF NOT EXISTS address_books (
@@ -333,7 +336,7 @@ internal static class SqliteSchemaMigrator
             await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
             await ExecAsync(conn, tx, CanonicalTablesSql, ct).ConfigureAwait(false);
             await ExecAsync(conn, tx, CanonicalIndexesAndTriggersSql, ct).ConfigureAwait(false);
-            await RecordMigrationAsync(conn, tx, "Initial canonical schema v3", nowMs, ct).ConfigureAwait(false);
+            await RecordMigrationAsync(conn, tx, "Initial canonical schema v5", nowMs, ct).ConfigureAwait(false);
             await SetUserVersionAsync(conn, tx, CurrentSchemaVersion, ct).ConfigureAwait(false);
             await tx.CommitAsync(ct).ConfigureAwait(false);
             return;
@@ -349,15 +352,19 @@ internal static class SqliteSchemaMigrator
             return;
         }
 
-        // Older canonical schema upgrade (v1/v2 -> v3): add any missing columns BEFORE creating indexes.
+        // Older canonical schema upgrade (v1/v2/v3/v4 -> v5): add any missing columns BEFORE creating indexes.
         await using (var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false))
         {
             await ExecAsync(conn, tx, CanonicalTablesSql, ct).ConfigureAwait(false);
             await EnsureCanonicalColumnsAsync(conn, tx, ct).ConfigureAwait(false);
             if (!isMemory)
                 await BackfillBodyHtmlFromV0BackupAsync(conn, tx, dbPath, ct).ConfigureAwait(false);
+            await BackfillEventMetadataFromLegacyTableAsync(conn, tx, tables, ct).ConfigureAwait(false);
+            await ReconcileLegacyCalendarIdsAsync(conn, tx, ct).ConfigureAwait(false);
+            if (userVersion < 5)
+                await ResetUnscopedSyncedCalendarEventsAsync(conn, tx, ct).ConfigureAwait(false);
             await ExecAsync(conn, tx, CanonicalIndexesAndTriggersSql, ct).ConfigureAwait(false);
-            await RecordMigrationAsync(conn, tx, "Upgrade canonical schema to v3", nowMs, ct).ConfigureAwait(false);
+            await RecordMigrationAsync(conn, tx, "Upgrade canonical schema to v5", nowMs, ct).ConfigureAwait(false);
             await SetUserVersionAsync(conn, tx, CurrentSchemaVersion, ct).ConfigureAwait(false);
             await tx.CommitAsync(ct).ConfigureAwait(false);
         }
@@ -507,6 +514,8 @@ internal static class SqliteSchemaMigrator
             await EnsureCanonicalColumnsAsync(conn, tx, ct).ConfigureAwait(false);
 
             await MigrateLegacyEventsAsync(conn, tx, tables, ct).ConfigureAwait(false);
+            await BackfillEventMetadataFromLegacyTableAsync(conn, tx, tables, ct).ConfigureAwait(false);
+            await ReconcileLegacyCalendarIdsAsync(conn, tx, ct).ConfigureAwait(false);
             await MigrateLegacyDomainIntelAsync(conn, tx, tables, nowMs, ct).ConfigureAwait(false);
             await MigrateLegacyBlocklistAsync(conn, tx, tables, nowMs, ct).ConfigureAwait(false);
             await MigrateLegacySyncCursorsAsync(conn, tx, tables, ct).ConfigureAwait(false);
@@ -519,7 +528,7 @@ internal static class SqliteSchemaMigrator
                 """, ct).ConfigureAwait(false);
 
             await ExecAsync(conn, tx, CanonicalIndexesAndTriggersSql, ct).ConfigureAwait(false);
-            await RecordMigrationAsync(conn, tx, "Migrate legacy v0 schema to canonical v3", nowMs, ct).ConfigureAwait(false);
+            await RecordMigrationAsync(conn, tx, "Migrate legacy v0 schema to canonical v5", nowMs, ct).ConfigureAwait(false);
             await SetUserVersionAsync(conn, tx, CurrentSchemaVersion, ct).ConfigureAwait(false);
 
             await tx.CommitAsync(ct).ConfigureAwait(false);
@@ -1481,10 +1490,14 @@ internal static class SqliteSchemaMigrator
             : cols.Contains("all_day")
                 ? "COALESCE(all_day, 0)"
                 : "0";
+        var locationExpr = ColOr(cols, "location", "NULL");
+        var descriptionExpr = ColOr(cols, "description", "NULL");
+        var rruleExpr = ColOr(cols, "rrule", "NULL");
 
-        var rows = new List<(string Id, string CalendarId, string Title, long StartMs, long EndMs, string AttendeesJson, long IsAllDay)>();
+        var rows = new List<(string Id, string CalendarId, string Title, long StartMs, long EndMs, string AttendeesJson, long IsAllDay, string? Location, string? Description, string? RRule)>();
         using (var sel = CreateCmd(conn, tx, $"""
-            SELECT id, calendar_id, {titleExpr}, {startExpr}, {endExpr}, {attendeesExpr}, {allDayExpr}
+            SELECT id, calendar_id, {titleExpr}, {startExpr}, {endExpr}, {attendeesExpr}, {allDayExpr},
+                   {locationExpr}, {descriptionExpr}, {rruleExpr}
             FROM calendar_events;
             """))
         using (var r = await sel.ExecuteReaderAsync(ct).ConfigureAwait(false))
@@ -1493,14 +1506,23 @@ internal static class SqliteSchemaMigrator
             {
                 var rawAttendees = r.IsDBNull(5) ? null : r.GetString(5);
                 var emails = ParseLegacyStringList(rawAttendees, "email");
-                rows.Add((r.GetString(0), r.GetString(1), r.GetString(2), r.GetInt64(3),
-                    r.GetInt64(4), SerializeStrings(emails), r.GetInt64(6)));
+                rows.Add((
+                    r.GetString(0),
+                    r.GetString(1),
+                    r.GetString(2),
+                    r.GetInt64(3),
+                    r.GetInt64(4),
+                    SerializeStrings(emails),
+                    r.GetInt64(6),
+                    r.IsDBNull(7) ? null : r.GetString(7),
+                    r.IsDBNull(8) ? null : r.GetString(8),
+                    r.IsDBNull(9) ? null : r.GetString(9)));
             }
         }
 
         using var ins = CreateCmd(conn, tx, """
-            INSERT OR IGNORE INTO events(id, calendar_id, title, start_ms, end_ms, attendee_emails_json, is_all_day)
-            VALUES (@id, @calendar_id, @title, @start_ms, @end_ms, @attendee_emails_json, @is_all_day);
+            INSERT OR IGNORE INTO events(id, calendar_id, title, start_ms, end_ms, attendee_emails_json, is_all_day, location, description, rrule)
+            VALUES (@id, @calendar_id, @title, @start_ms, @end_ms, @attendee_emails_json, @is_all_day, @location, @description, @rrule);
             """);
         foreach (var row in rows)
         {
@@ -1512,7 +1534,200 @@ internal static class SqliteSchemaMigrator
             ins.Parameters.AddWithValue("@end_ms", row.EndMs);
             ins.Parameters.AddWithValue("@attendee_emails_json", row.AttendeesJson);
             ins.Parameters.AddWithValue("@is_all_day", row.IsAllDay);
+            ins.Parameters.AddWithValue("@location", string.IsNullOrWhiteSpace(row.Location) ? DBNull.Value : row.Location);
+            ins.Parameters.AddWithValue("@description", string.IsNullOrWhiteSpace(row.Description) ? DBNull.Value : row.Description);
+            ins.Parameters.AddWithValue("@rrule", string.IsNullOrWhiteSpace(row.RRule) ? DBNull.Value : row.RRule);
             await ins.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task BackfillEventMetadataFromLegacyTableAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        HashSet<string> tables,
+        CancellationToken ct)
+    {
+        if (!tables.Contains("calendar_events"))
+            return;
+
+        var cols = await GetTableColumnsAsync(conn, tx, "calendar_events", ct).ConfigureAwait(false);
+        if (!cols.Contains("id"))
+            return;
+
+        var hasLocation = cols.Contains("location");
+        var hasDescription = cols.Contains("description");
+        var hasRRule = cols.Contains("rrule");
+        if (!hasLocation && !hasDescription && !hasRRule)
+            return;
+
+        var locExpr = hasLocation ? "NULLIF(location, '')" : "NULL";
+        var descExpr = hasDescription ? "NULLIF(description, '')" : "NULL";
+        var rruleExpr = hasRRule ? "NULLIF(rrule, '')" : "NULL";
+
+        var legacyRows = new List<(string Id, string? Location, string? Description, string? RRule)>();
+        using (var sel = CreateCmd(conn, tx, $"SELECT id, {locExpr}, {descExpr}, {rruleExpr} FROM calendar_events;"))
+        using (var r = await sel.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            while (await r.ReadAsync(ct).ConfigureAwait(false))
+            {
+                var loc = r.IsDBNull(1) ? null : r.GetString(1);
+                var desc = r.IsDBNull(2) ? null : r.GetString(2);
+                var rrule = r.IsDBNull(3) ? null : r.GetString(3);
+                if (loc is null && desc is null && rrule is null)
+                    continue;
+                legacyRows.Add((r.GetString(0), loc, desc, rrule));
+            }
+        }
+
+        if (legacyRows.Count == 0)
+            return;
+
+        using var upd = CreateCmd(conn, tx, """
+            UPDATE events
+            SET location = CASE WHEN location IS NULL OR location = '' THEN @location ELSE location END,
+                description = CASE WHEN description IS NULL OR description = '' THEN @description ELSE description END,
+                rrule = CASE WHEN rrule IS NULL OR rrule = '' THEN @rrule ELSE rrule END
+            WHERE id = @id;
+            """);
+        foreach (var row in legacyRows)
+        {
+            upd.Parameters.Clear();
+            upd.Parameters.AddWithValue("@id", row.Id);
+            upd.Parameters.AddWithValue("@location", row.Location is null ? DBNull.Value : row.Location);
+            upd.Parameters.AddWithValue("@description", row.Description is null ? DBNull.Value : row.Description);
+            upd.Parameters.AddWithValue("@rrule", row.RRule is null ? DBNull.Value : row.RRule);
+            await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        }
+    }
+
+    private static async Task ReconcileLegacyCalendarIdsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CancellationToken ct)
+    {
+        var calCols = await GetTableColumnsAsync(conn, tx, "calendars", ct).ConfigureAwait(false);
+        if (!calCols.Contains("id") || !calCols.Contains("account_id"))
+            return;
+
+        var legacyCals = new List<(string LegacyId, string AccountId, string CanonicalId, long IsVisible)>();
+        var existingByAccount = new HashSet<(string AccountId, string Id)>();
+
+        using (var sel = CreateCmd(conn, tx, "SELECT id, account_id, COALESCE(is_visible, 1) FROM calendars;"))
+        using (var r = await sel.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            while (await r.ReadAsync(ct).ConfigureAwait(false))
+            {
+                var id = r.GetString(0);
+                var accountId = r.GetString(1);
+                var isVisible = r.GetInt64(2);
+                existingByAccount.Add((accountId, id));
+
+                var prefix = $"{accountId}::cal::";
+                if (id.StartsWith(prefix, StringComparison.Ordinal) && id.Length > prefix.Length)
+                {
+                    var canonicalId = id[prefix.Length..];
+                    legacyCals.Add((id, accountId, canonicalId, isVisible));
+                }
+            }
+        }
+
+        if (legacyCals.Count == 0)
+            return;
+
+        foreach (var cal in legacyCals)
+        {
+            if (existingByAccount.Contains((cal.AccountId, cal.CanonicalId)))
+            {
+                if (cal.IsVisible == 0)
+                {
+                    using var visCmd = CreateCmd(conn, tx, "UPDATE calendars SET is_visible = 0 WHERE id = @canonicalId AND account_id = @accountId;");
+                    visCmd.Parameters.AddWithValue("@canonicalId", cal.CanonicalId);
+                    visCmd.Parameters.AddWithValue("@accountId", cal.AccountId);
+                    await visCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                using var delCmd = CreateCmd(conn, tx, "DELETE FROM calendars WHERE id = @legacyId;");
+                delCmd.Parameters.AddWithValue("@legacyId", cal.LegacyId);
+                await delCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+            else
+            {
+                // Ensure the canonical ID doesn't collide with another account's calendar ID.
+                bool takenGlobally;
+                using (var chkCmd = CreateCmd(conn, tx, "SELECT 1 FROM calendars WHERE id = @canonicalId LIMIT 1;"))
+                {
+                    chkCmd.Parameters.AddWithValue("@canonicalId", cal.CanonicalId);
+                    takenGlobally = await chkCmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is not null;
+                }
+                if (takenGlobally)
+                    continue;
+
+                using (var insCmd = CreateCmd(conn, tx, """
+                    INSERT INTO calendars(id, account_id, name, color, is_default, is_read_only, is_visible, description)
+                    SELECT @canonicalId, account_id, name, color, is_default, is_read_only, is_visible, description
+                    FROM calendars WHERE id = @legacyId;
+                    """))
+                {
+                    insCmd.Parameters.AddWithValue("@canonicalId", cal.CanonicalId);
+                    insCmd.Parameters.AddWithValue("@legacyId", cal.LegacyId);
+                    await insCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                using (var mvCmd = CreateCmd(conn, tx, "UPDATE events SET calendar_id = @canonicalId WHERE calendar_id = @legacyId;"))
+                {
+                    mvCmd.Parameters.AddWithValue("@canonicalId", cal.CanonicalId);
+                    mvCmd.Parameters.AddWithValue("@legacyId", cal.LegacyId);
+                    await mvCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                using (var delCmd = CreateCmd(conn, tx, "DELETE FROM calendars WHERE id = @legacyId;"))
+                {
+                    delCmd.Parameters.AddWithValue("@legacyId", cal.LegacyId);
+                    await delCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                }
+
+                existingByAccount.Add((cal.AccountId, cal.CanonicalId));
+            }
+        }
+    }
+
+    private static async Task ResetUnscopedSyncedCalendarEventsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CancellationToken ct)
+    {
+        var syncedAccountIds = new List<string>();
+        using (var sel = CreateCmd(conn, tx, "SELECT DISTINCT account_id FROM sync_cursors WHERE scope = 'calendar';"))
+        using (var r = await sel.ExecuteReaderAsync(ct).ConfigureAwait(false))
+        {
+            while (await r.ReadAsync(ct).ConfigureAwait(false))
+            {
+                if (!r.IsDBNull(0))
+                    syncedAccountIds.Add(r.GetString(0));
+            }
+        }
+
+        if (syncedAccountIds.Count == 0)
+            return;
+
+        foreach (var accountId in syncedAccountIds)
+        {
+            using (var delEvents = CreateCmd(conn, tx, """
+                DELETE FROM events
+                WHERE calendar_id IN (SELECT id FROM calendars WHERE account_id = @accountId)
+                  AND id NOT LIKE 'ev-%'
+                  AND substr(id, 1, length(calendar_id) + 6) != (calendar_id || '::ev::');
+                """))
+            {
+                delEvents.Parameters.AddWithValue("@accountId", accountId);
+                await delEvents.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
+
+            using (var delCursor = CreateCmd(conn, tx, "DELETE FROM sync_cursors WHERE account_id = @accountId AND scope = 'calendar';"))
+            {
+                delCursor.Parameters.AddWithValue("@accountId", accountId);
+                await delCursor.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            }
         }
     }
 
@@ -1642,6 +1857,10 @@ internal static class SqliteSchemaMigrator
 
         await EnsureColumnAsync(conn, tx, "calendars", "is_visible", "INTEGER NOT NULL DEFAULT 1", ct).ConfigureAwait(false);
         await EnsureColumnAsync(conn, tx, "calendars", "description", "TEXT", ct).ConfigureAwait(false);
+
+        await EnsureColumnAsync(conn, tx, "events", "location", "TEXT", ct).ConfigureAwait(false);
+        await EnsureColumnAsync(conn, tx, "events", "description", "TEXT", ct).ConfigureAwait(false);
+        await EnsureColumnAsync(conn, tx, "events", "rrule", "TEXT", ct).ConfigureAwait(false);
 
         await EnsureColumnAsync(conn, tx, "address_books", "description", "TEXT", ct).ConfigureAwait(false);
 

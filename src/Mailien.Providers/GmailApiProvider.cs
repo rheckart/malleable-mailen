@@ -417,6 +417,51 @@ public sealed class GmailApiProvider : IMailProvider
         return null;
     }
 
+    public async Task<IReadOnlyList<IdentityRecord>> GetSendAsIdentitiesAsync(AccountRecord account, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        using var doc = await SendGetJsonAsync(account, $"{_baseUrl}/users/me/settings/sendAs", ct).ConfigureAwait(false);
+        var list = new List<IdentityRecord>();
+        if (!doc.RootElement.TryGetProperty("sendAs", out var arr) || arr.ValueKind != JsonValueKind.Array)
+            return list;
+
+        foreach (var item in arr.EnumerateArray())
+        {
+            var email = item.TryGetProperty("sendAsEmail", out var ep) ? ep.GetString()?.Trim() ?? string.Empty : string.Empty;
+            if (string.IsNullOrWhiteSpace(email))
+                continue;
+
+            var isPrimary = item.TryGetProperty("isPrimary", out var pp) && pp.ValueKind == JsonValueKind.True;
+            var isDefault = item.TryGetProperty("isDefault", out var dp) && dp.ValueKind == JsonValueKind.True;
+            var verificationStatus = item.TryGetProperty("verificationStatus", out var vp) ? vp.GetString() : null;
+            if (!isPrimary && !string.IsNullOrWhiteSpace(verificationStatus)
+                && !string.Equals(verificationStatus, "accepted", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            var displayName = item.TryGetProperty("displayName", out var np) ? np.GetString()?.Trim() ?? string.Empty : string.Empty;
+            if (string.IsNullOrWhiteSpace(displayName))
+                displayName = account.DisplayName;
+            var replyTo = item.TryGetProperty("replyToAddress", out var rtp) ? rtp.GetString()?.Trim() : null;
+            if (string.IsNullOrWhiteSpace(replyTo))
+                replyTo = null;
+            var sig = item.TryGetProperty("signature", out var sp) ? sp.GetString() ?? string.Empty : string.Empty;
+
+            list.Add(new IdentityRecord(
+                Id: $"gmail-sendas:{account.Id}:{email.ToLowerInvariant()}",
+                AccountId: account.Id,
+                Email: email,
+                Name: displayName,
+                ReplyTo: replyTo,
+                Signature: sig,
+                IsDefault: isDefault || isPrimary,
+                MaySend: true));
+        }
+
+        return list;
+    }
+
     public async Task<string> SendMessageAsync(AccountRecord account, SendMessageRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
@@ -425,7 +470,15 @@ public sealed class GmailApiProvider : IMailProvider
         await mime.WriteToAsync(ms, ct).ConfigureAwait(false);
         var raw = ProviderHttpHelpers.ToBase64Url(ms.ToArray());
 
-        var payloadJson = new JsonObject { ["raw"] = raw }.ToJsonString();
+        var payloadObj = new JsonObject { ["raw"] = raw };
+        if (!string.IsNullOrWhiteSpace(request.ThreadId)
+            && !request.ThreadId.StartsWith("th-local-", StringComparison.OrdinalIgnoreCase)
+            && !request.ThreadId.StartsWith("th-sent-", StringComparison.OrdinalIgnoreCase)
+            && !request.ThreadId.StartsWith("demo_", StringComparison.OrdinalIgnoreCase))
+        {
+            payloadObj["threadId"] = request.ThreadId.Trim();
+        }
+        var payloadJson = payloadObj.ToJsonString();
         var url = $"{_baseUrl}/users/me/messages/send";
         using var resp = await SendWithAuthRetryAsync(
             account,

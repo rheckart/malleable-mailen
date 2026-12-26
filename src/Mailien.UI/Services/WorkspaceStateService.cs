@@ -27,6 +27,8 @@ public sealed class WorkspaceStateService
     private bool _packPickerStartInSaveMode;
     private bool _isSculptorOpen;
     private bool _isComposeOpen;
+    private UiComposeRequest? _activeComposeRequest;
+    private int _composeRequestRevision;
     private bool _isSettingsOpen;
     private string _activeSettingsTab = "ai";
     private UiThreadContextMenuState? _contextMenu;
@@ -100,6 +102,8 @@ public sealed class WorkspaceStateService
     public bool PackPickerStartInSaveMode => _packPickerStartInSaveMode;
     public bool IsSculptorOpen => _isSculptorOpen;
     public bool IsComposeOpen => _isComposeOpen;
+    public UiComposeRequest? ActiveComposeRequest => _activeComposeRequest;
+    public int ComposeRequestRevision => _composeRequestRevision;
     public bool IsSettingsOpen => _isSettingsOpen;
     public string ActiveSettingsTab => _activeSettingsTab;
     public UiThreadContextMenuState? ContextMenu => _contextMenu;
@@ -685,9 +689,29 @@ public sealed class WorkspaceStateService
         return prompt;
     }
 
+    public void OpenCompose(UiComposeRequest? request = null)
+    {
+        _activeComposeRequest = request;
+        _composeRequestRevision++;
+        _isComposeOpen = true;
+        _contextMenu = null;
+        Changed?.Invoke();
+    }
+
     public void ToggleCompose(bool? open = null)
     {
-        _isComposeOpen = open ?? !_isComposeOpen;
+        var next = open ?? !_isComposeOpen;
+        _isComposeOpen = next;
+        if (next)
+        {
+            _activeComposeRequest = null;
+            _composeRequestRevision++;
+            _contextMenu = null;
+        }
+        else
+        {
+            _activeComposeRequest = null;
+        }
         Changed?.Invoke();
     }
 

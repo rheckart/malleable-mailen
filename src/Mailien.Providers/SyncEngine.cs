@@ -137,12 +137,25 @@ public sealed class SyncEngine : ISyncEngine
             if (!string.IsNullOrWhiteSpace(result.NextCursor))
                 await _store.SetSyncCursorAsync(accountId, "mail", result.NextCursor, ct).ConfigureAwait(false);
 
-            // 3. Best-effort JMAP identities sync.
+            // 3. Best-effort identities / SendAs aliases sync.
             if (provider is FastmailJmapProvider jmap)
             {
                 try
                 {
                     var identities = await jmap.GetIdentitiesAsync(account, ct).ConfigureAwait(false);
+                    foreach (var identity in identities)
+                        await _store.UpsertIdentityAsync(identity, ct).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    await LogErrorAsync("identity_sync", accountId, $"Identity sync warning: {ex.Message}", ex.GetType().Name, ct, "warning").ConfigureAwait(false);
+                }
+            }
+            else if (provider is GmailApiProvider gmail)
+            {
+                try
+                {
+                    var identities = await gmail.GetSendAsIdentitiesAsync(account, ct).ConfigureAwait(false);
                     foreach (var identity in identities)
                         await _store.UpsertIdentityAsync(identity, ct).ConfigureAwait(false);
                 }
@@ -159,9 +172,16 @@ public sealed class SyncEngine : ISyncEngine
                 try
                 {
                     var calCursor = await _store.GetSyncCursorAsync(accountId, "calendar", ct).ConfigureAwait(false);
+                    var existingCalendars = (await _store.GetCalendarsAsync(accountId, ct).ConfigureAwait(false))
+                        .ToDictionary(c => c.Id, StringComparer.Ordinal);
                     var calResult = await calProvider.SyncCalendarsAsync(account, calCursor, ct).ConfigureAwait(false);
                     foreach (var cal in calResult.Calendars)
-                        await _store.UpsertCalendarAsync(cal, ct).ConfigureAwait(false);
+                    {
+                        var merged = existingCalendars.TryGetValue(cal.Id, out var existing)
+                            ? cal with { IsVisible = existing.IsVisible }
+                            : cal;
+                        await _store.UpsertCalendarAsync(merged, ct).ConfigureAwait(false);
+                    }
                     if (calResult.Events.Count > 0)
                         await _store.UpsertCalendarEventsAsync(calResult.Events, ct).ConfigureAwait(false);
                     foreach (var delEventId in calResult.DeletedEventIds)

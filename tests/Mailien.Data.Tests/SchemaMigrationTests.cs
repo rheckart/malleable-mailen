@@ -63,10 +63,10 @@ public sealed class SchemaMigrationTests
             await store.InitializeAsync();
 
             var userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
-            Assert.Equal(3L, userVersion);
+            Assert.Equal(5L, userVersion);
 
             var migrationCount = await store.ExecuteReadAsync((conn, _) =>
-                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 3;"));
+                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 5;"));
             Assert.Equal(1L, migrationCount);
 
             Assert.False(File.Exists($"{dbPath}.pre-migration-v0.bak"));
@@ -193,7 +193,7 @@ public sealed class SchemaMigrationTests
             await store.InitializeAsync();
 
             var userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
-            Assert.Equal(3L, userVersion);
+            Assert.Equal(5L, userVersion);
 
             var acc = await store.GetAccountAsync("acc-v1");
             Assert.NotNull(acc);
@@ -582,8 +582,8 @@ public sealed class SchemaMigrationTests
                     Assert.Equal(2L, await QueryLongAsync(bakConn, "SELECT COUNT(*) FROM accounts;"));
                 }
 
-                // Migrated DB must be v3 with foreign_keys ON and zero FK violations.
-                Assert.Equal(3L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+                // Migrated DB must be v5 with foreign_keys ON and zero FK violations.
+                Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
                 Assert.Equal(1L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA foreign_keys;")));
                 var fkErrors = await store.ExecuteReadAsync(async (conn, ct) =>
                 {
@@ -789,7 +789,7 @@ public sealed class SchemaMigrationTests
             await using (var reopened = new LocalDbStore(dbPath))
             {
                 await reopened.InitializeAsync();
-                Assert.Equal(3L, await reopened.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+                Assert.Equal(5L, await reopened.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
                 Assert.Equal(backupSizeBefore, new FileInfo(backupPath).Length);
                 Assert.Equal(backupWriteBefore, File.GetLastWriteTimeUtc(backupPath));
                 Assert.Equal(2, (await reopened.GetAccountsAsync()).Count);
@@ -945,10 +945,10 @@ public sealed class SchemaMigrationTests
                 Assert.True(File.Exists(backupPath));
 
                 var userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
-                Assert.Equal(3L, userVersion);
+                Assert.Equal(5L, userVersion);
 
                 var migrationCount = await store.ExecuteReadAsync((conn, _) =>
-                    QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 3;"));
+                    QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 5;"));
                 Assert.Equal(1L, migrationCount);
 
                 // spec_revisions table exists and is queryable.
@@ -970,7 +970,7 @@ public sealed class SchemaMigrationTests
             {
                 await reopened.InitializeAsync();
                 Assert.Equal(1L, await reopened.ExecuteReadAsync((conn, _) =>
-                    QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 3;")));
+                    QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 5;")));
                 Assert.Empty(await reopened.ListSpecRevisionsAsync());
             }
         }
@@ -1022,7 +1022,7 @@ public sealed class SchemaMigrationTests
                         ('m-rich', 'acc-1', 'thr-1', 'Alice', 'alice@example.com', 'Rich', 'Hello', 'Hello Rich HTML', 1700000000000),
                         ('m-plain', 'acc-1', 'thr-1', 'Bob', 'bob@example.com', 'Plain', 'Hi', 'Plain only', 1700000001000);
                     UPDATE messages SET body_html = NULL;
-                    DELETE FROM schema_migrations WHERE version = 3;
+                    DELETE FROM schema_migrations WHERE version >= 3;
                     INSERT OR REPLACE INTO schema_migrations(version, description, applied_at) VALUES (2, 'Canonical v2', 1700000000000);
                     PRAGMA user_version = 2;
                     """);
@@ -1031,7 +1031,7 @@ public sealed class SchemaMigrationTests
             await using (var store = new LocalDbStore(dbPath))
             {
                 await store.InitializeAsync();
-                Assert.Equal(3L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+                Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
                 var rich = await store.GetMessageAsync("m-rich");
                 Assert.NotNull(rich);
@@ -1115,7 +1115,7 @@ public sealed class SchemaMigrationTests
                         cursor TEXT
                     );
 
-                    DELETE FROM schema_migrations WHERE version = 3;
+                    DELETE FROM schema_migrations WHERE version >= 3;
                     INSERT OR REPLACE INTO schema_migrations(version, description, applied_at)
                     VALUES (2, 'Migrate legacy v0 schema to canonical v2', 1700000000000);
                     PRAGMA user_version = 2;
@@ -1125,11 +1125,11 @@ public sealed class SchemaMigrationTests
             await using (var store = new LocalDbStore(dbPath))
             {
                 await store.InitializeAsync();
-                Assert.Equal(3L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+                Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
-                var v3Desc = await store.ExecuteReadAsync((conn, _) =>
-                    QueryStringAsync(conn, "SELECT description FROM schema_migrations WHERE version = 3;"));
-                Assert.Equal("Upgrade canonical schema to v3", v3Desc);
+                var v5Desc = await store.ExecuteReadAsync((conn, _) =>
+                    QueryStringAsync(conn, "SELECT description FROM schema_migrations WHERE version = 5;"));
+                Assert.Equal("Upgrade canonical schema to v5", v5Desc);
 
                 var msg = await store.GetMessageAsync("m-html-1");
                 Assert.NotNull(msg);
@@ -1138,6 +1138,152 @@ public sealed class SchemaMigrationTests
                 var evTitle = await store.ExecuteReadAsync((conn, _) =>
                     QueryStringAsync(conn, "SELECT title FROM events WHERE id = 'ev-canonical';"));
                 Assert.Equal("Post-v2 canonical event", evTitle);
+            }
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SchemaV3ToV4_BackfillsEventMetadata_ReturnsRecurringEvents_AndReconcilesLegacyCalendarIds()
+    {
+        var dir = CreateTempDir();
+        var dbPath = Path.Combine(dir, "mailien.db");
+        try
+        {
+            await using (var seed = new LocalDbStore(dbPath))
+            {
+                await seed.InitializeAsync();
+                await seed.UpsertAccountAsync(new AccountRecord(
+                    "gm_1", "rob@gmail.com", "Rob", "gmail_oauth", null, "rob@gmail.com", true, T0, T0));
+                await seed.UpsertCalendarAsync(new CalendarRecord("cal_dup", "gm_1", "School", "#fbe983", false, true, IsVisible: true));
+                await seed.UpsertCalendarAsync(new CalendarRecord("gm_1::cal::cal_dup", "gm_1", "School", "#fbe983", false, true, IsVisible: false));
+                await seed.UpsertCalendarAsync(new CalendarRecord("gm_1::cal::cal_only_legacy", "gm_1", "Legacy Only", "#14a434", true, false, IsVisible: true));
+                await seed.UpsertCalendarEventsAsync([
+                    new CalendarEventRecord("ev_dup_canonical", "cal_dup", "School Event", T0, T0.AddHours(1), []),
+                    new CalendarEventRecord("ev_dup_legacy", "gm_1::cal::cal_dup", "School Event", T0, T0.AddHours(1), []),
+                    new CalendarEventRecord("ev_recurring", "gm_1::cal::cal_only_legacy", "Weekly Standup", new DateTimeOffset(2024, 1, 2, 10, 0, 0, TimeSpan.Zero), new DateTimeOffset(2024, 1, 2, 11, 0, 0, TimeSpan.Zero), [])
+                ]);
+            }
+
+            await using (var raw = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString()))
+            {
+                await raw.OpenAsync();
+                await ExecAsync(raw, """
+                    CREATE TABLE calendar_events (
+                        id TEXT PRIMARY KEY,
+                        calendar_id TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        start_ms INTEGER NOT NULL,
+                        end_ms INTEGER NOT NULL,
+                        location TEXT,
+                        description TEXT,
+                        rrule TEXT
+                    );
+                    INSERT INTO calendar_events(id, calendar_id, title, start_ms, end_ms, location, description, rrule)
+                    VALUES ('ev_recurring', 'gm_1::cal::cal_only_legacy', 'Weekly Standup', 1704189600000, 1704193200000, 'Room 101', 'Weekly sync', 'FREQ=WEEKLY');
+                    DELETE FROM schema_migrations WHERE version >= 4;
+                    INSERT OR REPLACE INTO schema_migrations(version, description, applied_at) VALUES (3, 'Canonical v3', 1700000000000);
+                    PRAGMA user_version = 3;
+                    """);
+            }
+
+            await using (var store = new LocalDbStore(dbPath))
+            {
+                await store.InitializeAsync();
+                Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+
+                var calendars = await store.GetCalendarsAsync("gm_1");
+                Assert.Equal(2, calendars.Count);
+
+                // Duplicate legacy calendar removed while preserving hidden IsVisible = false on canonical ID.
+                var dupCal = Assert.Single(calendars, c => c.Id == "cal_dup");
+                Assert.False(dupCal.IsVisible);
+
+                // Legacy-only calendar migrated cleanly to canonical ID and carried its events over.
+                var movedCal = Assert.Single(calendars, c => c.Id == "cal_only_legacy");
+                Assert.True(movedCal.IsVisible);
+
+                // Recurring event from 2024 is returned when querying 2026 because rrule was backfilled.
+                var events2026 = await store.GetCalendarEventsAsync(
+                    new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero),
+                    new DateTimeOffset(2026, 12, 31, 0, 0, 0, TimeSpan.Zero),
+                    "cal_only_legacy");
+                var rec = Assert.Single(events2026);
+                Assert.Equal("ev_recurring", rec.Id);
+                Assert.Equal("Room 101", rec.Location);
+                Assert.Equal("Weekly sync", rec.Description);
+                Assert.Equal("FREQ=WEEKLY", rec.RRule);
+            }
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task SchemaV4ToV5_ResetsUnscopedSyncedCalendarEventsAndCursor_WhilePreservingLocalEventsAndVisibility()
+    {
+        var dir = CreateTempDir();
+        var dbPath = Path.Combine(dir, "mailien-v4.db");
+        try
+        {
+            await using (var seed = new LocalDbStore(dbPath))
+            {
+                await seed.InitializeAsync();
+                await seed.UpsertAccountAsync(new AccountRecord(
+                    "gm_1", "rob@gmail.com", "Rob", "gmail_oauth", null, "rob@gmail.com", true, T0, T0));
+                await seed.UpsertAccountAsync(new AccountRecord(
+                    "local_1", "local@example.com", "Local", "demo", null, "local@example.com", true, T0, T0));
+
+                await seed.UpsertCalendarAsync(new CalendarRecord("rob@gmail.com", "gm_1", "rob@gmail.com", "#92e1c0", true, false, IsVisible: true));
+                await seed.UpsertCalendarAsync(new CalendarRecord("danielle@gmail.com", "gm_1", "danielle@gmail.com", "#cd74e6", false, false, IsVisible: true));
+                await seed.UpsertCalendarAsync(new CalendarRecord("school_cal", "gm_1", "School", "#fbe983", false, true, IsVisible: false));
+                await seed.UpsertCalendarAsync(new CalendarRecord("local_cal", "local_1", "Local Cal", "#112233", true, false, IsVisible: true));
+
+                await seed.SetSyncCursorAsync("gm_1", "calendar", """{"v":1,"tokens":{"rob@gmail.com":"tok-r"}}""");
+                await seed.SetSyncCursorAsync("gm_1", "mail", "mail-hist-1");
+
+                await seed.UpsertCalendarEventsAsync([
+                    new CalendarEventRecord("c4pm_raw", "danielle@gmail.com", "Rob / Dr. Cirillo", T0, T0.AddHours(1), []),
+                    new CalendarEventRecord("gm_1::cal::rob@gmail.com::ev::old", "rob@gmail.com", "Legacy Prefixed", T0, T0.AddHours(1), []),
+                    new CalendarEventRecord("rob@gmail.com::ev::already", "rob@gmail.com", "Scoped Keep", T0, T0.AddHours(1), []),
+                    new CalendarEventRecord("school_cal::ev::keep", "school_cal", "School Scoped Keep", T0, T0.AddHours(1), []),
+                    new CalendarEventRecord("schoolXcal::ev::drop", "school_cal", "Wildcard Mismatch", T0, T0.AddHours(1), []),
+                    new CalendarEventRecord("ev-local-1", "rob@gmail.com", "Local User Event", T0, T0.AddHours(1), []),
+                    new CalendarEventRecord("raw-local-1", "local_cal", "Unsynced Account Event", T0, T0.AddHours(1), [])
+                ]);
+            }
+
+            await using (var raw = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString()))
+            {
+                await raw.OpenAsync();
+                await ExecAsync(raw, """
+                    DELETE FROM schema_migrations WHERE version >= 5;
+                    INSERT OR REPLACE INTO schema_migrations(version, description, applied_at) VALUES (4, 'Canonical v4', 1700000000000);
+                    PRAGMA user_version = 4;
+                    """);
+            }
+
+            await using (var store = new LocalDbStore(dbPath))
+            {
+                await store.InitializeAsync();
+                Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+
+                Assert.Null(await store.GetSyncCursorAsync("gm_1", "calendar"));
+                Assert.Equal("mail-hist-1", await store.GetSyncCursorAsync("gm_1", "mail"));
+
+                var cals = await store.GetCalendarsAsync("gm_1");
+                Assert.False(Assert.Single(cals, c => c.Id == "school_cal").IsVisible);
+
+                var remaining = await store.GetCalendarEventsAsync(T0.AddDays(-1), T0.AddDays(1));
+                var ids = remaining.Select(e => e.Id).OrderBy(id => id, StringComparer.Ordinal).ToList();
+                Assert.Equal(
+                    ["ev-local-1", "raw-local-1", "rob@gmail.com::ev::already", "school_cal::ev::keep"],
+                    ids);
             }
         }
         finally

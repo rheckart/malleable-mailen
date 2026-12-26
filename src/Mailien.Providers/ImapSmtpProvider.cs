@@ -90,6 +90,8 @@ public sealed class ImapSmtpProvider : IMailProvider
             message.Cc.Add(new MailboxAddress(cc.Name, cc.Email));
         foreach (var bcc in request.Bcc)
             message.Bcc.Add(new MailboxAddress(bcc.Name, bcc.Email));
+        if (request.ReplyTo is not null && !string.IsNullOrWhiteSpace(request.ReplyTo.Email))
+            message.ReplyTo.Add(new MailboxAddress(request.ReplyTo.Name, request.ReplyTo.Email));
 
         message.Subject = request.Subject ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(request.InReplyTo))

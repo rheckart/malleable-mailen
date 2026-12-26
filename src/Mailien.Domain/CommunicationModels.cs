@@ -54,7 +54,10 @@ public sealed record CalendarEventRecord(
     DateTimeOffset Start,
     DateTimeOffset End,
     IReadOnlyList<string> AttendeeEmails,
-    bool IsAllDay = false);
+    bool IsAllDay = false,
+    string? Location = null,
+    string? Description = null,
+    string? RRule = null);
 
 public sealed record ContactRecord(
     string Id,

@@ -173,7 +173,8 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
                 m.Id, m.ThreadId, m.From, m.To, m.Cc, m.Subject, m.BodyText,
                 sanitized.Html, m.Date, m.IsRead, m.IsStarred, m.HasListUnsubscribe,
                 m.AuthResults, hasBlocked, blockedUrls,
-                m.Attachments, m.Labels, m.LocalScamScore, hasHtml, rich?.Html));
+                m.Attachments, m.Labels, m.LocalScamScore, hasHtml, rich?.Html,
+                AccountId: m.AccountId));
         }
 
         return result;
@@ -239,27 +240,148 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         return cards;
     }
 
-    public async Task<IReadOnlyList<UiCalendarEventView>> GetCalendarEventsAsync(string mode = "month", CancellationToken ct = default)
+    public async Task<IReadOnlyList<UiCalendarInfo>> GetCalendarsAsync(CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var now = DateTimeOffset.UtcNow;
-        var calendars = (await _store.GetCalendarsAsync(ct: ct).ConfigureAwait(false))
-            .ToDictionary(c => c.Id, c => c.Name, StringComparer.Ordinal);
-        var events = await _store.GetCalendarEventsAsync(now.AddDays(-60), now.AddDays(180), ct: ct).ConfigureAwait(false);
+        var accounts = (await _store.GetAccountsAsync(ct).ConfigureAwait(false))
+            .ToDictionary(a => a.Id, a => a.Email, StringComparer.Ordinal);
+        var calendars = await _store.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
+        return calendars
+            .Select(c => new UiCalendarInfo(
+                Id: c.Id,
+                AccountId: c.AccountId,
+                AccountEmail: accounts.TryGetValue(c.AccountId, out var email) ? email : string.Empty,
+                Name: c.Name,
+                Color: CalendarViewHelper.SafeColor(c.Color),
+                IsDefault: c.IsDefault,
+                IsReadOnly: c.IsReadOnly,
+                IsVisible: c.IsVisible))
+            .OrderByDescending(c => c.IsDefault)
+            .ThenBy(c => c.AccountEmail, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
 
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        var result = new List<UiCalendarEventView>(events.Count);
-        foreach (var e in events.OrderBy(ev => ev.Start))
+    public async Task SetCalendarVisibleAsync(string calendarId, bool isVisible, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(calendarId))
+            return;
+        await EnsureInitializedAsync(ct).ConfigureAwait(false);
+        var calendars = await _store.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
+        var target = calendars.FirstOrDefault(c => string.Equals(c.Id, calendarId, StringComparison.Ordinal));
+        if (target is null || target.IsVisible == isVisible)
+            return;
+        await _store.UpsertCalendarAsync(target with { IsVisible = isVisible }, ct).ConfigureAwait(false);
+    }
+
+    public async Task<bool> GetCalendarDeduplicateAsync(CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync(ct).ConfigureAwait(false);
+        var raw = await _store.GetSettingAsync(CalendarViewHelper.SettingDeduplicateEvents, ct).ConfigureAwait(false);
+        return string.Equals(raw?.Trim(), "1", StringComparison.Ordinal)
+               || string.Equals(raw?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+    }
+
+    public async Task SetCalendarDeduplicateAsync(bool enabled, CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync(ct).ConfigureAwait(false);
+        await _store.SetSettingAsync(CalendarViewHelper.SettingDeduplicateEvents, enabled ? "1" : "0", ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<UiCalendarEventView>> GetCalendarEventsAsync(string mode = "month", CancellationToken ct = default)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return await GetCalendarEventsInRangeAsync(
+            now.AddDays(-60),
+            now.AddDays(180),
+            includeHiddenCalendars: false,
+            deduplicate: false,
+            ct: ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<UiCalendarEventView>> GetCalendarEventsInRangeAsync(
+        DateTimeOffset start,
+        DateTimeOffset end,
+        bool includeHiddenCalendars = false,
+        bool deduplicate = false,
+        CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync(ct).ConfigureAwait(false);
+        var calInfos = await GetCalendarsAsync(ct).ConfigureAwait(false);
+        var calById = calInfos.ToDictionary(c => c.Id, StringComparer.Ordinal);
+        var events = await _store.GetCalendarEventsAsync(start, end, ct: ct).ConfigureAwait(false);
+
+        var mapped = new List<UiCalendarEventView>(events.Count);
+        foreach (var e in events)
         {
-            var key = $"{e.Title.Trim()}|{e.Start.UtcDateTime:yyyyMMddHHmm}";
-            var isDup = !seen.Add(key);
-            calendars.TryGetValue(e.CalendarId, out var calName);
-            result.Add(new UiCalendarEventView(
-                e.Id, e.CalendarId, calName ?? e.CalendarId, e.Title,
-                e.Start, e.End, e.IsAllDay, e.AttendeeEmails, IsDuplicate: isDup));
+            var hasCal = calById.TryGetValue(e.CalendarId, out var cal);
+            if (!includeHiddenCalendars && hasCal && !cal!.IsVisible)
+                continue;
+
+            var calName = cal?.Name ?? e.CalendarId;
+            var calColor = cal?.Color ?? CalendarViewHelper.SafeColor(null);
+            var isReadOnly = cal?.IsReadOnly ?? false;
+            var isRecurring = !string.IsNullOrWhiteSpace(e.RRule);
+
+            if (isRecurring)
+            {
+                var ical = new IcalEventData(
+                    Uid: e.Id,
+                    CalendarId: e.CalendarId,
+                    Title: e.Title,
+                    Start: e.Start,
+                    End: e.End,
+                    IsAllDay: e.IsAllDay,
+                    Description: e.Description,
+                    Location: e.Location,
+                    RRule: e.RRule,
+                    Attendees: e.AttendeeEmails.Select(em => new IcalAttendee(em)).ToList());
+
+                var expanded = IcalCodec.ExpandRecurrence(ical, start, end, maxOccurrences: 250);
+                foreach (var occ in expanded)
+                {
+                    mapped.Add(new UiCalendarEventView(
+                        Id: occ.Id,
+                        CalendarId: occ.CalendarId,
+                        CalendarName: calName,
+                        Title: occ.Title,
+                        Start: occ.Start,
+                        End: occ.End,
+                        IsAllDay: occ.IsAllDay,
+                        AttendeeEmails: occ.AttendeeEmails,
+                        Location: occ.Location ?? e.Location,
+                        IsDuplicate: false,
+                        Description: occ.Description ?? e.Description,
+                        CalendarColor: calColor,
+                        IsRecurring: true,
+                        IsReadOnly: isReadOnly,
+                        RRule: e.RRule,
+                        SourceEventId: e.Id));
+                }
+            }
+            else if (e.End >= start && e.Start <= end)
+            {
+                mapped.Add(new UiCalendarEventView(
+                    Id: e.Id,
+                    CalendarId: e.CalendarId,
+                    CalendarName: calName,
+                    Title: e.Title,
+                    Start: e.Start,
+                    End: e.End,
+                    IsAllDay: e.IsAllDay,
+                    AttendeeEmails: e.AttendeeEmails,
+                    Location: e.Location,
+                    IsDuplicate: false,
+                    Description: e.Description,
+                    CalendarColor: calColor,
+                    IsRecurring: false,
+                    IsReadOnly: isReadOnly,
+                    RRule: null,
+                    SourceEventId: e.Id));
+            }
         }
 
-        return result;
+        return CalendarViewHelper.ApplyDeduplication(mapped, calById, deduplicate).Events;
     }
 
     public async Task<IReadOnlyList<UiContactView>> GetContactsAsync(string? query = null, string? group = null, CancellationToken ct = default)
@@ -443,38 +565,277 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         await _scamShield.SetUserVerdictAsync(messageId, verdict, ct).ConfigureAwait(false);
     }
 
-    public async Task SendMessageAsync(UiComposeDraft draft, CancellationToken ct = default)
+    public async Task<IReadOnlyList<UiSendIdentity>> GetSendIdentitiesAsync(CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
         var accounts = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
-        var account = accounts.FirstOrDefault();
+        var enabledAccounts = accounts.Where(a => a.Enabled).ToList();
+        var list = new List<UiSendIdentity>();
+        var firstAccountId = enabledAccounts.FirstOrDefault()?.Id;
+
+        foreach (var account in enabledAccounts)
+        {
+            var identities = await _store.GetIdentitiesAsync(account.Id, ct).ConfigureAwait(false);
+            var seenEmails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var id in identities.Where(i => i.MaySend && !string.IsNullOrWhiteSpace(i.Email)))
+            {
+                var email = id.Email.Trim();
+                if (!seenEmails.Add(email))
+                    continue;
+                var displayName = string.IsNullOrWhiteSpace(id.Name) ? account.DisplayName : id.Name.Trim();
+                list.Add(new UiSendIdentity(
+                    Key: $"{account.Id}:{id.Id}",
+                    AccountId: account.Id,
+                    IdentityId: id.Id,
+                    DisplayName: displayName,
+                    Email: email,
+                    Provider: account.Provider,
+                    SignatureHtml: id.Signature ?? string.Empty,
+                    ReplyTo: string.IsNullOrWhiteSpace(id.ReplyTo) ? null : id.ReplyTo.Trim(),
+                    IsDefault: id.IsDefault));
+            }
+
+            if (!string.IsNullOrWhiteSpace(account.Email) && seenEmails.Add(account.Email.Trim()))
+            {
+                list.Add(new UiSendIdentity(
+                    Key: $"{account.Id}:account-default",
+                    AccountId: account.Id,
+                    IdentityId: null,
+                    DisplayName: string.IsNullOrWhiteSpace(account.DisplayName) ? account.Email.Trim() : account.DisplayName.Trim(),
+                    Email: account.Email.Trim(),
+                    Provider: account.Provider,
+                    IsDefault: identities.Count == 0));
+            }
+        }
+
+        return list
+            .OrderByDescending(i => string.Equals(i.AccountId, firstAccountId, StringComparison.Ordinal) && i.IsDefault)
+            .ThenByDescending(i => i.IsDefault)
+            .ThenBy(i => i.Email, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+    }
+
+    public async Task<IReadOnlyList<UiDraftSummary>> GetDraftsAsync(CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync(ct).ConfigureAwait(false);
+        var drafts = await _store.ListDraftsAsync(ct: ct).ConfigureAwait(false);
+        return drafts
+            .Select(d =>
+            {
+                var text = !string.IsNullOrWhiteSpace(d.BodyText) ? d.BodyText : ComposeHtmlHelper.HtmlToPlainText(d.BodyHtml);
+                return new UiDraftSummary(
+                    Id: d.Id,
+                    AccountId: d.AccountId,
+                    IdentityId: d.IdentityId,
+                    To: ComposeHtmlHelper.FormatAddressList(d.To),
+                    Subject: string.IsNullOrWhiteSpace(d.Subject) ? "(No subject)" : d.Subject,
+                    Snippet: ComposeHtmlHelper.BuildSnippet(text, 80),
+                    UpdatedAt: d.UpdatedAt,
+                    AttachmentCount: d.Attachments.Count);
+            })
+            .ToList();
+    }
+
+    public async Task<UiComposeDraft?> GetDraftAsync(string draftId, CancellationToken ct = default)
+    {
+        await EnsureInitializedAsync(ct).ConfigureAwait(false);
+        var record = await _store.GetDraftAsync(draftId, ct).ConfigureAwait(false);
+        if (record is null)
+            return null;
+
+        var account = await _store.GetAccountAsync(record.AccountId, ct).ConfigureAwait(false);
+        IdentityRecord? identity = null;
+        if (!string.IsNullOrWhiteSpace(record.IdentityId) && account is not null)
+        {
+            var ids = await _store.GetIdentitiesAsync(account.Id, ct).ConfigureAwait(false);
+            identity = ids.FirstOrDefault(i => string.Equals(i.Id, record.IdentityId, StringComparison.Ordinal));
+        }
+
+        var attachments = new List<UiComposeAttachment>();
+        foreach (var att in record.Attachments)
+        {
+            string? localPath = null;
+            byte[] bytes = [];
+            if (att.Id.StartsWith("file:", StringComparison.Ordinal))
+            {
+                localPath = att.Id["file:".Length..];
+                try
+                {
+                    if (File.Exists(localPath))
+                        bytes = await File.ReadAllBytesAsync(localPath, ct).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // Keep metadata even if file was moved/unreadable.
+                }
+            }
+            attachments.Add(new UiComposeAttachment(
+                Filename: att.Filename,
+                MimeType: att.MimeType,
+                Content: bytes,
+                IsInline: att.IsInline,
+                ContentId: att.IsInline ? att.Filename : null,
+                LocalPath: localPath));
+        }
+
+        return new UiComposeDraft(
+            To: ComposeHtmlHelper.FormatAddressList(record.To),
+            Cc: ComposeHtmlHelper.FormatAddressList(record.Cc),
+            Bcc: ComposeHtmlHelper.FormatAddressList(record.Bcc),
+            Subject: record.Subject,
+            BodyText: record.BodyText,
+            ReplyToThreadId: record.ThreadId,
+            ReplyToMessageId: record.ReplyToMessageId,
+            AccountId: record.AccountId,
+            IdentityId: record.IdentityId,
+            FromEmail: identity?.Email ?? account?.Email,
+            FromName: identity?.Name ?? account?.DisplayName,
+            ReplyTo: identity?.ReplyTo,
+            BodyHtml: record.BodyHtml,
+            Attachments: attachments,
+            DraftId: record.Id);
+    }
+
+    public async Task<string> SaveDraftAsync(UiComposeDraft draft, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        await EnsureInitializedAsync(ct).ConfigureAwait(false);
+
+        var accounts = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
+        var account = ResolveTargetAccount(accounts, draft.AccountId, draft.FromEmail);
         if (account is null)
+            throw new InvalidOperationException("Add a mail account in Settings -> Accounts before saving drafts.");
+
+        var id = string.IsNullOrWhiteSpace(draft.DraftId) ? $"draft-{Guid.NewGuid():N}" : draft.DraftId!.Trim();
+        var bodyHtml = string.IsNullOrWhiteSpace(draft.BodyHtml) ? null : draft.BodyHtml;
+        var bodyText = !string.IsNullOrWhiteSpace(draft.BodyText)
+            ? draft.BodyText
+            : ComposeHtmlHelper.HtmlToPlainText(bodyHtml);
+
+        var attachments = draft.Attachments?.Select((a, idx) => new AttachmentRecord(
+            Id: !string.IsNullOrWhiteSpace(a.LocalPath) ? $"file:{a.LocalPath}" : (a.ContentId ?? $"draft-att-{idx}"),
+            Filename: a.Filename,
+            MimeType: a.MimeType,
+            SizeBytes: a.SizeBytes,
+            IsInline: a.IsInline)).ToList() ?? [];
+
+        var record = new DraftRecord(
+            Id: id,
+            AccountId: account.Id,
+            IdentityId: string.IsNullOrWhiteSpace(draft.IdentityId) ? null : draft.IdentityId.Trim(),
+            ReplyToMessageId: string.IsNullOrWhiteSpace(draft.ReplyToMessageId) ? null : draft.ReplyToMessageId.Trim(),
+            ThreadId: string.IsNullOrWhiteSpace(draft.ReplyToThreadId) ? null : draft.ReplyToThreadId.Trim(),
+            To: ComposeHtmlHelper.ParseAddressList(draft.To),
+            Cc: ComposeHtmlHelper.ParseAddressList(draft.Cc),
+            Bcc: ComposeHtmlHelper.ParseAddressList(draft.Bcc),
+            Subject: draft.Subject ?? string.Empty,
+            BodyText: bodyText,
+            BodyHtml: bodyHtml,
+            Attachments: attachments,
+            UpdatedAt: DateTimeOffset.UtcNow);
+
+        await _store.UpsertDraftAsync(record, ct).ConfigureAwait(false);
+        return id;
+    }
+
+    public async Task DeleteDraftAsync(string draftId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(draftId))
             return;
+        await EnsureInitializedAsync(ct).ConfigureAwait(false);
+        await _store.DeleteDraftAsync(draftId.Trim(), ct).ConfigureAwait(false);
+    }
+
+    public async Task SendMessageAsync(UiComposeDraft draft, CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(draft);
+        await EnsureInitializedAsync(ct).ConfigureAwait(false);
+
+        var accounts = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
+        var (account, matchedIdentity) = await ResolveSendTargetAsync(accounts, draft, ct).ConfigureAwait(false);
+        if (account is null)
+            throw new InvalidOperationException("No mail account configured. Add an account in Settings -> Accounts.");
+
+        var toList = ComposeHtmlHelper.ParseAddressList(draft.To)
+            .Where(a => !string.IsNullOrWhiteSpace(a.Email))
+            .ToList();
+        var ccList = ComposeHtmlHelper.ParseAddressList(draft.Cc)
+            .Where(a => !string.IsNullOrWhiteSpace(a.Email))
+            .ToList();
+        var bccList = ComposeHtmlHelper.ParseAddressList(draft.Bcc)
+            .Where(a => !string.IsNullOrWhiteSpace(a.Email))
+            .ToList();
+
+        if (toList.Count == 0 && ccList.Count == 0 && bccList.Count == 0)
+            throw new InvalidOperationException("Enter at least one recipient email address.");
+
+        var fromEmail = !string.IsNullOrWhiteSpace(draft.FromEmail)
+            ? draft.FromEmail!.Trim()
+            : matchedIdentity?.Email ?? account.Email;
+        var fromName = !string.IsNullOrWhiteSpace(draft.FromName)
+            ? draft.FromName!.Trim()
+            : matchedIdentity?.Name ?? account.DisplayName;
+        var from = new EmailAddress(fromName, fromEmail);
+
+        EmailAddress? replyTo = null;
+        if (!string.IsNullOrWhiteSpace(draft.ReplyTo))
+        {
+            var parsedReplyTo = ComposeHtmlHelper.ParseSingleAddress(draft.ReplyTo);
+            if (!string.IsNullOrWhiteSpace(parsedReplyTo.Email))
+                replyTo = parsedReplyTo;
+        }
+        else if (!string.IsNullOrWhiteSpace(matchedIdentity?.ReplyTo))
+        {
+            replyTo = ComposeHtmlHelper.ParseSingleAddress(matchedIdentity.ReplyTo);
+        }
+
+        var bodyHtml = string.IsNullOrWhiteSpace(draft.BodyHtml) ? null : draft.BodyHtml;
+        var bodyText = !string.IsNullOrWhiteSpace(draft.BodyText)
+            ? draft.BodyText
+            : ComposeHtmlHelper.HtmlToPlainText(bodyHtml);
+
+        var outgoingAttachments = draft.Attachments is { Count: > 0 }
+            ? draft.Attachments.Select(a => new OutgoingAttachment(
+                Filename: a.Filename,
+                MimeType: string.IsNullOrWhiteSpace(a.MimeType) ? ComposeHtmlHelper.InferMimeType(a.Filename) : a.MimeType,
+                Content: a.Content,
+                IsInline: a.IsInline,
+                ContentId: a.ContentId)).ToList()
+            : null;
 
         var now = DateTimeOffset.UtcNow;
         var id = $"msg-local-{Guid.NewGuid():N}";
         var threadId = string.IsNullOrWhiteSpace(draft.ReplyToThreadId) ? $"th-local-{Guid.NewGuid():N}" : draft.ReplyToThreadId!;
-        var from = new EmailAddress(account.DisplayName, account.Email);
-        var toList = ParseAddressList(draft.To);
-        var ccList = ParseAddressList(draft.Cc);
-        var bccList = ParseAddressList(draft.Bcc);
 
         if (!_options.Demo && _syncEngine is SyncEngine concrete && await concrete.HasProviderForAccountAsync(account, ct).ConfigureAwait(false))
         {
             var sendReq = new SendMessageRequest(
                 AccountId: account.Id,
-                IdentityId: null,
+                IdentityId: draft.IdentityId ?? matchedIdentity?.Id,
                 From: from,
                 To: toList,
                 Cc: ccList,
                 Bcc: bccList,
                 Subject: draft.Subject,
-                BodyText: draft.BodyText,
-                InReplyTo: string.IsNullOrWhiteSpace(draft.ReplyToMessageId) ? null : draft.ReplyToMessageId);
+                BodyText: bodyText,
+                BodyHtml: bodyHtml,
+                InReplyTo: string.IsNullOrWhiteSpace(draft.ReplyToMessageId) ? null : draft.ReplyToMessageId,
+                References: string.IsNullOrWhiteSpace(draft.References) ? null : draft.References,
+                Attachments: outgoingAttachments,
+                ReplyTo: replyTo,
+                ThreadId: string.IsNullOrWhiteSpace(draft.ReplyToThreadId) ? null : draft.ReplyToThreadId);
             var sentId = await concrete.SendMessageAsync(account.Id, sendReq, ct).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(sentId))
                 id = sentId;
         }
+
+        var storedAttachments = draft.Attachments?.Select((a, idx) => new AttachmentRecord(
+            Id: !string.IsNullOrWhiteSpace(a.ContentId) ? a.ContentId! : $"sent-att-{idx}",
+            Filename: a.Filename,
+            MimeType: string.IsNullOrWhiteSpace(a.MimeType) ? ComposeHtmlHelper.InferMimeType(a.Filename) : a.MimeType,
+            SizeBytes: a.SizeBytes,
+            IsInline: a.IsInline)).ToList() ?? [];
 
         var msg = new MessageRecord(
             Id: id,
@@ -484,18 +845,86 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             To: toList,
             Cc: ccList,
             Subject: draft.Subject,
-            Snippet: draft.BodyText.Length > 120 ? draft.BodyText[..120] : draft.BodyText,
-            BodyText: draft.BodyText,
+            Snippet: ComposeHtmlHelper.BuildSnippet(bodyText, 120),
+            BodyText: bodyText,
             Date: now,
             IsRead: true,
             IsStarred: false,
             HasListUnsubscribe: false,
             AuthResults: string.Empty,
             Labels: ["Sent"],
-            Attachments: [],
-            LinkHosts: []);
+            Attachments: storedAttachments,
+            LinkHosts: [],
+            BodyHtml: bodyHtml);
 
         await _store.UpsertMessagesAsync([msg], ct).ConfigureAwait(false);
+
+        if (!string.IsNullOrWhiteSpace(draft.DraftId))
+            await _store.DeleteDraftAsync(draft.DraftId.Trim(), ct).ConfigureAwait(false);
+    }
+
+    private static AccountRecord? ResolveTargetAccount(IReadOnlyList<AccountRecord> accounts, string? accountId, string? fromEmail)
+    {
+        if (!string.IsNullOrWhiteSpace(accountId))
+        {
+            var byId = accounts.FirstOrDefault(a => string.Equals(a.Id, accountId.Trim(), StringComparison.Ordinal));
+            if (byId is not null)
+                return byId;
+        }
+        if (!string.IsNullOrWhiteSpace(fromEmail))
+        {
+            var byEmail = accounts.FirstOrDefault(a => string.Equals(a.Email, fromEmail.Trim(), StringComparison.OrdinalIgnoreCase));
+            if (byEmail is not null)
+                return byEmail;
+        }
+        return accounts.FirstOrDefault(a => a.Enabled) ?? accounts.FirstOrDefault();
+    }
+
+    private async Task<(AccountRecord? Account, IdentityRecord? Identity)> ResolveSendTargetAsync(
+        IReadOnlyList<AccountRecord> accounts,
+        UiComposeDraft draft,
+        CancellationToken ct)
+    {
+        AccountRecord? account = null;
+        IdentityRecord? identity = null;
+
+        if (!string.IsNullOrWhiteSpace(draft.AccountId))
+            account = accounts.FirstOrDefault(a => string.Equals(a.Id, draft.AccountId.Trim(), StringComparison.Ordinal));
+
+        if (account is not null)
+        {
+            var ids = await _store.GetIdentitiesAsync(account.Id, ct).ConfigureAwait(false);
+            if (!string.IsNullOrWhiteSpace(draft.IdentityId))
+                identity = ids.FirstOrDefault(i => string.Equals(i.Id, draft.IdentityId.Trim(), StringComparison.Ordinal));
+            if (identity is null && !string.IsNullOrWhiteSpace(draft.FromEmail))
+                identity = ids.FirstOrDefault(i => string.Equals(i.Email, draft.FromEmail.Trim(), StringComparison.OrdinalIgnoreCase));
+            identity ??= ids.FirstOrDefault(i => i.IsDefault);
+            return (account, identity);
+        }
+
+        if (!string.IsNullOrWhiteSpace(draft.IdentityId) || !string.IsNullOrWhiteSpace(draft.FromEmail))
+        {
+            foreach (var candidate in accounts)
+            {
+                var ids = await _store.GetIdentitiesAsync(candidate.Id, ct).ConfigureAwait(false);
+                var matched = !string.IsNullOrWhiteSpace(draft.IdentityId)
+                    ? ids.FirstOrDefault(i => string.Equals(i.Id, draft.IdentityId.Trim(), StringComparison.Ordinal))
+                    : null;
+                matched ??= !string.IsNullOrWhiteSpace(draft.FromEmail)
+                    ? ids.FirstOrDefault(i => string.Equals(i.Email, draft.FromEmail.Trim(), StringComparison.OrdinalIgnoreCase))
+                    : null;
+                if (matched is not null)
+                    return (candidate, matched);
+            }
+        }
+
+        account = ResolveTargetAccount(accounts, draft.AccountId, draft.FromEmail);
+        if (account is not null)
+        {
+            var ids = await _store.GetIdentitiesAsync(account.Id, ct).ConfigureAwait(false);
+            identity = ids.FirstOrDefault(i => i.IsDefault) ?? ids.FirstOrDefault();
+        }
+        return (account, identity);
     }
 
     private async Task FlushOutboxBestEffortAsync(string accountId)
@@ -534,10 +963,35 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
     public async Task SaveCalendarEventAsync(UiCalendarEventView calendarEvent, CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var id = string.IsNullOrWhiteSpace(calendarEvent.Id) ? $"ev-{Guid.NewGuid():N}" : calendarEvent.Id;
+        var baseId = !string.IsNullOrWhiteSpace(calendarEvent.SourceEventId)
+            ? calendarEvent.SourceEventId!
+            : calendarEvent.Id;
+        var id = string.IsNullOrWhiteSpace(baseId) ? $"ev-{Guid.NewGuid():N}" : baseId;
         var calendars = await _store.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
-        var calId = string.IsNullOrWhiteSpace(calendarEvent.CalendarId) ? calendars.FirstOrDefault()?.Id ?? "default" : calendarEvent.CalendarId;
-        await _store.UpsertCalendarEventsAsync([new CalendarEventRecord(id, calId, calendarEvent.Title, calendarEvent.Start, calendarEvent.End, calendarEvent.AttendeeEmails, calendarEvent.IsAllDay)], ct).ConfigureAwait(false);
+        var calId = string.IsNullOrWhiteSpace(calendarEvent.CalendarId)
+            ? calendars.FirstOrDefault(c => !c.IsReadOnly)?.Id ?? calendars.FirstOrDefault()?.Id ?? "default"
+            : calendarEvent.CalendarId;
+        await _store.UpsertCalendarEventsAsync([
+            new CalendarEventRecord(
+                id,
+                calId,
+                calendarEvent.Title,
+                calendarEvent.Start,
+                calendarEvent.End,
+                calendarEvent.AttendeeEmails,
+                calendarEvent.IsAllDay,
+                calendarEvent.Location,
+                calendarEvent.Description,
+                calendarEvent.RRule)
+        ], ct).ConfigureAwait(false);
+    }
+
+    public async Task DeleteCalendarEventAsync(string eventId, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(eventId))
+            return;
+        await EnsureInitializedAsync(ct).ConfigureAwait(false);
+        await _store.DeleteCalendarEventAsync(eventId.Trim(), ct).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<SimulationEmail>> GetSimulationSampleAsync(CancellationToken ct = default)

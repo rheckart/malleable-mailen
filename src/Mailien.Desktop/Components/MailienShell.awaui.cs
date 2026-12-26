@@ -38,6 +38,8 @@ public partial class MailienShell : Component
         _host.State.Changed += OnStateChanged;
         _host.State.DataChanged += OnDataChanged;
         _host.LabelPromptRequested += OnLabelPromptRequested;
+        if (_host.DesktopBridge is not null)
+            _host.DesktopBridge.MailtoRequested += OnMailtoRequested;
         UiHelpers.ApplyOmarchyTheme(Root, _host.State);
         _ = RefreshSyncErrorsAsync(notifyOnInitialErrors: true);
         if (!_host.Options.Demo && _host.SyncEngine is not null && _host.TryClaimStartupSync())
@@ -51,6 +53,16 @@ public partial class MailienShell : Component
             _host.State.Changed -= OnStateChanged;
             _host.State.DataChanged -= OnDataChanged;
             _host.LabelPromptRequested -= OnLabelPromptRequested;
+            if (_host.DesktopBridge is not null)
+                _host.DesktopBridge.MailtoRequested -= OnMailtoRequested;
+        }
+    }
+
+    private void OnMailtoRequested(string uri)
+    {
+        if (ComposeHtmlHelper.TryParseMailtoUri(uri, out var req) && req is not null)
+        {
+            MailienAwAuiHost.PostToUi(Root, () => _host?.State.OpenCompose(req));
         }
     }
 

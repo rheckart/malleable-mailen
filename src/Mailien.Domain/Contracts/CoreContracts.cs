@@ -41,7 +41,9 @@ public sealed record SendMessageRequest(
     string? BodyHtml = null,
     string? InReplyTo = null,
     string? References = null,
-    IReadOnlyList<OutgoingAttachment>? Attachments = null);
+    IReadOnlyList<OutgoingAttachment>? Attachments = null,
+    EmailAddress? ReplyTo = null,
+    string? ThreadId = null);
 
 public sealed record ProviderSyncResult(
     string AccountId,

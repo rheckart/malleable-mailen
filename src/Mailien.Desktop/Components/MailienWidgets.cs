@@ -432,6 +432,9 @@ public sealed class ThreadReaderView : MailienWidgetBase
         var body = new List<Node>
         {
             UiHelpers.Box("mln-aw-row",
+                UiHelpers.Btn("Reply", () => _ = OpenReplyAsync(host, latest, replyAll: false), ButtonVariant.Default),
+                UiHelpers.Btn("Reply All", () => _ = OpenReplyAsync(host, latest, replyAll: true)),
+                UiHelpers.Btn("Forward", () => host.State.OpenCompose(ComposeHtmlHelper.BuildForwardRequest(latest))),
                 UiHelpers.Btn(anyStarred ? "Unstar" : "Star", () => _ = ThreadActionAsync(host, threadId, "toggle_star")),
                 UiHelpers.Btn("Mark Unread", () => _ = ThreadActionAsync(host, threadId, "mark_unread")),
                 UiHelpers.Btn("Archive", () => _ = ThreadActionAsync(host, threadId, "archive")),
@@ -533,6 +536,9 @@ public sealed class ThreadReaderView : MailienWidgetBase
                 }
             }
 
+            headActions.Add(UiHelpers.Btn("Reply", () => _ = OpenReplyAsync(host, msg, replyAll: false), ButtonVariant.Ghost, ButtonSize.Xs));
+            headActions.Add(UiHelpers.Btn("Reply All", () => _ = OpenReplyAsync(host, msg, replyAll: true), ButtonVariant.Ghost, ButtonSize.Xs));
+            headActions.Add(UiHelpers.Btn("Fwd", () => host.State.OpenCompose(ComposeHtmlHelper.BuildForwardRequest(msg)), ButtonVariant.Ghost, ButtonSize.Xs));
             headActions.Add(msg.LocalScamScore >= 25
                 ? UiHelpers.Chip($"Scam risk {msg.LocalScamScore}", BadgeVariant.Destructive)
                 : UiHelpers.Chip("Verified", BadgeVariant.Outline));
@@ -622,6 +628,25 @@ public sealed class ThreadReaderView : MailienWidgetBase
             paneBody);
     }
 
+    private async Task OpenReplyAsync(MailienAwAuiHost host, UiMessageView target, bool replyAll)
+    {
+        string? selfEmail = null;
+        try
+        {
+            var identities = await host.Data.GetSendIdentitiesAsync().ConfigureAwait(false);
+            selfEmail = identities.FirstOrDefault(i => i.IsDefault && string.Equals(i.AccountId, target.AccountId, StringComparison.Ordinal))?.Email
+                        ?? identities.FirstOrDefault(i => i.IsDefault)?.Email
+                        ?? identities.FirstOrDefault()?.Email;
+        }
+        catch
+        {
+            // Fall back to replying without self-deduplication.
+        }
+
+        var req = ComposeHtmlHelper.BuildReplyRequest(target, replyAll, selfEmail);
+        MailienAwAuiHost.PostToUi(Root, () => host.State.OpenCompose(req));
+    }
+
     private async Task ThreadActionAsync(MailienAwAuiHost host, string threadId, string action)
     {
         await host.Data.ApplyThreadActionAsync(threadId, action).ConfigureAwait(false);
@@ -657,44 +682,6 @@ public sealed class ThreadReaderView : MailienWidgetBase
     }
 }
 
-public sealed class CalendarPaneView : MailienWidgetBase
-{
-    private IReadOnlyList<UiCalendarEventView> _events = [];
-    private MailienAwAuiHost? _host;
-
-    protected override void OnMount()
-    {
-        _host = Use<MailienAwAuiHost>();
-        _ = LoadAsync(_host);
-    }
-
-    protected override void OnPropsUpdated()
-    {
-        if (_host is not null) _ = LoadAsync(_host);
-    }
-
-    private async Task LoadAsync(MailienAwAuiHost host)
-    {
-        _events = await host.Data.GetCalendarEventsAsync(WidgetHelpers.GetString(Props, "mode", "month")).ConfigureAwait(false);
-        MailienAwAuiHost.PostToUi(Root, Invalidate);
-    }
-
-    protected override Node Build()
-    {
-        var body = _events.Count == 0
-            ? new List<Node> { UiHelpers.Box("mln-aw-empty", new UIText("No upcoming calendar events.")) }
-            : _events.Select(ev => (Node)UiHelpers.Box("mln-aw-message-card",
-                UiHelpers.Box("mln-aw-thread-top",
-                    UiHelpers.Label(ev.Title, "mln-aw-thread-sender"),
-                    UiHelpers.Chip(ev.CalendarName, BadgeVariant.Outline)),
-                UiHelpers.Label(ev.Start.ToLocalTime().ToString("f", CultureInfo.InvariantCulture), "mln-aw-muted"))).ToList();
-
-        return UiHelpers.Box("mln-aw-pane",
-            UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Calendar")),
-            UiHelpers.Box("mln-aw-pane-body", body));
-    }
-}
-
 public sealed class ContactsPaneView : MailienWidgetBase
 {
     private IReadOnlyList<UiContactView> _contacts = [];
@@ -719,11 +706,24 @@ public sealed class ContactsPaneView : MailienWidgetBase
 
     protected override Node Build()
     {
+        var host = _host ?? Use<MailienAwAuiHost>();
         var body = _contacts.Count == 0
             ? new List<Node> { UiHelpers.Box("mln-aw-empty", new UIText("No contacts found.")) }
-            : _contacts.Select(c => (Node)UiHelpers.Box("mln-aw-message-card",
-                UiHelpers.Label(c.DisplayName, "mln-aw-thread-sender"),
-                UiHelpers.Label(string.Join(", ", c.Emails), "mln-aw-muted"))).ToList();
+            : _contacts.Select(c =>
+            {
+                var firstEmail = c.Emails.FirstOrDefault();
+                var addr = string.IsNullOrWhiteSpace(firstEmail)
+                    ? string.Empty
+                    : new EmailAddress(c.DisplayName, firstEmail).Formatted;
+                return (Node)UiHelpers.Box("mln-aw-message-card",
+                    UiHelpers.Box("mln-aw-thread-top",
+                        UiHelpers.Box("mln-aw-col",
+                            UiHelpers.Label(c.DisplayName, "mln-aw-thread-sender"),
+                            UiHelpers.Label(string.Join(", ", c.Emails), "mln-aw-muted")),
+                        !string.IsNullOrWhiteSpace(addr)
+                            ? UiHelpers.Btn("Email", () => host.State.OpenCompose(new UiComposeRequest(To: addr)), ButtonVariant.Outline, ButtonSize.Xs)
+                            : UiHelpers.Box()));
+            }).ToList();
 
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Contacts")),
@@ -1195,30 +1195,16 @@ public sealed class ScamFeedView : MailienWidgetBase
 
 public sealed class ComposePaneView : MailienWidgetBase
 {
-    private string _to = string.Empty;
-    private string _subject = string.Empty;
-    private string _body = string.Empty;
-
     protected override Node Build()
     {
-        var host = Use<MailienAwAuiHost>();
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Compose")),
             UiHelpers.Box("mln-aw-pane-body",
-                UiHelpers.Field("To", new Input { Value = _to, ValueChanged = v => _to = v }),
-                UiHelpers.Field("Subject", new Input { Value = _subject, ValueChanged = v => _subject = v }),
-                UiHelpers.Field("Body", new Textarea { Value = _body, ValueChanged = v => _body = v, Rows = 5 }),
-                UiHelpers.Btn("Send", () => _ = host.RunUiAsync(Root, async () =>
+                new EmailComposerView
                 {
-                    await host.Data.SendMessageAsync(new UiComposeDraft(_to, string.Empty, string.Empty, _subject, _body)).ConfigureAwait(false);
-                    _to = string.Empty;
-                    _subject = string.Empty;
-                    _body = string.Empty;
-                    MailienAwAuiHost.PostToUi(Root, () =>
-                    {
-                        host.State.RaiseDataChanged();
-                        host.ShowToast("Message sent", null, ToastVariant.Success);
-                    });
-                }, Invalidate), ButtonVariant.Default)));
+                    Key = "pane-email-composer",
+                    CompactMode = true,
+                    InitialTemplate = WidgetHelpers.GetString(Props, "template")
+                }));
     }
 }

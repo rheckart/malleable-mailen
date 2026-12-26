@@ -49,7 +49,8 @@ public sealed record UiMessageView(
     IReadOnlyList<string> Labels,
     int LocalScamScore,
     bool HasHtmlBody = false,
-    string? RichHtmlDocument = null);
+    string? RichHtmlDocument = null,
+    string? AccountId = null);
 
 public sealed record UiLensCardView(
     string LensId,
@@ -64,6 +65,16 @@ public sealed record UiLensCardView(
     IReadOnlyList<CardActionSpec> Actions,
     LensSpec? SourceLens = null);
 
+public sealed record UiCalendarInfo(
+    string Id,
+    string AccountId,
+    string AccountEmail,
+    string Name,
+    string Color,
+    bool IsDefault = false,
+    bool IsReadOnly = false,
+    bool IsVisible = true);
+
 public sealed record UiCalendarEventView(
     string Id,
     string CalendarId,
@@ -74,7 +85,13 @@ public sealed record UiCalendarEventView(
     bool IsAllDay,
     IReadOnlyList<string> AttendeeEmails,
     string? Location = null,
-    bool IsDuplicate = false);
+    bool IsDuplicate = false,
+    string? Description = null,
+    string? CalendarColor = null,
+    bool IsRecurring = false,
+    bool IsReadOnly = false,
+    string? RRule = null,
+    string? SourceEventId = null);
 
 public sealed record UiContactView(
     string Id,
@@ -116,6 +133,60 @@ public sealed record UiScamAlertView(
     bool IsTrusted,
     DateTimeOffset CheckedAt);
 
+public sealed record UiSendIdentity(
+    string Key,
+    string AccountId,
+    string? IdentityId,
+    string DisplayName,
+    string Email,
+    string Provider,
+    string SignatureHtml = "",
+    string? ReplyTo = null,
+    bool IsDefault = false)
+{
+    public string Formatted => string.IsNullOrWhiteSpace(DisplayName)
+        ? Email.Trim()
+        : $"{DisplayName.Trim()} <{Email.Trim()}>";
+}
+
+public sealed record UiComposeAttachment(
+    string Filename,
+    string MimeType,
+    byte[] Content,
+    bool IsInline = false,
+    string? ContentId = null,
+    string? LocalPath = null)
+{
+    public long SizeBytes => Content?.LongLength ?? 0L;
+}
+
+public sealed record UiDraftSummary(
+    string Id,
+    string AccountId,
+    string? IdentityId,
+    string To,
+    string Subject,
+    string Snippet,
+    DateTimeOffset UpdatedAt,
+    int AttachmentCount = 0);
+
+public sealed record UiComposeRequest(
+    string Kind = "new",
+    string? AccountId = null,
+    string? IdentityId = null,
+    string? FromEmail = null,
+    string? To = null,
+    string? Cc = null,
+    string? Bcc = null,
+    string? ReplyTo = null,
+    string? Subject = null,
+    string? BodyText = null,
+    string? BodyHtml = null,
+    string? ReplyToThreadId = null,
+    string? ReplyToMessageId = null,
+    string? References = null,
+    string? DraftId = null);
+
 public sealed record UiComposeDraft(
     string To,
     string Cc,
@@ -125,7 +196,16 @@ public sealed record UiComposeDraft(
     string? ReplyToThreadId = null,
     string? ReplyToMessageId = null,
     string Mode = "inline",
-    string? Template = null);
+    string? Template = null,
+    string? AccountId = null,
+    string? IdentityId = null,
+    string? FromEmail = null,
+    string? FromName = null,
+    string? ReplyTo = null,
+    string? BodyHtml = null,
+    string? References = null,
+    IReadOnlyList<UiComposeAttachment>? Attachments = null,
+    string? DraftId = null);
 
 public sealed record UiMailboxActionResult(
     bool Ok,

@@ -12,7 +12,7 @@ public static class ComponentRegistry
             ["ScopeTree"] = new("ScopeTree", "Account, mailbox, label, and saved-perspective navigation tree.", ["showUnreadCounts", "showPerspectives", "collapsedGroups"]),
             ["QueryThreadList"] = new("QueryThreadList", "Reactive email thread list bound to a Mailien query.", ["query", "title", "sort", "showChips", "density", "groupBy"]),
             ["ThreadReader"] = new("ThreadReader", "Sandboxed HTML/text email thread reader with Lens cards.", ["showLenses", "remoteImages", "showHeaders", "slot"]),
-            ["CalendarPane"] = new("CalendarPane", "Unified Day/Week/Month/Agenda calendar view.", ["mode", "showDeduplicated", "compact"]),
+            ["CalendarPane"] = new("CalendarPane", "Unified Day/Work Week/Week/Month/Agenda calendar view.", ["mode", "showDeduplicated", "compact"]),
             ["ContactsPane"] = new("ContactsPane", "Unified contacts directory and editor.", ["group", "query"]),
             ["CorrespondentDossier"] = new("CorrespondentDossier", "Side dossier showing sender history, next meeting, contact card, and domain intel.", ["showMeetings", "showDomainIntel", "showThreads"]),
             ["KanbanBoard"] = new(
