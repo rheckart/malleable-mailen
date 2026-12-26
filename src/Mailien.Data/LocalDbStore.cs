@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using Mailien.Domain;
@@ -9,45 +8,43 @@ namespace Mailien.Data;
 
 public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
 {
-    private const int MaxErrorLogs = 500;
-
-    private readonly string _dbPath;
-    private readonly bool _isMemory;
-    private readonly SemaphoreSlim _gate = new(1, 1);
-    private SqliteConnection? _connection;
-    private bool _initialized;
-    private bool _disposed;
+    const int MaxErrorLogs = 500;
+    readonly bool isMemory;
+    readonly SemaphoreSlim gate = new(1, 1);
+    SqliteConnection? connection;
+    bool initialized;
+    bool disposed;
 
     public event Action? DataChanged;
 
-    public string DbPath => _dbPath;
+    public string DbPath { get; }
 
     public LocalDbStore(string? dbPath = null)
     {
         if (string.IsNullOrWhiteSpace(dbPath) ||
             string.Equals(dbPath.Trim(), ":memory:", StringComparison.OrdinalIgnoreCase))
         {
-            _dbPath = ":memory:";
-            _isMemory = true;
+            DbPath = ":memory:";
+            isMemory = true;
         }
         else
         {
-            _dbPath = Path.GetFullPath(dbPath);
-            _isMemory = false;
+            DbPath = Path.GetFullPath(dbPath);
+            isMemory = false;
         }
     }
 
     public async Task InitializeAsync(CancellationToken ct = default)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(disposed, this);
+        await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            await EnsureOpenLockedAsync(ct).ConfigureAwait(false);
+            _ = await EnsureOpenLockedAsync(ct).ConfigureAwait(false);
         }
         finally
         {
-            _gate.Release();
+            _ = gate.Release();
         }
     }
 
@@ -56,8 +53,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(reader);
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(disposed, this);
+        await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var conn = await EnsureOpenLockedAsync(ct).ConfigureAwait(false);
@@ -65,7 +62,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         }
         finally
         {
-            _gate.Release();
+            _ = gate.Release();
         }
     }
 
@@ -74,11 +71,11 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         if (string.IsNullOrWhiteSpace(raw))
             return string.Empty;
 
-        var parts = raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string[] parts = raw.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var tokens = new List<string>(parts.Length);
-        foreach (var part in parts)
+        foreach (string part in parts)
         {
-            var sanitized = part.Replace("\0", string.Empty, StringComparison.Ordinal)
+            string sanitized = part.Replace("\0", string.Empty, StringComparison.Ordinal)
                 .Replace("\"", "\"\"", StringComparison.Ordinal);
             if (sanitized.Length == 0)
                 continue;
@@ -96,22 +93,22 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             .Replace("%", "\\%", StringComparison.Ordinal)
             .Replace("_", "\\_", StringComparison.Ordinal);
 
-    private async Task<SqliteConnection> EnsureOpenLockedAsync(CancellationToken ct)
+    async Task<SqliteConnection> EnsureOpenLockedAsync(CancellationToken ct)
     {
-        if (_initialized && _connection is not null)
-            return _connection;
+        if (initialized && connection is not null)
+            return connection;
 
-        if (!_isMemory)
+        if (!isMemory)
         {
-            var dir = Path.GetDirectoryName(_dbPath);
+            string? dir = Path.GetDirectoryName(DbPath);
             if (!string.IsNullOrEmpty(dir))
-                Directory.CreateDirectory(dir);
+                _ = Directory.CreateDirectory(dir);
         }
 
         var csb = new SqliteConnectionStringBuilder
         {
-            DataSource = _dbPath,
-            Mode = _isMemory ? SqliteOpenMode.Memory : SqliteOpenMode.ReadWriteCreate,
+            DataSource = DbPath,
+            Mode = isMemory ? SqliteOpenMode.Memory : SqliteOpenMode.ReadWriteCreate,
             Cache = SqliteCacheMode.Default,
             Pooling = false
         };
@@ -121,20 +118,20 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
 
         await ExecAsync(conn, null, "PRAGMA foreign_keys = ON;", ct).ConfigureAwait(false);
         await ExecAsync(conn, null, "PRAGMA busy_timeout = 5000;", ct).ConfigureAwait(false);
-        if (!_isMemory)
+        if (!isMemory)
         {
             await ExecAsync(conn, null, "PRAGMA journal_mode = WAL;", ct).ConfigureAwait(false);
             await ExecAsync(conn, null, "PRAGMA synchronous = NORMAL;", ct).ConfigureAwait(false);
         }
 
-        await SqliteSchemaMigrator.MigrateAsync(conn, _isMemory, _dbPath, ct).ConfigureAwait(false);
+        await SqliteSchemaMigrator.MigrateAsync(conn, isMemory, DbPath, ct).ConfigureAwait(false);
 
-        _connection = conn;
-        _initialized = true;
+        connection = conn;
+        initialized = true;
         return conn;
     }
 
-    private void RaiseDataChanged() => DataChanged?.Invoke();
+    void RaiseDataChanged() => DataChanged?.Invoke();
 
     // --- Accounts ---
 
@@ -167,7 +164,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 FROM accounts WHERE id = @id;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@id", accountId);
+            _ = cmd.Parameters.AddWithValue("@id", accountId);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             return await reader.ReadAsync(token).ConfigureAwait(false) ? ReadAccount(reader) : null;
         }, ct).ConfigureAwait(false);
@@ -205,50 +202,47 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     carddav_url = excluded.carddav_url;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@id", account.Id);
-            cmd.Parameters.AddWithValue("@email", account.Email);
-            cmd.Parameters.AddWithValue("@display_name", account.DisplayName);
-            cmd.Parameters.AddWithValue("@provider", account.Provider);
-            cmd.Parameters.AddWithValue("@server_url", DbVal(account.ServerUrl));
-            cmd.Parameters.AddWithValue("@username", DbVal(account.Username));
-            cmd.Parameters.AddWithValue("@enabled", account.Enabled ? 1 : 0);
-            cmd.Parameters.AddWithValue("@created_at", account.CreatedAt.ToUnixTimeMilliseconds());
-            cmd.Parameters.AddWithValue("@updated_at", account.UpdatedAt.ToUnixTimeMilliseconds());
-            cmd.Parameters.AddWithValue("@last_synced_at", account.LastSyncedAt.HasValue ? account.LastSyncedAt.Value.ToUnixTimeMilliseconds() : DBNull.Value);
-            cmd.Parameters.AddWithValue("@last_error", DbVal(account.LastError));
-            cmd.Parameters.AddWithValue("@supports_jmap", account.SupportsJmap ? 1 : 0);
-            cmd.Parameters.AddWithValue("@supports_caldav", account.SupportsCalDav ? 1 : 0);
-            cmd.Parameters.AddWithValue("@supports_carddav", account.SupportsCardDav ? 1 : 0);
-            cmd.Parameters.AddWithValue("@caldav_url", DbVal(account.CalDavUrl));
-            cmd.Parameters.AddWithValue("@carddav_url", DbVal(account.CardDavUrl));
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", account.Id);
+            _ = cmd.Parameters.AddWithValue("@email", account.Email);
+            _ = cmd.Parameters.AddWithValue("@display_name", account.DisplayName);
+            _ = cmd.Parameters.AddWithValue("@provider", account.Provider);
+            _ = cmd.Parameters.AddWithValue("@server_url", DbVal(account.ServerUrl));
+            _ = cmd.Parameters.AddWithValue("@username", DbVal(account.Username));
+            _ = cmd.Parameters.AddWithValue("@enabled", account.Enabled ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@created_at", account.CreatedAt.ToUnixTimeMilliseconds());
+            _ = cmd.Parameters.AddWithValue("@updated_at", account.UpdatedAt.ToUnixTimeMilliseconds());
+            _ = cmd.Parameters.AddWithValue("@last_synced_at", account.LastSyncedAt.HasValue ? account.LastSyncedAt.Value.ToUnixTimeMilliseconds() : DBNull.Value);
+            _ = cmd.Parameters.AddWithValue("@last_error", DbVal(account.LastError));
+            _ = cmd.Parameters.AddWithValue("@supports_jmap", account.SupportsJmap ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@supports_caldav", account.SupportsCalDav ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@supports_carddav", account.SupportsCardDav ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@caldav_url", DbVal(account.CalDavUrl));
+            _ = cmd.Parameters.AddWithValue("@carddav_url", DbVal(account.CardDavUrl));
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
-    public async Task DeleteAccountAsync(string accountId, CancellationToken ct = default)
-    {
-        await WriteAsync(async (conn, tx, token) =>
-        {
-            using (var ftsCmd = CreateCmd(conn, tx, """
+    public async Task DeleteAccountAsync(string accountId, CancellationToken ct = default) => await WriteAsync(async (conn, tx, token) =>
+                                                                                                   {
+                                                                                                       using (var ftsCmd = CreateCmd(conn, tx, """
                 DELETE FROM messages_fts
                 WHERE message_id IN (SELECT id FROM messages WHERE account_id = @id);
                 """))
-            {
-                ftsCmd.Parameters.AddWithValue("@id", accountId);
-                await ftsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-            }
+                                                                                                       {
+                                                                                                           _ = ftsCmd.Parameters.AddWithValue("@id", accountId);
+                                                                                                           _ = await ftsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                                                                                                       }
 
-            using (var curCmd = CreateCmd(conn, tx, "DELETE FROM sync_cursors WHERE account_id = @id;"))
-            {
-                curCmd.Parameters.AddWithValue("@id", accountId);
-                await curCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-            }
+                                                                                                       using (var curCmd = CreateCmd(conn, tx, "DELETE FROM sync_cursors WHERE account_id = @id;"))
+                                                                                                       {
+                                                                                                           _ = curCmd.Parameters.AddWithValue("@id", accountId);
+                                                                                                           _ = await curCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                                                                                                       }
 
-            using var cmd = CreateCmd(conn, tx, "DELETE FROM accounts WHERE id = @id;");
-            cmd.Parameters.AddWithValue("@id", accountId);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-        }, ct).ConfigureAwait(false);
-    }
+                                                                                                       using var cmd = CreateCmd(conn, tx, "DELETE FROM accounts WHERE id = @id;");
+                                                                                                       _ = cmd.Parameters.AddWithValue("@id", accountId);
+                                                                                                       _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                                                                                                   }, ct).ConfigureAwait(false);
 
     // --- Identities ---
 
@@ -261,7 +255,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 ORDER BY is_default DESC, email ASC, id ASC;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@account_id", accountId);
+            _ = cmd.Parameters.AddWithValue("@account_id", accountId);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             var list = new List<IdentityRecord>();
             while (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -297,15 +291,15 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     may_send = excluded.may_send;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@id", identity.Id);
-            cmd.Parameters.AddWithValue("@account_id", identity.AccountId);
-            cmd.Parameters.AddWithValue("@email", identity.Email);
-            cmd.Parameters.AddWithValue("@name", identity.Name);
-            cmd.Parameters.AddWithValue("@reply_to", DbVal(identity.ReplyTo));
-            cmd.Parameters.AddWithValue("@signature", identity.Signature);
-            cmd.Parameters.AddWithValue("@is_default", identity.IsDefault ? 1 : 0);
-            cmd.Parameters.AddWithValue("@may_send", identity.MaySend ? 1 : 0);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", identity.Id);
+            _ = cmd.Parameters.AddWithValue("@account_id", identity.AccountId);
+            _ = cmd.Parameters.AddWithValue("@email", identity.Email);
+            _ = cmd.Parameters.AddWithValue("@name", identity.Name);
+            _ = cmd.Parameters.AddWithValue("@reply_to", DbVal(identity.ReplyTo));
+            _ = cmd.Parameters.AddWithValue("@signature", identity.Signature);
+            _ = cmd.Parameters.AddWithValue("@is_default", identity.IsDefault ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@may_send", identity.MaySend ? 1 : 0);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -313,8 +307,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         => await WriteAsync(async (conn, tx, token) =>
         {
             using var cmd = CreateCmd(conn, tx, "DELETE FROM identities WHERE id = @id;");
-            cmd.Parameters.AddWithValue("@id", identityId);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", identityId);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     // --- Mailboxes ---
@@ -328,7 +322,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 ORDER BY sort_order ASC, name ASC, id ASC;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@account_id", accountId);
+            _ = cmd.Parameters.AddWithValue("@account_id", accountId);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             var list = new List<MailboxRecord>();
             while (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -371,16 +365,16 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             foreach (var mb in mailboxes)
             {
                 cmd.Parameters.Clear();
-                cmd.Parameters.AddWithValue("@id", mb.Id);
-                cmd.Parameters.AddWithValue("@account_id", mb.AccountId);
-                cmd.Parameters.AddWithValue("@name", mb.Name);
-                cmd.Parameters.AddWithValue("@parent_id", DbVal(mb.ParentId));
-                cmd.Parameters.AddWithValue("@role", DbVal(mb.Role));
-                cmd.Parameters.AddWithValue("@total_count", mb.TotalCount);
-                cmd.Parameters.AddWithValue("@unread_count", mb.UnreadCount);
-                cmd.Parameters.AddWithValue("@sort_order", (long)mb.SortOrder);
-                cmd.Parameters.AddWithValue("@is_subscribed", mb.IsSubscribed ? 1 : 0);
-                await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = cmd.Parameters.AddWithValue("@id", mb.Id);
+                _ = cmd.Parameters.AddWithValue("@account_id", mb.AccountId);
+                _ = cmd.Parameters.AddWithValue("@name", mb.Name);
+                _ = cmd.Parameters.AddWithValue("@parent_id", DbVal(mb.ParentId));
+                _ = cmd.Parameters.AddWithValue("@role", DbVal(mb.Role));
+                _ = cmd.Parameters.AddWithValue("@total_count", mb.TotalCount);
+                _ = cmd.Parameters.AddWithValue("@unread_count", mb.UnreadCount);
+                _ = cmd.Parameters.AddWithValue("@sort_order", (long)mb.SortOrder);
+                _ = cmd.Parameters.AddWithValue("@is_subscribed", mb.IsSubscribed ? 1 : 0);
+                _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
         }, ct).ConfigureAwait(false);
     }
@@ -389,8 +383,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         => await WriteAsync(async (conn, tx, token) =>
         {
             using var cmd = CreateCmd(conn, tx, "DELETE FROM mailboxes WHERE id = @id;");
-            cmd.Parameters.AddWithValue("@id", mailboxId);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", mailboxId);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     // --- Messages ---
@@ -406,7 +400,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 FROM messages WHERE id = @id;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@id", messageId);
+            _ = cmd.Parameters.AddWithValue("@id", messageId);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             return await reader.ReadAsync(token).ConfigureAwait(false) ? ReadMessage(reader) : null;
         }, ct).ConfigureAwait(false);
@@ -423,7 +417,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 ORDER BY date_ms ASC, id ASC;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@thread_id", threadId);
+            _ = cmd.Parameters.AddWithValue("@thread_id", threadId);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             var list = new List<MessageRecord>();
             while (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -482,79 +476,79 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
 
             foreach (var m in messages)
             {
-                var labelsJson = SerializeStrings(m.Labels);
-                var hasAttachments = m.Attachments.Any(a => !a.IsInline) ? 1 : 0;
+                string labelsJson = SerializeStrings(m.Labels);
+                int hasAttachments = m.Attachments.Any(a => !a.IsInline) ? 1 : 0;
 
                 using (var tCmd = CreateCmd(conn, tx, ensureThreadSql))
                 {
-                    tCmd.Parameters.AddWithValue("@id", m.ThreadId);
-                    tCmd.Parameters.AddWithValue("@account_id", m.AccountId);
-                    tCmd.Parameters.AddWithValue("@subject", m.Subject);
-                    tCmd.Parameters.AddWithValue("@snippet", m.Snippet);
-                    tCmd.Parameters.AddWithValue("@date_ms", m.Date.ToUnixTimeMilliseconds());
-                    tCmd.Parameters.AddWithValue("@labels_json", labelsJson);
-                    await tCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                    _ = tCmd.Parameters.AddWithValue("@id", m.ThreadId);
+                    _ = tCmd.Parameters.AddWithValue("@account_id", m.AccountId);
+                    _ = tCmd.Parameters.AddWithValue("@subject", m.Subject);
+                    _ = tCmd.Parameters.AddWithValue("@snippet", m.Snippet);
+                    _ = tCmd.Parameters.AddWithValue("@date_ms", m.Date.ToUnixTimeMilliseconds());
+                    _ = tCmd.Parameters.AddWithValue("@labels_json", labelsJson);
+                    _ = await tCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }
 
                 // Track old thread_id if message moved across threads.
                 using (var prevCmd = CreateCmd(conn, tx, "SELECT thread_id FROM messages WHERE id = @id;"))
                 {
-                    prevCmd.Parameters.AddWithValue("@id", m.Id);
-                    var prev = await prevCmd.ExecuteScalarAsync(token).ConfigureAwait(false) as string;
+                    _ = prevCmd.Parameters.AddWithValue("@id", m.Id);
+                    string? prev = await prevCmd.ExecuteScalarAsync(token).ConfigureAwait(false) as string;
                     if (!string.IsNullOrEmpty(prev))
-                        touchedThreads.Add(prev);
+                        _ = touchedThreads.Add(prev);
                 }
 
                 using (var mCmd = CreateCmd(conn, tx, upsertMsgSql))
                 {
-                    mCmd.Parameters.AddWithValue("@id", m.Id);
-                    mCmd.Parameters.AddWithValue("@account_id", m.AccountId);
-                    mCmd.Parameters.AddWithValue("@thread_id", m.ThreadId);
-                    mCmd.Parameters.AddWithValue("@from_name", m.From.Name);
-                    mCmd.Parameters.AddWithValue("@from_email", m.From.Email);
-                    mCmd.Parameters.AddWithValue("@to_json", JsonSerializer.Serialize(m.To, DataJsonContext.Default.IReadOnlyListEmailAddress));
-                    mCmd.Parameters.AddWithValue("@cc_json", JsonSerializer.Serialize(m.Cc, DataJsonContext.Default.IReadOnlyListEmailAddress));
-                    mCmd.Parameters.AddWithValue("@subject", m.Subject);
-                    mCmd.Parameters.AddWithValue("@snippet", m.Snippet);
-                    mCmd.Parameters.AddWithValue("@body_text", m.BodyText);
-                    mCmd.Parameters.AddWithValue("@body_html", DbVal(m.BodyHtml));
-                    mCmd.Parameters.AddWithValue("@date_ms", m.Date.ToUnixTimeMilliseconds());
-                    mCmd.Parameters.AddWithValue("@is_read", m.IsRead ? 1 : 0);
-                    mCmd.Parameters.AddWithValue("@is_starred", m.IsStarred ? 1 : 0);
-                    mCmd.Parameters.AddWithValue("@has_list_unsubscribe", m.HasListUnsubscribe ? 1 : 0);
-                    mCmd.Parameters.AddWithValue("@has_attachments", hasAttachments);
-                    mCmd.Parameters.AddWithValue("@auth_results", m.AuthResults);
-                    mCmd.Parameters.AddWithValue("@labels_json", labelsJson);
-                    mCmd.Parameters.AddWithValue("@attachments_json", JsonSerializer.Serialize(m.Attachments, DataJsonContext.Default.IReadOnlyListAttachmentRecord));
-                    mCmd.Parameters.AddWithValue("@link_hosts_json", SerializeStrings(m.LinkHosts));
-                    mCmd.Parameters.AddWithValue("@local_scam_score", m.LocalScamScore);
-                    await mCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                    _ = mCmd.Parameters.AddWithValue("@id", m.Id);
+                    _ = mCmd.Parameters.AddWithValue("@account_id", m.AccountId);
+                    _ = mCmd.Parameters.AddWithValue("@thread_id", m.ThreadId);
+                    _ = mCmd.Parameters.AddWithValue("@from_name", m.From.Name);
+                    _ = mCmd.Parameters.AddWithValue("@from_email", m.From.Email);
+                    _ = mCmd.Parameters.AddWithValue("@to_json", JsonSerializer.Serialize(m.To, DataJsonContext.Default.IReadOnlyListEmailAddress));
+                    _ = mCmd.Parameters.AddWithValue("@cc_json", JsonSerializer.Serialize(m.Cc, DataJsonContext.Default.IReadOnlyListEmailAddress));
+                    _ = mCmd.Parameters.AddWithValue("@subject", m.Subject);
+                    _ = mCmd.Parameters.AddWithValue("@snippet", m.Snippet);
+                    _ = mCmd.Parameters.AddWithValue("@body_text", m.BodyText);
+                    _ = mCmd.Parameters.AddWithValue("@body_html", DbVal(m.BodyHtml));
+                    _ = mCmd.Parameters.AddWithValue("@date_ms", m.Date.ToUnixTimeMilliseconds());
+                    _ = mCmd.Parameters.AddWithValue("@is_read", m.IsRead ? 1 : 0);
+                    _ = mCmd.Parameters.AddWithValue("@is_starred", m.IsStarred ? 1 : 0);
+                    _ = mCmd.Parameters.AddWithValue("@has_list_unsubscribe", m.HasListUnsubscribe ? 1 : 0);
+                    _ = mCmd.Parameters.AddWithValue("@has_attachments", hasAttachments);
+                    _ = mCmd.Parameters.AddWithValue("@auth_results", m.AuthResults);
+                    _ = mCmd.Parameters.AddWithValue("@labels_json", labelsJson);
+                    _ = mCmd.Parameters.AddWithValue("@attachments_json", JsonSerializer.Serialize(m.Attachments, DataJsonContext.Default.IReadOnlyListAttachmentRecord));
+                    _ = mCmd.Parameters.AddWithValue("@link_hosts_json", SerializeStrings(m.LinkHosts));
+                    _ = mCmd.Parameters.AddWithValue("@local_scam_score", m.LocalScamScore);
+                    _ = await mCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }
 
                 // Keep FTS5 table strictly synchronized.
                 using (var delFts = CreateCmd(conn, tx, "DELETE FROM messages_fts WHERE message_id = @id;"))
                 {
-                    delFts.Parameters.AddWithValue("@id", m.Id);
-                    await delFts.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                    _ = delFts.Parameters.AddWithValue("@id", m.Id);
+                    _ = await delFts.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }
                 using (var insFts = CreateCmd(conn, tx, """
                     INSERT INTO messages_fts(message_id, thread_id, subject, from_text, snippet, body_text)
                     VALUES (@message_id, @thread_id, @subject, @from_text, @snippet, @body_text);
                     """))
                 {
-                    insFts.Parameters.AddWithValue("@message_id", m.Id);
-                    insFts.Parameters.AddWithValue("@thread_id", m.ThreadId);
-                    insFts.Parameters.AddWithValue("@subject", m.Subject);
-                    insFts.Parameters.AddWithValue("@from_text", $"{m.From.Name} {m.From.Email}".Trim());
-                    insFts.Parameters.AddWithValue("@snippet", m.Snippet);
-                    insFts.Parameters.AddWithValue("@body_text", m.BodyText);
-                    await insFts.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                    _ = insFts.Parameters.AddWithValue("@message_id", m.Id);
+                    _ = insFts.Parameters.AddWithValue("@thread_id", m.ThreadId);
+                    _ = insFts.Parameters.AddWithValue("@subject", m.Subject);
+                    _ = insFts.Parameters.AddWithValue("@from_text", $"{m.From.Name} {m.From.Email}".Trim());
+                    _ = insFts.Parameters.AddWithValue("@snippet", m.Snippet);
+                    _ = insFts.Parameters.AddWithValue("@body_text", m.BodyText);
+                    _ = await insFts.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }
 
-                touchedThreads.Add(m.ThreadId);
+                _ = touchedThreads.Add(m.ThreadId);
             }
 
-            foreach (var threadId in touchedThreads)
+            foreach (string threadId in touchedThreads)
                 await RecalculateThreadRollupAsync(conn, tx, threadId, token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
@@ -565,20 +559,20 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             string? threadId;
             using (var findCmd = CreateCmd(conn, tx, "SELECT thread_id FROM messages WHERE id = @id;"))
             {
-                findCmd.Parameters.AddWithValue("@id", messageId);
+                _ = findCmd.Parameters.AddWithValue("@id", messageId);
                 threadId = await findCmd.ExecuteScalarAsync(token).ConfigureAwait(false) as string;
             }
 
             using (var ftsCmd = CreateCmd(conn, tx, "DELETE FROM messages_fts WHERE message_id = @id;"))
             {
-                ftsCmd.Parameters.AddWithValue("@id", messageId);
-                await ftsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = ftsCmd.Parameters.AddWithValue("@id", messageId);
+                _ = await ftsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
 
             using (var delCmd = CreateCmd(conn, tx, "DELETE FROM messages WHERE id = @id;"))
             {
-                delCmd.Parameters.AddWithValue("@id", messageId);
-                await delCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = delCmd.Parameters.AddWithValue("@id", messageId);
+                _ = await delCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
 
             if (!string.IsNullOrEmpty(threadId))
@@ -596,7 +590,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 FROM threads WHERE id = @id;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@id", threadId);
+            _ = cmd.Parameters.AddWithValue("@id", threadId);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             return await reader.ReadAsync(token).ConfigureAwait(false) ? ReadThread(reader) : null;
         }, ct).ConfigureAwait(false);
@@ -619,20 +613,20 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             if (!string.IsNullOrWhiteSpace(accountId))
             {
                 clauses.Add("account_id = @account_id");
-                cmd.Parameters.AddWithValue("@account_id", accountId);
+                _ = cmd.Parameters.AddWithValue("@account_id", accountId);
             }
             if (!string.IsNullOrWhiteSpace(label))
             {
                 clauses.Add("EXISTS (SELECT 1 FROM json_each(labels_json) AS je WHERE lower(je.value) = lower(@label))");
-                cmd.Parameters.AddWithValue("@label", label);
+                _ = cmd.Parameters.AddWithValue("@label", label);
             }
             if (clauses.Count > 0)
-                sb.Append(" WHERE ").Append(string.Join(" AND ", clauses));
+                _ = sb.Append(" WHERE ").Append(string.Join(" AND ", clauses));
 
-            sb.Append(" ORDER BY last_message_at DESC, id ASC LIMIT @limit OFFSET @offset;");
+            _ = sb.Append(" ORDER BY last_message_at DESC, id ASC LIMIT @limit OFFSET @offset;");
             cmd.CommandText = sb.ToString();
-            cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
-            cmd.Parameters.AddWithValue("@offset", Math.Max(0, offset));
+            _ = cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
+            _ = cmd.Parameters.AddWithValue("@offset", Math.Max(0, offset));
 
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             var list = new List<ThreadRecord>();
@@ -670,17 +664,17 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             foreach (var t in threads)
             {
                 cmd.Parameters.Clear();
-                cmd.Parameters.AddWithValue("@id", t.Id);
-                cmd.Parameters.AddWithValue("@account_id", t.AccountId);
-                cmd.Parameters.AddWithValue("@subject", t.Subject);
-                cmd.Parameters.AddWithValue("@snippet", t.Snippet);
-                cmd.Parameters.AddWithValue("@message_count", t.MessageCount);
-                cmd.Parameters.AddWithValue("@unread_count", t.UnreadCount);
-                cmd.Parameters.AddWithValue("@is_starred", t.IsStarred ? 1 : 0);
-                cmd.Parameters.AddWithValue("@has_attachments", t.HasAttachments ? 1 : 0);
-                cmd.Parameters.AddWithValue("@last_message_at", t.LastMessageAt.ToUnixTimeMilliseconds());
-                cmd.Parameters.AddWithValue("@labels_json", SerializeStrings(t.Labels));
-                await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = cmd.Parameters.AddWithValue("@id", t.Id);
+                _ = cmd.Parameters.AddWithValue("@account_id", t.AccountId);
+                _ = cmd.Parameters.AddWithValue("@subject", t.Subject);
+                _ = cmd.Parameters.AddWithValue("@snippet", t.Snippet);
+                _ = cmd.Parameters.AddWithValue("@message_count", t.MessageCount);
+                _ = cmd.Parameters.AddWithValue("@unread_count", t.UnreadCount);
+                _ = cmd.Parameters.AddWithValue("@is_starred", t.IsStarred ? 1 : 0);
+                _ = cmd.Parameters.AddWithValue("@has_attachments", t.HasAttachments ? 1 : 0);
+                _ = cmd.Parameters.AddWithValue("@last_message_at", t.LastMessageAt.ToUnixTimeMilliseconds());
+                _ = cmd.Parameters.AddWithValue("@labels_json", SerializeStrings(t.Labels));
+                _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
         }, ct).ConfigureAwait(false);
     }
@@ -690,12 +684,12 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         {
             using (var ftsCmd = CreateCmd(conn, tx, "DELETE FROM messages_fts WHERE thread_id = @id;"))
             {
-                ftsCmd.Parameters.AddWithValue("@id", threadId);
-                await ftsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = ftsCmd.Parameters.AddWithValue("@id", threadId);
+                _ = await ftsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
             using var cmd = CreateCmd(conn, tx, "DELETE FROM threads WHERE id = @id;");
-            cmd.Parameters.AddWithValue("@id", threadId);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", threadId);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     // --- Drafts ---
@@ -710,7 +704,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 FROM drafts WHERE id = @id;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@id", draftId);
+            _ = cmd.Parameters.AddWithValue("@id", draftId);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             return await reader.ReadAsync(token).ConfigureAwait(false) ? ReadDraft(reader) : null;
         }, ct).ConfigureAwait(false);
@@ -718,7 +712,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
     public async Task<IReadOnlyList<DraftRecord>> ListDraftsAsync(string? accountId = null, CancellationToken ct = default)
         => await ReadAsync(async (conn, token) =>
         {
-            var sql = """
+            string sql = """
                 SELECT id, account_id, identity_id, reply_to_message_id, thread_id,
                        to_json, cc_json, bcc_json, subject, body_text, body_html,
                        attachments_json, updated_at, scheduled_send_at
@@ -728,7 +722,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             if (!string.IsNullOrWhiteSpace(accountId))
             {
                 sql += " WHERE account_id = @account_id";
-                cmd.Parameters.AddWithValue("@account_id", accountId);
+                _ = cmd.Parameters.AddWithValue("@account_id", accountId);
             }
             sql += " ORDER BY updated_at DESC, id ASC;";
             cmd.CommandText = sql;
@@ -769,21 +763,21 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     scheduled_send_at = excluded.scheduled_send_at;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@id", draft.Id);
-            cmd.Parameters.AddWithValue("@account_id", draft.AccountId);
-            cmd.Parameters.AddWithValue("@identity_id", DbVal(draft.IdentityId));
-            cmd.Parameters.AddWithValue("@reply_to_message_id", DbVal(draft.ReplyToMessageId));
-            cmd.Parameters.AddWithValue("@thread_id", DbVal(draft.ThreadId));
-            cmd.Parameters.AddWithValue("@to_json", JsonSerializer.Serialize(draft.To, DataJsonContext.Default.IReadOnlyListEmailAddress));
-            cmd.Parameters.AddWithValue("@cc_json", JsonSerializer.Serialize(draft.Cc, DataJsonContext.Default.IReadOnlyListEmailAddress));
-            cmd.Parameters.AddWithValue("@bcc_json", JsonSerializer.Serialize(draft.Bcc, DataJsonContext.Default.IReadOnlyListEmailAddress));
-            cmd.Parameters.AddWithValue("@subject", draft.Subject);
-            cmd.Parameters.AddWithValue("@body_text", draft.BodyText);
-            cmd.Parameters.AddWithValue("@body_html", DbVal(draft.BodyHtml));
-            cmd.Parameters.AddWithValue("@attachments_json", JsonSerializer.Serialize(draft.Attachments, DataJsonContext.Default.IReadOnlyListAttachmentRecord));
-            cmd.Parameters.AddWithValue("@updated_at", draft.UpdatedAt.ToUnixTimeMilliseconds());
-            cmd.Parameters.AddWithValue("@scheduled_send_at", draft.ScheduledSendAt.HasValue ? draft.ScheduledSendAt.Value.ToUnixTimeMilliseconds() : DBNull.Value);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", draft.Id);
+            _ = cmd.Parameters.AddWithValue("@account_id", draft.AccountId);
+            _ = cmd.Parameters.AddWithValue("@identity_id", DbVal(draft.IdentityId));
+            _ = cmd.Parameters.AddWithValue("@reply_to_message_id", DbVal(draft.ReplyToMessageId));
+            _ = cmd.Parameters.AddWithValue("@thread_id", DbVal(draft.ThreadId));
+            _ = cmd.Parameters.AddWithValue("@to_json", JsonSerializer.Serialize(draft.To, DataJsonContext.Default.IReadOnlyListEmailAddress));
+            _ = cmd.Parameters.AddWithValue("@cc_json", JsonSerializer.Serialize(draft.Cc, DataJsonContext.Default.IReadOnlyListEmailAddress));
+            _ = cmd.Parameters.AddWithValue("@bcc_json", JsonSerializer.Serialize(draft.Bcc, DataJsonContext.Default.IReadOnlyListEmailAddress));
+            _ = cmd.Parameters.AddWithValue("@subject", draft.Subject);
+            _ = cmd.Parameters.AddWithValue("@body_text", draft.BodyText);
+            _ = cmd.Parameters.AddWithValue("@body_html", DbVal(draft.BodyHtml));
+            _ = cmd.Parameters.AddWithValue("@attachments_json", JsonSerializer.Serialize(draft.Attachments, DataJsonContext.Default.IReadOnlyListAttachmentRecord));
+            _ = cmd.Parameters.AddWithValue("@updated_at", draft.UpdatedAt.ToUnixTimeMilliseconds());
+            _ = cmd.Parameters.AddWithValue("@scheduled_send_at", draft.ScheduledSendAt.HasValue ? draft.ScheduledSendAt.Value.ToUnixTimeMilliseconds() : DBNull.Value);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -791,8 +785,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         => await WriteAsync(async (conn, tx, token) =>
         {
             using var cmd = CreateCmd(conn, tx, "DELETE FROM drafts WHERE id = @id;");
-            cmd.Parameters.AddWithValue("@id", draftId);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", draftId);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     // --- Outbox Ops ---
@@ -821,7 +815,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
             BindOutboxOp(cmd, op);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -840,14 +834,14 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             using var cmd = conn.CreateCommand();
             if (!string.IsNullOrWhiteSpace(accountId))
             {
-                sb.Append(" AND account_id = @account_id");
-                cmd.Parameters.AddWithValue("@account_id", accountId);
+                _ = sb.Append(" AND account_id = @account_id");
+                _ = cmd.Parameters.AddWithValue("@account_id", accountId);
             }
-            sb.Append(" AND (next_attempt_at IS NULL OR next_attempt_at <= @now)");
-            sb.Append(" ORDER BY created_at ASC, id ASC LIMIT @limit;");
+            _ = sb.Append(" AND (next_attempt_at IS NULL OR next_attempt_at <= @now)");
+            _ = sb.Append(" ORDER BY created_at ASC, id ASC LIMIT @limit;");
             cmd.CommandText = sb.ToString();
-            cmd.Parameters.AddWithValue("@now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
+            _ = cmd.Parameters.AddWithValue("@now", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            _ = cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
 
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             var list = new List<OutboxOpRecord>();
@@ -887,7 +881,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
             BindOutboxOp(cmd, op);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -895,8 +889,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         => await WriteAsync(async (conn, tx, token) =>
         {
             using var cmd = CreateCmd(conn, tx, "DELETE FROM outbox_ops WHERE id = @id;");
-            cmd.Parameters.AddWithValue("@id", opId);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", opId);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     // --- Calendars & Events ---
@@ -904,7 +898,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
     public async Task<IReadOnlyList<CalendarRecord>> GetCalendarsAsync(string? accountId = null, CancellationToken ct = default)
         => await ReadAsync(async (conn, token) =>
         {
-            var sql = """
+            string sql = """
                 SELECT id, account_id, name, color, is_default, is_read_only, is_visible, description
                 FROM calendars
                 """;
@@ -912,7 +906,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             if (!string.IsNullOrWhiteSpace(accountId))
             {
                 sql += " WHERE account_id = @account_id";
-                cmd.Parameters.AddWithValue("@account_id", accountId);
+                _ = cmd.Parameters.AddWithValue("@account_id", accountId);
             }
             sql += " ORDER BY is_default DESC, name ASC, id ASC;";
             cmd.CommandText = sql;
@@ -951,15 +945,15 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     description = excluded.description;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@id", calendar.Id);
-            cmd.Parameters.AddWithValue("@account_id", calendar.AccountId);
-            cmd.Parameters.AddWithValue("@name", calendar.Name);
-            cmd.Parameters.AddWithValue("@color", DbVal(calendar.Color));
-            cmd.Parameters.AddWithValue("@is_default", calendar.IsDefault ? 1 : 0);
-            cmd.Parameters.AddWithValue("@is_read_only", calendar.IsReadOnly ? 1 : 0);
-            cmd.Parameters.AddWithValue("@is_visible", calendar.IsVisible ? 1 : 0);
-            cmd.Parameters.AddWithValue("@description", DbVal(calendar.Description));
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", calendar.Id);
+            _ = cmd.Parameters.AddWithValue("@account_id", calendar.AccountId);
+            _ = cmd.Parameters.AddWithValue("@name", calendar.Name);
+            _ = cmd.Parameters.AddWithValue("@color", DbVal(calendar.Color));
+            _ = cmd.Parameters.AddWithValue("@is_default", calendar.IsDefault ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@is_read_only", calendar.IsReadOnly ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@is_visible", calendar.IsVisible ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@description", DbVal(calendar.Description));
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -967,8 +961,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         => await WriteAsync(async (conn, tx, token) =>
         {
             using var cmd = CreateCmd(conn, tx, "DELETE FROM calendars WHERE id = @id;");
-            cmd.Parameters.AddWithValue("@id", calendarId);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", calendarId);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     public async Task<IReadOnlyList<CalendarEventRecord>> GetCalendarEventsAsync(
@@ -986,14 +980,14 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                        OR (rrule IS NOT NULL AND rrule != '' AND start_ms <= @end_ms))
                 """);
             using var cmd = conn.CreateCommand();
-            cmd.Parameters.AddWithValue("@start_ms", start.ToUnixTimeMilliseconds());
-            cmd.Parameters.AddWithValue("@end_ms", end.ToUnixTimeMilliseconds());
+            _ = cmd.Parameters.AddWithValue("@start_ms", start.ToUnixTimeMilliseconds());
+            _ = cmd.Parameters.AddWithValue("@end_ms", end.ToUnixTimeMilliseconds());
             if (!string.IsNullOrWhiteSpace(calendarId))
             {
-                sb.Append(" AND calendar_id = @calendar_id");
-                cmd.Parameters.AddWithValue("@calendar_id", calendarId);
+                _ = sb.Append(" AND calendar_id = @calendar_id");
+                _ = cmd.Parameters.AddWithValue("@calendar_id", calendarId);
             }
-            sb.Append(" ORDER BY start_ms ASC, id ASC;");
+            _ = sb.Append(" ORDER BY start_ms ASC, id ASC;");
             cmd.CommandText = sb.ToString();
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             var list = new List<CalendarEventRecord>();
@@ -1043,17 +1037,17 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             foreach (var ev in events)
             {
                 cmd.Parameters.Clear();
-                cmd.Parameters.AddWithValue("@id", ev.Id);
-                cmd.Parameters.AddWithValue("@calendar_id", ev.CalendarId);
-                cmd.Parameters.AddWithValue("@title", ev.Title);
-                cmd.Parameters.AddWithValue("@start_ms", ev.Start.ToUnixTimeMilliseconds());
-                cmd.Parameters.AddWithValue("@end_ms", ev.End.ToUnixTimeMilliseconds());
-                cmd.Parameters.AddWithValue("@attendee_emails_json", SerializeStrings(ev.AttendeeEmails));
-                cmd.Parameters.AddWithValue("@is_all_day", ev.IsAllDay ? 1 : 0);
-                cmd.Parameters.AddWithValue("@location", DbVal(ev.Location));
-                cmd.Parameters.AddWithValue("@description", DbVal(ev.Description));
-                cmd.Parameters.AddWithValue("@rrule", DbVal(ev.RRule));
-                await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = cmd.Parameters.AddWithValue("@id", ev.Id);
+                _ = cmd.Parameters.AddWithValue("@calendar_id", ev.CalendarId);
+                _ = cmd.Parameters.AddWithValue("@title", ev.Title);
+                _ = cmd.Parameters.AddWithValue("@start_ms", ev.Start.ToUnixTimeMilliseconds());
+                _ = cmd.Parameters.AddWithValue("@end_ms", ev.End.ToUnixTimeMilliseconds());
+                _ = cmd.Parameters.AddWithValue("@attendee_emails_json", SerializeStrings(ev.AttendeeEmails));
+                _ = cmd.Parameters.AddWithValue("@is_all_day", ev.IsAllDay ? 1 : 0);
+                _ = cmd.Parameters.AddWithValue("@location", DbVal(ev.Location));
+                _ = cmd.Parameters.AddWithValue("@description", DbVal(ev.Description));
+                _ = cmd.Parameters.AddWithValue("@rrule", DbVal(ev.RRule));
+                _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
         }, ct).ConfigureAwait(false);
     }
@@ -1062,8 +1056,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         => await WriteAsync(async (conn, tx, token) =>
         {
             using var cmd = CreateCmd(conn, tx, "DELETE FROM events WHERE id = @id;");
-            cmd.Parameters.AddWithValue("@id", eventId);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", eventId);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     // --- Address Books & Contacts ---
@@ -1071,7 +1065,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
     public async Task<IReadOnlyList<AddressBookRecord>> GetAddressBooksAsync(string? accountId = null, CancellationToken ct = default)
         => await ReadAsync(async (conn, token) =>
         {
-            var sql = """
+            string sql = """
                 SELECT id, account_id, name, is_default, is_read_only, description
                 FROM address_books
                 """;
@@ -1079,7 +1073,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             if (!string.IsNullOrWhiteSpace(accountId))
             {
                 sql += " WHERE account_id = @account_id";
-                cmd.Parameters.AddWithValue("@account_id", accountId);
+                _ = cmd.Parameters.AddWithValue("@account_id", accountId);
             }
             sql += " ORDER BY is_default DESC, name ASC, id ASC;";
             cmd.CommandText = sql;
@@ -1114,13 +1108,13 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     description = excluded.description;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@id", addressBook.Id);
-            cmd.Parameters.AddWithValue("@account_id", addressBook.AccountId);
-            cmd.Parameters.AddWithValue("@name", addressBook.Name);
-            cmd.Parameters.AddWithValue("@is_default", addressBook.IsDefault ? 1 : 0);
-            cmd.Parameters.AddWithValue("@is_read_only", addressBook.IsReadOnly ? 1 : 0);
-            cmd.Parameters.AddWithValue("@description", DbVal(addressBook.Description));
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", addressBook.Id);
+            _ = cmd.Parameters.AddWithValue("@account_id", addressBook.AccountId);
+            _ = cmd.Parameters.AddWithValue("@name", addressBook.Name);
+            _ = cmd.Parameters.AddWithValue("@is_default", addressBook.IsDefault ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@is_read_only", addressBook.IsReadOnly ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@description", DbVal(addressBook.Description));
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -1128,8 +1122,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         => await WriteAsync(async (conn, tx, token) =>
         {
             using var cmd = CreateCmd(conn, tx, "DELETE FROM address_books WHERE id = @id;");
-            cmd.Parameters.AddWithValue("@id", addressBookId);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", addressBookId);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     public async Task<IReadOnlyList<ContactRecord>> GetContactsAsync(
@@ -1143,13 +1137,13 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             using var cmd = conn.CreateCommand();
             if (!string.IsNullOrWhiteSpace(addressBookId))
             {
-                sb.Append(" WHERE address_book_id = @book_id");
-                cmd.Parameters.AddWithValue("@book_id", addressBookId);
+                _ = sb.Append(" WHERE address_book_id = @book_id");
+                _ = cmd.Parameters.AddWithValue("@book_id", addressBookId);
             }
-            sb.Append(" ORDER BY display_name ASC, id ASC LIMIT @limit OFFSET @offset;");
+            _ = sb.Append(" ORDER BY display_name ASC, id ASC LIMIT @limit OFFSET @offset;");
             cmd.CommandText = sb.ToString();
-            cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
-            cmd.Parameters.AddWithValue("@offset", Math.Max(0, offset));
+            _ = cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
+            _ = cmd.Parameters.AddWithValue("@offset", Math.Max(0, offset));
 
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             var list = new List<ContactRecord>();
@@ -1167,11 +1161,11 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
     public async Task<IReadOnlyList<ContactRecord>> SearchContactsAsync(string query, int limit = 50, CancellationToken ct = default)
         => await ReadAsync(async (conn, token) =>
         {
-            var trimmed = (query ?? string.Empty).Trim();
+            string trimmed = (query ?? string.Empty).Trim();
             if (trimmed.Length == 0)
-                return (IReadOnlyList<ContactRecord>)Array.Empty<ContactRecord>();
+                return [];
 
-            var pattern = $"%{EscapeLikePattern(trimmed.ToLowerInvariant())}%";
+            string pattern = $"%{EscapeLikePattern(trimmed.ToLowerInvariant())}%";
             const string sql = """
                 SELECT id, display_name, emails_json, groups_json
                 FROM contacts
@@ -1182,8 +1176,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 LIMIT @limit;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@pat", pattern);
-            cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
+            _ = cmd.Parameters.AddWithValue("@pat", pattern);
+            _ = cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             var list = new List<ContactRecord>();
             while (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -1194,7 +1188,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     DeserializeStrings(reader.GetString(2)),
                     DeserializeStrings(reader.GetString(3))));
             }
-            return (IReadOnlyList<ContactRecord>)list;
+            return list;
         }, ct).ConfigureAwait(false);
 
     public async Task UpsertContactsAsync(IReadOnlyList<ContactRecord> contacts, CancellationToken ct = default)
@@ -1203,7 +1197,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
     public async Task UpsertContactsAsync(string addressBookId, IReadOnlyList<ContactRecord> contacts, CancellationToken ct = default)
         => await UpsertContactsInternalAsync(addressBookId, contacts, ct).ConfigureAwait(false);
 
-    private async Task UpsertContactsInternalAsync(string? addressBookId, IReadOnlyList<ContactRecord> contacts, CancellationToken ct)
+    async Task UpsertContactsInternalAsync(string? addressBookId, IReadOnlyList<ContactRecord> contacts, CancellationToken ct)
     {
         ArgumentNullException.ThrowIfNull(contacts);
         if (contacts.Count == 0)
@@ -1223,12 +1217,12 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             foreach (var c in contacts)
             {
                 cmd.Parameters.Clear();
-                cmd.Parameters.AddWithValue("@id", c.Id);
-                cmd.Parameters.AddWithValue("@address_book_id", DbVal(addressBookId));
-                cmd.Parameters.AddWithValue("@display_name", c.DisplayName);
-                cmd.Parameters.AddWithValue("@emails_json", SerializeStrings(c.Emails.Select(e => e.Trim().ToLowerInvariant()).ToArray()));
-                cmd.Parameters.AddWithValue("@groups_json", SerializeStrings(c.Groups));
-                await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = cmd.Parameters.AddWithValue("@id", c.Id);
+                _ = cmd.Parameters.AddWithValue("@address_book_id", DbVal(addressBookId));
+                _ = cmd.Parameters.AddWithValue("@display_name", c.DisplayName);
+                _ = cmd.Parameters.AddWithValue("@emails_json", SerializeStrings([.. c.Emails.Select(e => e.Trim().ToLowerInvariant())]));
+                _ = cmd.Parameters.AddWithValue("@groups_json", SerializeStrings(c.Groups));
+                _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
         }, ct).ConfigureAwait(false);
     }
@@ -1237,8 +1231,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         => await WriteAsync(async (conn, tx, token) =>
         {
             using var cmd = CreateCmd(conn, tx, "DELETE FROM contacts WHERE id = @id;");
-            cmd.Parameters.AddWithValue("@id", contactId);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", contactId);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     // --- Scam Shield Assessments & Domain Intel ---
@@ -1252,7 +1246,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 FROM scam_assessments WHERE message_id = @id;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@id", messageId);
+            _ = cmd.Parameters.AddWithValue("@id", messageId);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             return await reader.ReadAsync(token).ConfigureAwait(false) ? ReadScamAssessment(reader) : null;
         }, ct).ConfigureAwait(false);
@@ -1281,24 +1275,24 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     user_verdict_at = excluded.user_verdict_at;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@message_id", assessment.MessageId);
-            cmd.Parameters.AddWithValue("@thread_id", assessment.ThreadId);
-            cmd.Parameters.AddWithValue("@account_id", assessment.AccountId);
-            cmd.Parameters.AddWithValue("@local_score", assessment.LocalScore);
-            cmd.Parameters.AddWithValue("@local_flags_json", SerializeStrings(assessment.LocalFlags));
-            cmd.Parameters.AddWithValue("@ai_verdict_json", assessment.AiVerdict is null
+            _ = cmd.Parameters.AddWithValue("@message_id", assessment.MessageId);
+            _ = cmd.Parameters.AddWithValue("@thread_id", assessment.ThreadId);
+            _ = cmd.Parameters.AddWithValue("@account_id", assessment.AccountId);
+            _ = cmd.Parameters.AddWithValue("@local_score", assessment.LocalScore);
+            _ = cmd.Parameters.AddWithValue("@local_flags_json", SerializeStrings(assessment.LocalFlags));
+            _ = cmd.Parameters.AddWithValue("@ai_verdict_json", assessment.AiVerdict is null
                 ? DBNull.Value
                 : JsonSerializer.Serialize(assessment.AiVerdict, DataJsonContext.Default.AiVerdict));
-            cmd.Parameters.AddWithValue("@user_verdict", DbVal(assessment.UserVerdict));
-            cmd.Parameters.AddWithValue("@checked_at", assessment.CheckedAt.ToUnixTimeMilliseconds());
-            cmd.Parameters.AddWithValue("@domain_intel_json", assessment.DomainIntel is null
+            _ = cmd.Parameters.AddWithValue("@user_verdict", DbVal(assessment.UserVerdict));
+            _ = cmd.Parameters.AddWithValue("@checked_at", assessment.CheckedAt.ToUnixTimeMilliseconds());
+            _ = cmd.Parameters.AddWithValue("@domain_intel_json", assessment.DomainIntel is null
                 ? DBNull.Value
                 : JsonSerializer.Serialize(assessment.DomainIntel, DataJsonContext.Default.DomainIntelRecord));
-            var verdictAt = assessment.UserVerdictAt.HasValue
+            object verdictAt = assessment.UserVerdictAt.HasValue
                 ? assessment.UserVerdictAt.Value.ToUnixTimeMilliseconds()
-                : (!string.IsNullOrWhiteSpace(assessment.UserVerdict) ? assessment.CheckedAt.ToUnixTimeMilliseconds() : (object)DBNull.Value);
-            cmd.Parameters.AddWithValue("@user_verdict_at", verdictAt);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                : (!string.IsNullOrWhiteSpace(assessment.UserVerdict) ? assessment.CheckedAt.ToUnixTimeMilliseconds() : DBNull.Value);
+            _ = cmd.Parameters.AddWithValue("@user_verdict_at", verdictAt);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -1316,8 +1310,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 LIMIT @limit OFFSET @offset;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
-            cmd.Parameters.AddWithValue("@offset", Math.Max(0, offset));
+            _ = cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
+            _ = cmd.Parameters.AddWithValue("@offset", Math.Max(0, offset));
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             var list = new List<ScamAssessmentRecord>();
             while (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -1328,17 +1322,17 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
     public async Task<DomainIntelRecord?> GetDomainIntelAsync(string domain, CancellationToken ct = default)
         => await ReadAsync(async (conn, token) =>
         {
-            var normalized = NormalizeDomain(domain);
+            string normalized = NormalizeDomain(domain);
             const string sql = """
                 SELECT domain, age_days, registrar, has_mx_record, has_web_record, esp_hint
                 FROM domain_intel WHERE domain = @domain;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@domain", normalized);
+            _ = cmd.Parameters.AddWithValue("@domain", normalized);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
-            if (!await reader.ReadAsync(token).ConfigureAwait(false))
-                return null;
-            return new DomainIntelRecord(
+            return !await reader.ReadAsync(token).ConfigureAwait(false)
+                ? null
+                : new DomainIntelRecord(
                 reader.GetString(0),
                 (int)reader.GetInt64(1),
                 reader.GetString(2),
@@ -1352,7 +1346,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         ArgumentNullException.ThrowIfNull(intel);
         await WriteAsync(async (conn, tx, token) =>
         {
-            var normalized = NormalizeDomain(intel.Domain);
+            string normalized = NormalizeDomain(intel.Domain);
             const string sql = """
                 INSERT INTO domain_intel(domain, age_days, registrar, has_mx_record, has_web_record, esp_hint, updated_at)
                 VALUES (@domain, @age_days, @registrar, @has_mx_record, @has_web_record, @esp_hint, @updated_at)
@@ -1365,14 +1359,14 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     updated_at = excluded.updated_at;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@domain", normalized);
-            cmd.Parameters.AddWithValue("@age_days", intel.AgeDays);
-            cmd.Parameters.AddWithValue("@registrar", intel.Registrar);
-            cmd.Parameters.AddWithValue("@has_mx_record", intel.HasMxRecord ? 1 : 0);
-            cmd.Parameters.AddWithValue("@has_web_record", intel.HasWebRecord ? 1 : 0);
-            cmd.Parameters.AddWithValue("@esp_hint", intel.EspHint);
-            cmd.Parameters.AddWithValue("@updated_at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@domain", normalized);
+            _ = cmd.Parameters.AddWithValue("@age_days", intel.AgeDays);
+            _ = cmd.Parameters.AddWithValue("@registrar", intel.Registrar);
+            _ = cmd.Parameters.AddWithValue("@has_mx_record", intel.HasMxRecord ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@has_web_record", intel.HasWebRecord ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@esp_hint", intel.EspHint);
+            _ = cmd.Parameters.AddWithValue("@updated_at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -1403,10 +1397,10 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
     public async Task UpsertBlockedEntryAsync(ScamBlockedEntry entry, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        var kind = entry.Kind.Trim().ToLowerInvariant();
+        string kind = entry.Kind.Trim().ToLowerInvariant();
         if (kind is not ("sender" or "domain"))
             throw new ArgumentException($"Invalid blocked entry kind '{entry.Kind}'. Expected 'sender' or 'domain'.", nameof(entry));
-        var value = NormalizeBlockedValue(kind, entry.Value);
+        string value = NormalizeBlockedValue(kind, entry.Value);
         if (value.Length == 0)
             throw new ArgumentException("Blocked entry value cannot be empty.", nameof(entry));
 
@@ -1421,25 +1415,25 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     remote_rule_id = excluded.remote_rule_id;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@kind", kind);
-            cmd.Parameters.AddWithValue("@value", value);
-            cmd.Parameters.AddWithValue("@reason", entry.Reason.Trim());
-            cmd.Parameters.AddWithValue("@created_at", entry.CreatedAt.ToUnixTimeMilliseconds());
-            cmd.Parameters.AddWithValue("@remote_rule_id", DbVal(entry.RemoteRuleId));
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@kind", kind);
+            _ = cmd.Parameters.AddWithValue("@value", value);
+            _ = cmd.Parameters.AddWithValue("@reason", entry.Reason.Trim());
+            _ = cmd.Parameters.AddWithValue("@created_at", entry.CreatedAt.ToUnixTimeMilliseconds());
+            _ = cmd.Parameters.AddWithValue("@remote_rule_id", DbVal(entry.RemoteRuleId));
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
     public async Task DeleteBlockedEntryAsync(string kind, string value, CancellationToken ct = default)
     {
-        var k = kind.Trim().ToLowerInvariant();
-        var v = NormalizeBlockedValue(k, value);
+        string k = kind.Trim().ToLowerInvariant();
+        string v = NormalizeBlockedValue(k, value);
         await WriteAsync(async (conn, tx, token) =>
         {
             using var cmd = CreateCmd(conn, tx, "DELETE FROM blocklist WHERE kind = @kind AND value = @value;");
-            cmd.Parameters.AddWithValue("@kind", k);
-            cmd.Parameters.AddWithValue("@value", v);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@kind", k);
+            _ = cmd.Parameters.AddWithValue("@value", v);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -1462,7 +1456,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
     public async Task UpsertTrustedSenderAsync(ScamTrustedSender sender, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(sender);
-        var email = sender.SenderEmail.Trim().ToLowerInvariant();
+        string email = sender.SenderEmail.Trim().ToLowerInvariant();
         if (email.Length == 0)
             throw new ArgumentException("Sender email cannot be empty.", nameof(sender));
 
@@ -1474,9 +1468,9 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 ON CONFLICT(sender_email) DO UPDATE SET created_at = excluded.created_at;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@email", email);
-            cmd.Parameters.AddWithValue("@created_at", sender.CreatedAt.ToUnixTimeMilliseconds());
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@email", email);
+            _ = cmd.Parameters.AddWithValue("@created_at", sender.CreatedAt.ToUnixTimeMilliseconds());
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -1484,8 +1478,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         => await WriteAsync(async (conn, tx, token) =>
         {
             using var cmd = CreateCmd(conn, tx, "DELETE FROM scam_trusted_senders WHERE sender_email = @email;");
-            cmd.Parameters.AddWithValue("@email", senderEmail.Trim().ToLowerInvariant());
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@email", senderEmail.Trim().ToLowerInvariant());
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     // --- Remote Image Allowlist ---
@@ -1510,22 +1504,22 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
     public async Task<bool> IsRemoteImageAllowedAsync(string kind, string value, CancellationToken ct = default)
         => await ReadAsync(async (conn, token) =>
         {
-            var k = kind.Trim().ToLowerInvariant();
-            var v = NormalizeAllowValue(k, value);
+            string k = kind.Trim().ToLowerInvariant();
+            string v = NormalizeAllowValue(k, value);
             using var cmd = CreateCmd(conn, null, "SELECT 1 FROM remote_image_allowlist WHERE kind = @kind AND value = @value LIMIT 1;");
-            cmd.Parameters.AddWithValue("@kind", k);
-            cmd.Parameters.AddWithValue("@value", v);
-            var result = await cmd.ExecuteScalarAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@kind", k);
+            _ = cmd.Parameters.AddWithValue("@value", v);
+            object? result = await cmd.ExecuteScalarAsync(token).ConfigureAwait(false);
             return result is not null;
         }, ct).ConfigureAwait(false);
 
     public async Task UpsertRemoteImageAllowEntryAsync(RemoteImageAllowEntry entry, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        var kind = entry.Kind.Trim().ToLowerInvariant();
+        string kind = entry.Kind.Trim().ToLowerInvariant();
         if (kind is not ("sender" or "thread"))
             throw new ArgumentException($"Invalid allowlist kind '{entry.Kind}'. Expected 'sender' or 'thread'.", nameof(entry));
-        var value = NormalizeAllowValue(kind, entry.Value);
+        string value = NormalizeAllowValue(kind, entry.Value);
         if (value.Length == 0)
             throw new ArgumentException("Allowlist value cannot be empty.", nameof(entry));
 
@@ -1537,23 +1531,23 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 ON CONFLICT(kind, value) DO UPDATE SET created_at = excluded.created_at;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@kind", kind);
-            cmd.Parameters.AddWithValue("@value", value);
-            cmd.Parameters.AddWithValue("@created_at", entry.CreatedAt.ToUnixTimeMilliseconds());
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@kind", kind);
+            _ = cmd.Parameters.AddWithValue("@value", value);
+            _ = cmd.Parameters.AddWithValue("@created_at", entry.CreatedAt.ToUnixTimeMilliseconds());
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
     public async Task DeleteRemoteImageAllowEntryAsync(string kind, string value, CancellationToken ct = default)
     {
-        var k = kind.Trim().ToLowerInvariant();
-        var v = NormalizeAllowValue(k, value);
+        string k = kind.Trim().ToLowerInvariant();
+        string v = NormalizeAllowValue(k, value);
         await WriteAsync(async (conn, tx, token) =>
         {
             using var cmd = CreateCmd(conn, tx, "DELETE FROM remote_image_allowlist WHERE kind = @kind AND value = @value;");
-            cmd.Parameters.AddWithValue("@kind", k);
-            cmd.Parameters.AddWithValue("@value", v);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@kind", k);
+            _ = cmd.Parameters.AddWithValue("@value", v);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -1563,8 +1557,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         => await ReadAsync(async (conn, token) =>
         {
             using var cmd = CreateCmd(conn, null, "SELECT cursor FROM sync_cursors WHERE account_id = @account_id AND scope = @scope;");
-            cmd.Parameters.AddWithValue("@account_id", accountId);
-            cmd.Parameters.AddWithValue("@scope", scope);
+            _ = cmd.Parameters.AddWithValue("@account_id", accountId);
+            _ = cmd.Parameters.AddWithValue("@scope", scope);
             return await cmd.ExecuteScalarAsync(token).ConfigureAwait(false) as string;
         }, ct).ConfigureAwait(false);
 
@@ -1577,10 +1571,10 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 ON CONFLICT(account_id, scope) DO UPDATE SET cursor = excluded.cursor;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@account_id", accountId);
-            cmd.Parameters.AddWithValue("@scope", scope);
-            cmd.Parameters.AddWithValue("@cursor", cursor);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@account_id", accountId);
+            _ = cmd.Parameters.AddWithValue("@scope", scope);
+            _ = cmd.Parameters.AddWithValue("@cursor", cursor);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     // --- Settings ---
@@ -1589,7 +1583,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         => await ReadAsync(async (conn, token) =>
         {
             using var cmd = CreateCmd(conn, null, "SELECT value FROM settings WHERE key = @key;");
-            cmd.Parameters.AddWithValue("@key", key);
+            _ = cmd.Parameters.AddWithValue("@key", key);
             return await cmd.ExecuteScalarAsync(token).ConfigureAwait(false) as string;
         }, ct).ConfigureAwait(false);
 
@@ -1602,18 +1596,18 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@key", key);
-            cmd.Parameters.AddWithValue("@value", value);
-            cmd.Parameters.AddWithValue("@updated_at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@key", key);
+            _ = cmd.Parameters.AddWithValue("@value", value);
+            _ = cmd.Parameters.AddWithValue("@updated_at", DateTimeOffset.UtcNow.ToUnixTimeMilliseconds());
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     public async Task DeleteSettingAsync(string key, CancellationToken ct = default)
         => await WriteAsync(async (conn, tx, token) =>
         {
             using var cmd = CreateCmd(conn, tx, "DELETE FROM settings WHERE key = @key;");
-            cmd.Parameters.AddWithValue("@key", key);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@key", key);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     public async Task<IReadOnlyDictionary<string, string>> GetAllSettingsAsync(CancellationToken ct = default)
@@ -1642,9 +1636,9 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 WHERE entity_type = @entity_type AND entity_id = @entity_id AND namespace = @ns;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@entity_type", entityType);
-            cmd.Parameters.AddWithValue("@entity_id", entityId);
-            cmd.Parameters.AddWithValue("@ns", @namespace);
+            _ = cmd.Parameters.AddWithValue("@entity_type", entityType);
+            _ = cmd.Parameters.AddWithValue("@entity_id", entityId);
+            _ = cmd.Parameters.AddWithValue("@ns", @namespace);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             return await reader.ReadAsync(token).ConfigureAwait(false)
                 ? new AnnotationRecord(
@@ -1669,8 +1663,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 ORDER BY namespace ASC;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@entity_type", entityType);
-            cmd.Parameters.AddWithValue("@entity_id", entityId);
+            _ = cmd.Parameters.AddWithValue("@entity_type", entityType);
+            _ = cmd.Parameters.AddWithValue("@entity_id", entityId);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             var list = new List<AnnotationRecord>();
             while (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -1688,7 +1682,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
     public async Task UpsertAnnotationAsync(AnnotationRecord annotation, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(annotation);
-        var payload = string.IsNullOrWhiteSpace(annotation.JsonPayload) ? "{}" : annotation.JsonPayload;
+        string payload = string.IsNullOrWhiteSpace(annotation.JsonPayload) ? "{}" : annotation.JsonPayload;
         ValidateJson(payload);
 
         await WriteAsync(async (conn, tx, token) =>
@@ -1702,12 +1696,12 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 WHERE excluded.updated_at >= annotations.updated_at;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@entity_type", annotation.EntityType);
-            cmd.Parameters.AddWithValue("@entity_id", annotation.EntityId);
-            cmd.Parameters.AddWithValue("@ns", annotation.Namespace);
-            cmd.Parameters.AddWithValue("@json_payload", payload);
-            cmd.Parameters.AddWithValue("@updated_at", annotation.UpdatedAt.ToUnixTimeMilliseconds());
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@entity_type", annotation.EntityType);
+            _ = cmd.Parameters.AddWithValue("@entity_id", annotation.EntityId);
+            _ = cmd.Parameters.AddWithValue("@ns", annotation.Namespace);
+            _ = cmd.Parameters.AddWithValue("@json_payload", payload);
+            _ = cmd.Parameters.AddWithValue("@updated_at", annotation.UpdatedAt.ToUnixTimeMilliseconds());
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -1722,10 +1716,10 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 DELETE FROM annotations
                 WHERE entity_type = @entity_type AND entity_id = @entity_id AND namespace = @ns;
                 """);
-            cmd.Parameters.AddWithValue("@entity_type", entityType);
-            cmd.Parameters.AddWithValue("@entity_id", entityId);
-            cmd.Parameters.AddWithValue("@ns", @namespace);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@entity_type", entityType);
+            _ = cmd.Parameters.AddWithValue("@entity_id", entityId);
+            _ = cmd.Parameters.AddWithValue("@ns", @namespace);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     // --- Workspace Spec Revisions (immutable history) ---
@@ -1753,7 +1747,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 LIMIT @limit;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
+            _ = cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             var list = new List<SpecRevisionRecord>();
             while (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -1774,14 +1768,14 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 VALUES (@id, @spec_yaml, @sha256, @source, @summary, @created_at, @is_active);
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@id", revision.Id);
-            cmd.Parameters.AddWithValue("@spec_yaml", revision.SpecYaml);
-            cmd.Parameters.AddWithValue("@sha256", revision.Sha256);
-            cmd.Parameters.AddWithValue("@source", revision.Source);
-            cmd.Parameters.AddWithValue("@summary", DbVal(revision.Summary));
-            cmd.Parameters.AddWithValue("@created_at", revision.CreatedAt.ToUnixTimeMilliseconds());
-            cmd.Parameters.AddWithValue("@is_active", revision.IsActive ? 1 : 0);
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@id", revision.Id);
+            _ = cmd.Parameters.AddWithValue("@spec_yaml", revision.SpecYaml);
+            _ = cmd.Parameters.AddWithValue("@sha256", revision.Sha256);
+            _ = cmd.Parameters.AddWithValue("@source", revision.Source);
+            _ = cmd.Parameters.AddWithValue("@summary", DbVal(revision.Summary));
+            _ = cmd.Parameters.AddWithValue("@created_at", revision.CreatedAt.ToUnixTimeMilliseconds());
+            _ = cmd.Parameters.AddWithValue("@is_active", revision.IsActive ? 1 : 0);
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -1790,15 +1784,15 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         {
             using (var checkCmd = CreateCmd(conn, tx, "SELECT 1 FROM spec_revisions WHERE id = @id LIMIT 1;"))
             {
-                checkCmd.Parameters.AddWithValue("@id", revisionId);
+                _ = checkCmd.Parameters.AddWithValue("@id", revisionId);
                 if (await checkCmd.ExecuteScalarAsync(token).ConfigureAwait(false) is null)
                     throw new InvalidOperationException($"Spec revision '{revisionId}' does not exist.");
             }
 
             await ExecAsync(conn, tx, "UPDATE spec_revisions SET is_active = 0 WHERE is_active = 1;", token).ConfigureAwait(false);
             using var setCmd = CreateCmd(conn, tx, "UPDATE spec_revisions SET is_active = 1 WHERE id = @id;");
-            setCmd.Parameters.AddWithValue("@id", revisionId);
-            await setCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = setCmd.Parameters.AddWithValue("@id", revisionId);
+            _ = await setCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     // --- Installed Packs & Keymaps (v2 synced workspace state) ---
@@ -1838,12 +1832,12 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 WHERE excluded.updated_at >= installed_packs.updated_at;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@slug", pack.Slug);
-            cmd.Parameters.AddWithValue("@version", pack.Version);
-            cmd.Parameters.AddWithValue("@sha256", pack.Sha256);
-            cmd.Parameters.AddWithValue("@enabled", pack.Enabled ? 1 : 0);
-            cmd.Parameters.AddWithValue("@updated_at", pack.UpdatedAt.ToUnixTimeMilliseconds());
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@slug", pack.Slug);
+            _ = cmd.Parameters.AddWithValue("@version", pack.Version);
+            _ = cmd.Parameters.AddWithValue("@sha256", pack.Sha256);
+            _ = cmd.Parameters.AddWithValue("@enabled", pack.Enabled ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@updated_at", pack.UpdatedAt.ToUnixTimeMilliseconds());
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -1871,10 +1865,10 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 WHERE excluded.updated_at >= keymaps.updated_at;
                 """;
             using var cmd = CreateCmd(conn, tx, sql);
-            cmd.Parameters.AddWithValue("@action_id", actionId);
-            cmd.Parameters.AddWithValue("@chord", chord);
-            cmd.Parameters.AddWithValue("@updated_at", (updatedAt ?? DateTimeOffset.UtcNow).ToUnixTimeMilliseconds());
-            await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@action_id", actionId);
+            _ = cmd.Parameters.AddWithValue("@chord", chord);
+            _ = cmd.Parameters.AddWithValue("@updated_at", (updatedAt ?? DateTimeOffset.UtcNow).ToUnixTimeMilliseconds());
+            _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
 
     // --- Error Logs (device-local, never synced) ---
@@ -1890,21 +1884,21 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 """;
             using (var cmd = CreateCmd(conn, tx, sql))
             {
-                cmd.Parameters.AddWithValue("@scope", entry.Scope);
-                cmd.Parameters.AddWithValue("@message", entry.Message);
-                cmd.Parameters.AddWithValue("@detail", DbVal(entry.Detail));
-                cmd.Parameters.AddWithValue("@created_at", entry.CreatedAt.ToUnixTimeMilliseconds());
-                cmd.Parameters.AddWithValue("@account_id", DbVal(entry.AccountId));
-                cmd.Parameters.AddWithValue("@severity", entry.Severity);
-                await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = cmd.Parameters.AddWithValue("@scope", entry.Scope);
+                _ = cmd.Parameters.AddWithValue("@message", entry.Message);
+                _ = cmd.Parameters.AddWithValue("@detail", DbVal(entry.Detail));
+                _ = cmd.Parameters.AddWithValue("@created_at", entry.CreatedAt.ToUnixTimeMilliseconds());
+                _ = cmd.Parameters.AddWithValue("@account_id", DbVal(entry.AccountId));
+                _ = cmd.Parameters.AddWithValue("@severity", entry.Severity);
+                _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
 
             using var pruneCmd = CreateCmd(conn, tx, """
                 DELETE FROM error_logs
                 WHERE id NOT IN (SELECT id FROM error_logs ORDER BY id DESC LIMIT @keep);
                 """);
-            pruneCmd.Parameters.AddWithValue("@keep", MaxErrorLogs);
-            await pruneCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            _ = pruneCmd.Parameters.AddWithValue("@keep", MaxErrorLogs);
+            _ = await pruneCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
 
@@ -1918,8 +1912,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 LIMIT @limit OFFSET @offset;
                 """;
             using var cmd = CreateCmd(conn, null, sql);
-            cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
-            cmd.Parameters.AddWithValue("@offset", Math.Max(0, offset));
+            _ = cmd.Parameters.AddWithValue("@limit", Math.Max(0, limit));
+            _ = cmd.Parameters.AddWithValue("@offset", Math.Max(0, offset));
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             var list = new List<ErrorLogEntry>();
             while (await reader.ReadAsync(token).ConfigureAwait(false))
@@ -1937,10 +1931,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         }, ct).ConfigureAwait(false);
 
     public async Task ClearErrorLogsAsync(CancellationToken ct = default)
-        => await WriteAsync(async (conn, tx, token) =>
-        {
-            await ExecAsync(conn, tx, "DELETE FROM error_logs;", token).ConfigureAwait(false);
-        }, ct).ConfigureAwait(false);
+        => await WriteAsync(async (conn, tx, token) => await ExecAsync(conn, tx, "DELETE FROM error_logs;", token).ConfigureAwait(false), ct).ConfigureAwait(false);
 
     // --- E2EE Syncable State Export / Merge (strict 14-key allowlist + v2 malleable state) ---
 
@@ -1949,7 +1940,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         CancellationToken ct = default)
         => await ReadAsync(async (conn, token) =>
         {
-            var sinceMs = since.HasValue ? since.Value.ToUnixTimeMilliseconds() : 0L;
+            long sinceMs = since.HasValue ? since.Value.ToUnixTimeMilliseconds() : 0L;
 
             // 1. Trusted senders
             var trusted = new List<ScamTrustedSender>();
@@ -1958,11 +1949,11 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 WHERE created_at >= @since ORDER BY sender_email ASC;
                 """))
             {
-                cmd.Parameters.AddWithValue("@since", sinceMs);
+                _ = cmd.Parameters.AddWithValue("@since", sinceMs);
                 using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
                 while (await reader.ReadAsync(token).ConfigureAwait(false))
                 {
-                    var email = reader.GetString(0).Trim().ToLowerInvariant();
+                    string email = reader.GetString(0).Trim().ToLowerInvariant();
                     if (email.Length > 0)
                         trusted.Add(new ScamTrustedSender(email, DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(1))));
                 }
@@ -1975,13 +1966,13 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 WHERE created_at >= @since ORDER BY kind ASC, value ASC;
                 """))
             {
-                cmd.Parameters.AddWithValue("@since", sinceMs);
+                _ = cmd.Parameters.AddWithValue("@since", sinceMs);
                 using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
                 while (await reader.ReadAsync(token).ConfigureAwait(false))
                 {
-                    var kind = reader.GetString(0).Trim().ToLowerInvariant();
-                    var val = NormalizeBlockedValue(kind, reader.GetString(1));
-                    if (kind is ("sender" or "domain") && val.Length > 0)
+                    string kind = reader.GetString(0).Trim().ToLowerInvariant();
+                    string val = NormalizeBlockedValue(kind, reader.GetString(1));
+                    if (kind is "sender" or "domain" && val.Length > 0)
                     {
                         blocked.Add(new ScamBlockedEntry(
                             kind,
@@ -2001,12 +1992,12 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 ORDER BY kind ASC, value ASC;
                 """))
             {
-                cmd.Parameters.AddWithValue("@since", sinceMs);
+                _ = cmd.Parameters.AddWithValue("@since", sinceMs);
                 using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
                 while (await reader.ReadAsync(token).ConfigureAwait(false))
                 {
-                    var kind = reader.GetString(0).Trim().ToLowerInvariant();
-                    var val = NormalizeAllowValue(kind, reader.GetString(1));
+                    string kind = reader.GetString(0).Trim().ToLowerInvariant();
+                    string val = NormalizeAllowValue(kind, reader.GetString(1));
                     if (val.Length > 0)
                         allowlist.Add(new RemoteImageAllowEntry(kind, val, DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(2))));
                 }
@@ -2021,7 +2012,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 ORDER BY ts ASC, message_id ASC;
                 """))
             {
-                cmd.Parameters.AddWithValue("@since", sinceMs);
+                _ = cmd.Parameters.AddWithValue("@since", sinceMs);
                 using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
                 while (await reader.ReadAsync(token).ConfigureAwait(false))
                 {
@@ -2052,7 +2043,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 ORDER BY created_at ASC, id ASC;
                 """))
             {
-                cmd.Parameters.AddWithValue("@since", sinceMs);
+                _ = cmd.Parameters.AddWithValue("@since", sinceMs);
                 using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
                 while (await reader.ReadAsync(token).ConfigureAwait(false))
                     specs.Add(ReadSpecRevision(reader));
@@ -2065,7 +2056,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 WHERE updated_at >= @since ORDER BY slug ASC;
                 """))
             {
-                cmd.Parameters.AddWithValue("@since", sinceMs);
+                _ = cmd.Parameters.AddWithValue("@since", sinceMs);
                 using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
                 while (await reader.ReadAsync(token).ConfigureAwait(false))
                 {
@@ -2085,7 +2076,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 WHERE updated_at >= @since ORDER BY action_id ASC;
                 """))
             {
-                cmd.Parameters.AddWithValue("@since", sinceMs);
+                _ = cmd.Parameters.AddWithValue("@since", sinceMs);
                 using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
                 while (await reader.ReadAsync(token).ConfigureAwait(false))
                     keymaps[reader.GetString(0)] = reader.GetString(1);
@@ -2099,7 +2090,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 ORDER BY entity_type ASC, entity_id ASC, namespace ASC;
                 """))
             {
-                cmd.Parameters.AddWithValue("@since", sinceMs);
+                _ = cmd.Parameters.AddWithValue("@since", sinceMs);
                 using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
                 while (await reader.ReadAsync(token).ConfigureAwait(false))
                 {
@@ -2134,34 +2125,34 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         if (snapshot.SchemaVersion is not (SyncableStateSnapshot.SchemaVersionV1 or SyncableStateSnapshot.SchemaVersionV2))
             throw new InvalidDataException($"Unsupported sync schema version: {snapshot.SchemaVersion}.");
 
-        var incomingTs = Math.Max(0L, snapshot.ExportedAtMs);
+        long incomingTs = Math.Max(0L, snapshot.ExportedAtMs);
 
         await WriteAsync(async (conn, tx, token) =>
         {
             // 1. Trusted senders (LWW by created_at)
             foreach (var entry in snapshot.ScamTrustedSenders)
             {
-                var email = entry.SenderEmail.Trim().ToLowerInvariant();
+                string email = entry.SenderEmail.Trim().ToLowerInvariant();
                 if (email.Length == 0) continue;
-                var ts = Math.Max(0L, entry.CreatedAt.ToUnixTimeMilliseconds());
+                long ts = Math.Max(0L, entry.CreatedAt.ToUnixTimeMilliseconds());
                 using var cmd = CreateCmd(conn, tx, """
                     INSERT INTO scam_trusted_senders(sender_email, created_at) VALUES (@email, @ts)
                     ON CONFLICT(sender_email) DO UPDATE SET
                         created_at = MAX(scam_trusted_senders.created_at, excluded.created_at);
                     """);
-                cmd.Parameters.AddWithValue("@email", email);
-                cmd.Parameters.AddWithValue("@ts", ts);
-                await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = cmd.Parameters.AddWithValue("@email", email);
+                _ = cmd.Parameters.AddWithValue("@ts", ts);
+                _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
 
             // 2. Blocked entries (LWW by created_at; never touches local remote_rule_id)
             foreach (var entry in snapshot.ScamBlockedEntries)
             {
-                var kind = entry.Kind.Trim().ToLowerInvariant();
+                string kind = entry.Kind.Trim().ToLowerInvariant();
                 if (kind is not ("sender" or "domain")) continue;
-                var value = NormalizeBlockedValue(kind, entry.Value);
+                string value = NormalizeBlockedValue(kind, entry.Value);
                 if (value.Length == 0) continue;
-                var ts = Math.Max(0L, entry.CreatedAt.ToUnixTimeMilliseconds());
+                long ts = Math.Max(0L, entry.CreatedAt.ToUnixTimeMilliseconds());
                 using var cmd = CreateCmd(conn, tx, """
                     INSERT INTO blocklist(kind, value, reason, created_at, remote_rule_id)
                     VALUES (@kind, @value, @reason, @ts, NULL)
@@ -2172,40 +2163,40 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                         END,
                         created_at = MAX(blocklist.created_at, excluded.created_at);
                     """);
-                cmd.Parameters.AddWithValue("@kind", kind);
-                cmd.Parameters.AddWithValue("@value", value);
-                cmd.Parameters.AddWithValue("@reason", entry.Reason.Trim());
-                cmd.Parameters.AddWithValue("@ts", ts);
-                await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = cmd.Parameters.AddWithValue("@kind", kind);
+                _ = cmd.Parameters.AddWithValue("@value", value);
+                _ = cmd.Parameters.AddWithValue("@reason", entry.Reason.Trim());
+                _ = cmd.Parameters.AddWithValue("@ts", ts);
+                _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
 
             // 3. Remote image allowlist (LWW by created_at)
             foreach (var entry in snapshot.RemoteImageAllowlist)
             {
-                var kind = entry.Kind.Trim().ToLowerInvariant();
+                string kind = entry.Kind.Trim().ToLowerInvariant();
                 if (kind is not ("sender" or "thread")) continue;
-                var value = NormalizeAllowValue(kind, entry.Value);
+                string value = NormalizeAllowValue(kind, entry.Value);
                 if (value.Length == 0) continue;
-                var ts = Math.Max(0L, entry.CreatedAt.ToUnixTimeMilliseconds());
+                long ts = Math.Max(0L, entry.CreatedAt.ToUnixTimeMilliseconds());
                 using var cmd = CreateCmd(conn, tx, """
                     INSERT INTO remote_image_allowlist(kind, value, created_at)
                     VALUES (@kind, @value, @ts)
                     ON CONFLICT(kind, value) DO UPDATE SET
                         created_at = MAX(remote_image_allowlist.created_at, excluded.created_at);
                     """);
-                cmd.Parameters.AddWithValue("@kind", kind);
-                cmd.Parameters.AddWithValue("@value", value);
-                cmd.Parameters.AddWithValue("@ts", ts);
-                await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = cmd.Parameters.AddWithValue("@kind", kind);
+                _ = cmd.Parameters.AddWithValue("@value", value);
+                _ = cmd.Parameters.AddWithValue("@ts", ts);
+                _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
 
             // 4. User scam verdicts (LWW by user_verdict_at / checked_at)
             foreach (var v in snapshot.ScamUserVerdicts)
             {
-                var msgId = v.MessageId.Trim();
-                var verdict = v.UserVerdict.Trim().ToLowerInvariant();
+                string msgId = v.MessageId.Trim();
+                string verdict = v.UserVerdict.Trim().ToLowerInvariant();
                 if (msgId.Length == 0 || verdict is not ("safe" or "scam")) continue;
-                var ts = Math.Max(0L, v.CheckedAt.ToUnixTimeMilliseconds());
+                long ts = Math.Max(0L, v.CheckedAt.ToUnixTimeMilliseconds());
                 using var cmd = CreateCmd(conn, tx, """
                     INSERT INTO scam_assessments(
                         message_id, thread_id, account_id, local_score, local_flags_json,
@@ -2216,12 +2207,12 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                         user_verdict_at = excluded.user_verdict_at
                     WHERE excluded.user_verdict_at >= COALESCE(scam_assessments.user_verdict_at, scam_assessments.checked_at);
                     """);
-                cmd.Parameters.AddWithValue("@msg_id", msgId);
-                cmd.Parameters.AddWithValue("@thread_id", v.ThreadId.Trim());
-                cmd.Parameters.AddWithValue("@account_id", v.AccountId.Trim());
-                cmd.Parameters.AddWithValue("@verdict", verdict);
-                cmd.Parameters.AddWithValue("@ts", ts);
-                await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = cmd.Parameters.AddWithValue("@msg_id", msgId);
+                _ = cmd.Parameters.AddWithValue("@thread_id", v.ThreadId.Trim());
+                _ = cmd.Parameters.AddWithValue("@account_id", v.AccountId.Trim());
+                _ = cmd.Parameters.AddWithValue("@verdict", verdict);
+                _ = cmd.Parameters.AddWithValue("@ts", ts);
+                _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
 
             // 5. STRICT 14-key preference allowlist only (reject/ignore secrets & unknown keys; LWW by ExportedAtMs)
@@ -2235,10 +2226,10 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                         updated_at = excluded.updated_at
                     WHERE excluded.updated_at >= settings.updated_at;
                     """);
-                cmd.Parameters.AddWithValue("@key", key);
-                cmd.Parameters.AddWithValue("@value", value);
-                cmd.Parameters.AddWithValue("@ts", incomingTs);
-                await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = cmd.Parameters.AddWithValue("@key", key);
+                _ = cmd.Parameters.AddWithValue("@value", value);
+                _ = cmd.Parameters.AddWithValue("@ts", incomingTs);
+                _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
 
             // 6. v2 Workspace specs (immutable insert; activate only if newer than current active)
@@ -2252,13 +2243,13 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                         INSERT OR IGNORE INTO spec_revisions(id, spec_yaml, sha256, source, summary, created_at, is_active)
                         VALUES (@id, @spec_yaml, @sha256, @source, @summary, @created_at, 0);
                         """);
-                    cmd.Parameters.AddWithValue("@id", rev.Id);
-                    cmd.Parameters.AddWithValue("@spec_yaml", rev.SpecYaml);
-                    cmd.Parameters.AddWithValue("@sha256", rev.Sha256);
-                    cmd.Parameters.AddWithValue("@source", rev.Source);
-                    cmd.Parameters.AddWithValue("@summary", DbVal(rev.Summary));
-                    cmd.Parameters.AddWithValue("@created_at", rev.CreatedAt.ToUnixTimeMilliseconds());
-                    await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                    _ = cmd.Parameters.AddWithValue("@id", rev.Id);
+                    _ = cmd.Parameters.AddWithValue("@spec_yaml", rev.SpecYaml);
+                    _ = cmd.Parameters.AddWithValue("@sha256", rev.Sha256);
+                    _ = cmd.Parameters.AddWithValue("@source", rev.Source);
+                    _ = cmd.Parameters.AddWithValue("@summary", DbVal(rev.Summary));
+                    _ = cmd.Parameters.AddWithValue("@created_at", rev.CreatedAt.ToUnixTimeMilliseconds());
+                    _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
 
                     if (rev.IsActive && (newestActiveCandidate is null || rev.CreatedAt > newestActiveCandidate.CreatedAt))
                         newestActiveCandidate = rev;
@@ -2272,7 +2263,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                         ORDER BY created_at DESC LIMIT 1;
                         """))
                     {
-                        var scalar = await curCmd.ExecuteScalarAsync(token).ConfigureAwait(false);
+                        object? scalar = await curCmd.ExecuteScalarAsync(token).ConfigureAwait(false);
                         if (scalar is long l) currentActiveTs = l;
                     }
 
@@ -2280,8 +2271,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     {
                         await ExecAsync(conn, tx, "UPDATE spec_revisions SET is_active = 0 WHERE is_active = 1;", token).ConfigureAwait(false);
                         using var actCmd = CreateCmd(conn, tx, "UPDATE spec_revisions SET is_active = 1 WHERE id = @id;");
-                        actCmd.Parameters.AddWithValue("@id", newestActiveCandidate.Id);
-                        await actCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                        _ = actCmd.Parameters.AddWithValue("@id", newestActiveCandidate.Id);
+                        _ = await actCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                     }
                 }
 
@@ -2299,12 +2290,12 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                             updated_at = excluded.updated_at
                         WHERE excluded.updated_at >= installed_packs.updated_at;
                         """);
-                    cmd.Parameters.AddWithValue("@slug", pack.Slug);
-                    cmd.Parameters.AddWithValue("@version", pack.Version);
-                    cmd.Parameters.AddWithValue("@sha256", pack.Sha256);
-                    cmd.Parameters.AddWithValue("@enabled", pack.Enabled ? 1 : 0);
-                    cmd.Parameters.AddWithValue("@updated_at", Math.Max(0L, pack.UpdatedAt.ToUnixTimeMilliseconds()));
-                    await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                    _ = cmd.Parameters.AddWithValue("@slug", pack.Slug);
+                    _ = cmd.Parameters.AddWithValue("@version", pack.Version);
+                    _ = cmd.Parameters.AddWithValue("@sha256", pack.Sha256);
+                    _ = cmd.Parameters.AddWithValue("@enabled", pack.Enabled ? 1 : 0);
+                    _ = cmd.Parameters.AddWithValue("@updated_at", Math.Max(0L, pack.UpdatedAt.ToUnixTimeMilliseconds()));
+                    _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }
 
                 // 8. v2 Keymaps (LWW by ExportedAtMs)
@@ -2319,10 +2310,10 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                             updated_at = excluded.updated_at
                         WHERE excluded.updated_at >= keymaps.updated_at;
                         """);
-                    cmd.Parameters.AddWithValue("@action_id", actionId);
-                    cmd.Parameters.AddWithValue("@chord", chord);
-                    cmd.Parameters.AddWithValue("@ts", incomingTs);
-                    await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                    _ = cmd.Parameters.AddWithValue("@action_id", actionId);
+                    _ = cmd.Parameters.AddWithValue("@chord", chord);
+                    _ = cmd.Parameters.AddWithValue("@ts", incomingTs);
+                    _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }
 
                 // 9. v2 Annotations (LWW by updated_at; validate JSON)
@@ -2331,9 +2322,11 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     if (string.IsNullOrWhiteSpace(ann.EntityType) ||
                         string.IsNullOrWhiteSpace(ann.EntityId) ||
                         string.IsNullOrWhiteSpace(ann.Namespace))
+                    {
                         continue;
+                    }
 
-                    var payload = string.IsNullOrWhiteSpace(ann.JsonPayload) ? "{}" : ann.JsonPayload;
+                    string payload = string.IsNullOrWhiteSpace(ann.JsonPayload) ? "{}" : ann.JsonPayload;
                     if (!IsValidJson(payload))
                         continue;
 
@@ -2345,12 +2338,12 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                             updated_at = excluded.updated_at
                         WHERE excluded.updated_at >= annotations.updated_at;
                         """);
-                    cmd.Parameters.AddWithValue("@entity_type", ann.EntityType);
-                    cmd.Parameters.AddWithValue("@entity_id", ann.EntityId);
-                    cmd.Parameters.AddWithValue("@ns", ann.Namespace);
-                    cmd.Parameters.AddWithValue("@json_payload", payload);
-                    cmd.Parameters.AddWithValue("@updated_at", Math.Max(0L, ann.UpdatedAt.ToUnixTimeMilliseconds()));
-                    await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                    _ = cmd.Parameters.AddWithValue("@entity_type", ann.EntityType);
+                    _ = cmd.Parameters.AddWithValue("@entity_id", ann.EntityId);
+                    _ = cmd.Parameters.AddWithValue("@ns", ann.Namespace);
+                    _ = cmd.Parameters.AddWithValue("@json_payload", payload);
+                    _ = cmd.Parameters.AddWithValue("@updated_at", Math.Max(0L, ann.UpdatedAt.ToUnixTimeMilliseconds()));
+                    _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }
             }
         }, ct).ConfigureAwait(false);
@@ -2358,7 +2351,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
 
     // --- Thread Rollup ---
 
-    private static async Task RecalculateThreadRollupAsync(
+    static async Task RecalculateThreadRollupAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         string threadId,
@@ -2381,7 +2374,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
 
         using (var cmd = CreateCmd(conn, tx, selectSql))
         {
-            cmd.Parameters.AddWithValue("@thread_id", threadId);
+            _ = cmd.Parameters.AddWithValue("@thread_id", threadId);
             using var reader = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
             while (await reader.ReadAsync(ct).ConfigureAwait(false))
             {
@@ -2395,15 +2388,15 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 if (reader.GetInt64(3) == 0) unread++;
                 if (reader.GetInt64(4) != 0) starred = true;
                 if (reader.GetInt64(5) != 0) hasAttachments = true;
-                foreach (var lbl in DeserializeStrings(reader.GetString(6)))
+                foreach (string lbl in DeserializeStrings(reader.GetString(6)))
                 {
                     if (!string.IsNullOrWhiteSpace(lbl))
-                        labelSet.Add(lbl);
+                        _ = labelSet.Add(lbl);
                 }
             }
         }
 
-        var updateSql = count == 0
+        string updateSql = count == 0
             ? """
               UPDATE threads SET
                   message_count = 0, unread_count = 0, is_starred = 0, has_attachments = 0
@@ -2422,27 +2415,27 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
               WHERE id = @id;
               """;
         using var upd = CreateCmd(conn, tx, updateSql);
-        upd.Parameters.AddWithValue("@id", threadId);
+        _ = upd.Parameters.AddWithValue("@id", threadId);
         if (count > 0)
         {
-            upd.Parameters.AddWithValue("@subject", latestSubject ?? string.Empty);
-            upd.Parameters.AddWithValue("@snippet", latestSnippet ?? string.Empty);
-            upd.Parameters.AddWithValue("@message_count", count);
-            upd.Parameters.AddWithValue("@unread_count", unread);
-            upd.Parameters.AddWithValue("@is_starred", starred ? 1 : 0);
-            upd.Parameters.AddWithValue("@has_attachments", hasAttachments ? 1 : 0);
-            upd.Parameters.AddWithValue("@last_message_at", lastDate);
-            upd.Parameters.AddWithValue("@labels_json", SerializeStrings(labelSet.ToArray()));
+            _ = upd.Parameters.AddWithValue("@subject", latestSubject ?? string.Empty);
+            _ = upd.Parameters.AddWithValue("@snippet", latestSnippet ?? string.Empty);
+            _ = upd.Parameters.AddWithValue("@message_count", count);
+            _ = upd.Parameters.AddWithValue("@unread_count", unread);
+            _ = upd.Parameters.AddWithValue("@is_starred", starred ? 1 : 0);
+            _ = upd.Parameters.AddWithValue("@has_attachments", hasAttachments ? 1 : 0);
+            _ = upd.Parameters.AddWithValue("@last_message_at", lastDate);
+            _ = upd.Parameters.AddWithValue("@labels_json", SerializeStrings([.. labelSet]));
         }
-        await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        _ = await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
     // --- Core Execution Helpers ---
 
-    private async Task<T> ReadAsync<T>(Func<SqliteConnection, CancellationToken, Task<T>> action, CancellationToken ct)
+    async Task<T> ReadAsync<T>(Func<SqliteConnection, CancellationToken, Task<T>> action, CancellationToken ct)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(disposed, this);
+        await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var conn = await EnsureOpenLockedAsync(ct).ConfigureAwait(false);
@@ -2450,14 +2443,14 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         }
         finally
         {
-            _gate.Release();
+            _ = gate.Release();
         }
     }
 
-    private async Task WriteAsync(Func<SqliteConnection, SqliteTransaction, CancellationToken, Task> action, CancellationToken ct)
+    async Task WriteAsync(Func<SqliteConnection, SqliteTransaction, CancellationToken, Task> action, CancellationToken ct)
     {
-        ObjectDisposedException.ThrowIf(_disposed, this);
-        await _gate.WaitAsync(ct).ConfigureAwait(false);
+        ObjectDisposedException.ThrowIf(disposed, this);
+        await gate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             var conn = await EnsureOpenLockedAsync(ct).ConfigureAwait(false);
@@ -2467,12 +2460,12 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         }
         finally
         {
-            _gate.Release();
+            _ = gate.Release();
         }
         RaiseDataChanged();
     }
 
-    private static SqliteCommand CreateCmd(SqliteConnection conn, SqliteTransaction? tx, string sql)
+    static SqliteCommand CreateCmd(SqliteConnection conn, SqliteTransaction? tx, string sql)
     {
         var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
@@ -2480,35 +2473,35 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         return cmd;
     }
 
-    private static async Task ExecAsync(SqliteConnection conn, SqliteTransaction? tx, string sql, CancellationToken ct)
+    static async Task ExecAsync(SqliteConnection conn, SqliteTransaction? tx, string sql, CancellationToken ct)
     {
         using var cmd = CreateCmd(conn, tx, sql);
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        _ = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    private static object DbVal(string? value) => value is null ? DBNull.Value : value;
-    private static string? ReadOptString(SqliteDataReader r, int ordinal) => r.IsDBNull(ordinal) ? null : r.GetString(ordinal);
+    static object DbVal(string? value) => value is null ? DBNull.Value : value;
+    static string? ReadOptString(SqliteDataReader r, int ordinal) => r.IsDBNull(ordinal) ? null : r.GetString(ordinal);
 
-    private static string SerializeStrings(IReadOnlyList<string> values)
+    static string SerializeStrings(IReadOnlyList<string> values)
         => JsonSerializer.Serialize(values, DataJsonContext.Default.IReadOnlyListString);
 
-    private static IReadOnlyList<string> DeserializeStrings(string json)
+    static IReadOnlyList<string> DeserializeStrings(string json)
         => string.IsNullOrWhiteSpace(json)
             ? []
             : JsonSerializer.Deserialize(json, DataJsonContext.Default.IReadOnlyListString) ?? [];
 
-    private static string NormalizeDomain(string domain) => domain.Trim().TrimStart('@').ToLowerInvariant();
+    static string NormalizeDomain(string domain) => domain.Trim().TrimStart('@').ToLowerInvariant();
 
-    private static string NormalizeBlockedValue(string kind, string value)
+    static string NormalizeBlockedValue(string kind, string value)
     {
-        var trimmed = value.Trim().ToLowerInvariant();
+        string trimmed = value.Trim().ToLowerInvariant();
         return kind == "domain" ? trimmed.TrimStart('@') : trimmed;
     }
 
-    private static string NormalizeAllowValue(string kind, string value)
+    static string NormalizeAllowValue(string kind, string value)
         => kind == "sender" ? value.Trim().ToLowerInvariant() : value.Trim();
 
-    private static void ValidateJson(string payload)
+    static void ValidateJson(string payload)
     {
         try
         {
@@ -2520,7 +2513,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         }
     }
 
-    private static bool IsValidJson(string payload)
+    static bool IsValidJson(string payload)
     {
         try
         {
@@ -2533,9 +2526,9 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         }
     }
 
-    private static AccountRecord ReadAccount(SqliteDataReader r)
+    static AccountRecord ReadAccount(SqliteDataReader r)
     {
-        var email = r.GetString(1);
+        string email = r.GetString(1);
         return new AccountRecord(
             r.GetString(0),
             email,
@@ -2555,7 +2548,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             ReadOptString(r, 15));
     }
 
-    private static MessageRecord ReadMessage(SqliteDataReader r) => new(
+    static MessageRecord ReadMessage(SqliteDataReader r) => new(
         r.GetString(0),
         r.GetString(1),
         r.GetString(2),
@@ -2576,7 +2569,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         (int)r.GetInt64(18),
         ReadOptString(r, 19));
 
-    private static ThreadRecord ReadThread(SqliteDataReader r) => new(
+    static ThreadRecord ReadThread(SqliteDataReader r) => new(
         r.GetString(0),
         r.GetString(1),
         r.GetString(2),
@@ -2588,7 +2581,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(8)),
         DeserializeStrings(r.GetString(9)));
 
-    private static DraftRecord ReadDraft(SqliteDataReader r) => new(
+    static DraftRecord ReadDraft(SqliteDataReader r) => new(
         r.GetString(0),
         r.GetString(1),
         ReadOptString(r, 2),
@@ -2604,7 +2597,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(12)),
         r.IsDBNull(13) ? null : DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(13)));
 
-    private static ScamAssessmentRecord ReadScamAssessment(SqliteDataReader r) => new(
+    static ScamAssessmentRecord ReadScamAssessment(SqliteDataReader r) => new(
         r.GetString(0),
         r.GetString(1),
         r.GetString(2),
@@ -2616,7 +2609,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         r.IsDBNull(8) ? null : JsonSerializer.Deserialize(r.GetString(8), DataJsonContext.Default.DomainIntelRecord),
         r.IsDBNull(9) ? null : DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(9)));
 
-    private static SpecRevisionRecord ReadSpecRevision(SqliteDataReader r) => new(
+    static SpecRevisionRecord ReadSpecRevision(SqliteDataReader r) => new(
         r.GetString(0),
         r.GetString(1),
         r.GetString(2),
@@ -2625,38 +2618,38 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         DateTimeOffset.FromUnixTimeMilliseconds(r.GetInt64(5)),
         r.GetInt64(6) != 0);
 
-    private static void BindOutboxOp(SqliteCommand cmd, OutboxOpRecord op)
+    static void BindOutboxOp(SqliteCommand cmd, OutboxOpRecord op)
     {
-        cmd.Parameters.AddWithValue("@id", op.Id);
-        cmd.Parameters.AddWithValue("@account_id", op.AccountId);
-        cmd.Parameters.AddWithValue("@kind", op.Kind);
-        cmd.Parameters.AddWithValue("@payload_json", op.PayloadJson);
-        cmd.Parameters.AddWithValue("@status", op.Status);
-        cmd.Parameters.AddWithValue("@attempts", op.Attempts);
-        cmd.Parameters.AddWithValue("@last_error", DbVal(op.LastError));
-        cmd.Parameters.AddWithValue("@created_at", op.CreatedAt.ToUnixTimeMilliseconds());
-        cmd.Parameters.AddWithValue("@updated_at", op.UpdatedAt.ToUnixTimeMilliseconds());
-        cmd.Parameters.AddWithValue("@next_attempt_at", op.NextAttemptAt.HasValue ? op.NextAttemptAt.Value.ToUnixTimeMilliseconds() : DBNull.Value);
+        _ = cmd.Parameters.AddWithValue("@id", op.Id);
+        _ = cmd.Parameters.AddWithValue("@account_id", op.AccountId);
+        _ = cmd.Parameters.AddWithValue("@kind", op.Kind);
+        _ = cmd.Parameters.AddWithValue("@payload_json", op.PayloadJson);
+        _ = cmd.Parameters.AddWithValue("@status", op.Status);
+        _ = cmd.Parameters.AddWithValue("@attempts", op.Attempts);
+        _ = cmd.Parameters.AddWithValue("@last_error", DbVal(op.LastError));
+        _ = cmd.Parameters.AddWithValue("@created_at", op.CreatedAt.ToUnixTimeMilliseconds());
+        _ = cmd.Parameters.AddWithValue("@updated_at", op.UpdatedAt.ToUnixTimeMilliseconds());
+        _ = cmd.Parameters.AddWithValue("@next_attempt_at", op.NextAttemptAt.HasValue ? op.NextAttemptAt.Value.ToUnixTimeMilliseconds() : DBNull.Value);
     }
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _connection?.Dispose();
-        _connection = null;
-        _gate.Dispose();
+        if (disposed) return;
+        disposed = true;
+        connection?.Dispose();
+        connection = null;
+        gate.Dispose();
     }
 
     public async ValueTask DisposeAsync()
     {
-        if (_disposed) return;
-        _disposed = true;
-        if (_connection is not null)
+        if (disposed) return;
+        disposed = true;
+        if (connection is not null)
         {
-            await _connection.DisposeAsync().ConfigureAwait(false);
-            _connection = null;
+            await connection.DisposeAsync().ConfigureAwait(false);
+            connection = null;
         }
-        _gate.Dispose();
+        gate.Dispose();
     }
 }

@@ -11,47 +11,34 @@ public interface IScheduledJobExecutor
     Task ExecuteAsync(ScheduledJobRecord job, CancellationToken ct = default);
 }
 
-public sealed class LoggingScheduledJobExecutor : IScheduledJobExecutor
+public sealed class LoggingScheduledJobExecutor(ILogger<LoggingScheduledJobExecutor> logger) : IScheduledJobExecutor
 {
-    private readonly ILogger<LoggingScheduledJobExecutor> _logger;
-
-    public LoggingScheduledJobExecutor(ILogger<LoggingScheduledJobExecutor> logger)
-    {
-        _logger = logger;
-    }
+    readonly ILogger<LoggingScheduledJobExecutor> logger = logger;
 
     public Task ExecuteAsync(ScheduledJobRecord job, CancellationToken ct = default)
     {
         // Privacy invariant: never log payload_json contents.
-        _logger.LogInformation("Executed scheduled job {JobId} (kind={Kind}, run_at={RunAt})", job.Id, job.Kind, job.RunAt);
+        if (this.logger.IsEnabled(LogLevel.Information))
+            this.logger.LogInformation("Executed scheduled job {JobId} (kind={Kind}, run_at={RunAt})", job.Id, job.Kind, job.RunAt);
         return Task.CompletedTask;
     }
 }
 
-public sealed class BackgroundAutomationService : BackgroundService
+public sealed class BackgroundAutomationService(
+    IPhase4Store store,
+    IScheduledJobExecutor executor,
+    TimeProvider timeProvider,
+    ILogger<BackgroundAutomationService> logger,
+    TimeSpan? pollInterval = null) : BackgroundService
 {
-    private const int DefaultBatchSize = 50;
-    private static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(30);
+    const int DefaultBatchSize = 50;
+    static readonly TimeSpan DefaultPollInterval = TimeSpan.FromSeconds(30);
 
-    private readonly IPhase4Store _store;
-    private readonly IScheduledJobExecutor _executor;
-    private readonly TimeProvider _timeProvider;
-    private readonly ILogger<BackgroundAutomationService> _logger;
-    private readonly TimeSpan _pollInterval;
-
-    public BackgroundAutomationService(
-        IPhase4Store store,
-        IScheduledJobExecutor executor,
-        TimeProvider timeProvider,
-        ILogger<BackgroundAutomationService> logger,
-        TimeSpan? pollInterval = null)
-    {
-        _store = store;
-        _executor = executor;
-        _timeProvider = timeProvider;
-        _logger = logger;
-        _pollInterval = pollInterval is { } pi && pi > TimeSpan.Zero ? pi : DefaultPollInterval;
-    }
+    readonly IPhase4Store store = store;
+    readonly IScheduledJobExecutor executor = executor;
+    readonly TimeProvider timeProvider = timeProvider;
+    readonly ILogger<BackgroundAutomationService> logger = logger;
+    readonly TimeSpan pollInterval = pollInterval is { } pi && pi > TimeSpan.Zero ? pi : DefaultPollInterval;
 
     public static bool TryParseCron(string? expression, out CronExpression? parsed)
     {
@@ -59,19 +46,16 @@ public sealed class BackgroundAutomationService : BackgroundService
         if (string.IsNullOrWhiteSpace(expression))
             return false;
 
-        var trimmed = expression.Trim();
-        var fields = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string trimmed = expression.Trim();
+        string[] fields = trimmed.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var format = fields.Length == 6 ? CronFormat.IncludeSeconds : CronFormat.Standard;
         return CronExpression.TryParse(trimmed, format, out parsed);
     }
 
-    public static DateTimeOffset? GetNextCronOccurrence(string expression, DateTimeOffset fromUtc)
-    {
-        if (!TryParseCron(expression, out var parsed) || parsed is null)
-            return null;
-
-        return parsed.GetNextOccurrence(fromUtc.ToUniversalTime(), TimeZoneInfo.Utc, inclusive: false);
-    }
+    public static DateTimeOffset? GetNextCronOccurrence(string expression, DateTimeOffset fromUtc) =>
+        !TryParseCron(expression, out var parsed) || parsed is null
+            ? null
+            : parsed.GetNextOccurrence(fromUtc.ToUniversalTime(), TimeZoneInfo.Utc, inclusive: false);
 
     public async Task<int> EnqueueDueCronRulesOnceAsync(
         DateTimeOffset windowStart,
@@ -83,8 +67,8 @@ public sealed class BackgroundAutomationService : BackgroundService
         if (endUtc <= startUtc)
             return 0;
 
-        var automations = await _store.ListEnabledServerAutomationsAsync(ct);
-        var enqueued = 0;
+        var automations = await this.store.ListEnabledServerAutomationsAsync(ct);
+        int enqueued = 0;
 
         foreach (var automation in automations)
         {
@@ -95,7 +79,7 @@ public sealed class BackgroundAutomationService : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning("Skipping invalid automation spec for user {UserId} ({ErrorType})",
+                this.logger.LogWarning("Skipping invalid automation spec for user {UserId} ({ErrorType})",
                     automation.UserId, ex.GetType().Name);
                 continue;
             }
@@ -115,8 +99,8 @@ public sealed class BackgroundAutomationService : BackgroundService
                 if (next is not { } runAt || runAt > endUtc)
                     continue;
 
-                var payload = JsonSerializer.Serialize(new { rule_id = rule.Id, rule_name = rule.Name });
-                if (await _store.TryCreateCronDigestJobIfAbsentAsync(automation.UserId, runAt, rule.Id, payload, endUtc, ct))
+                string payload = JsonSerializer.Serialize(new { rule_id = rule.Id, rule_name = rule.Name });
+                if (await this.store.TryCreateCronDigestJobIfAbsentAsync(automation.UserId, runAt, rule.Id, payload, endUtc, ct))
                     enqueued++;
             }
         }
@@ -126,17 +110,17 @@ public sealed class BackgroundAutomationService : BackgroundService
 
     public async Task<int> ProcessDueJobsOnceAsync(CancellationToken ct = default)
     {
-        var now = _timeProvider.GetUtcNow();
-        var jobs = await _store.ClaimDueJobsAsync(now, DefaultBatchSize, ct);
-        var processed = 0;
+        var now = this.timeProvider.GetUtcNow();
+        var jobs = await this.store.ClaimDueJobsAsync(now, DefaultBatchSize, ct);
+        int processed = 0;
 
         foreach (var job in jobs)
         {
             ct.ThrowIfCancellationRequested();
             try
             {
-                await _executor.ExecuteAsync(job, ct);
-                await _store.CompleteJobAsync(job.Id, _timeProvider.GetUtcNow(), ct);
+                await this.executor.ExecuteAsync(job, ct);
+                await this.store.CompleteJobAsync(job.Id, this.timeProvider.GetUtcNow(), ct);
                 processed++;
             }
             catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -145,10 +129,10 @@ public sealed class BackgroundAutomationService : BackgroundService
             }
             catch (Exception ex)
             {
-                var safeErr = $"{ex.GetType().Name}: {ex.Message}";
-                _logger.LogError("Scheduled job {JobId} (kind={Kind}) failed: {ErrorType}",
+                string safeErr = $"{ex.GetType().Name}: {ex.Message}";
+                this.logger.LogError("Scheduled job {JobId} (kind={Kind}) failed: {ErrorType}",
                     job.Id, job.Kind, ex.GetType().Name);
-                await _store.FailJobAsync(job.Id, safeErr, _timeProvider.GetUtcNow(), ct);
+                await this.store.FailJobAsync(job.Id, safeErr, this.timeProvider.GetUtcNow(), ct);
                 processed++;
             }
         }
@@ -158,8 +142,8 @@ public sealed class BackgroundAutomationService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(_pollInterval);
-        var lastCronCheck = _timeProvider.GetUtcNow();
+        using var timer = new PeriodicTimer(this.pollInterval);
+        var lastCronCheck = this.timeProvider.GetUtcNow();
 
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -168,11 +152,11 @@ public sealed class BackgroundAutomationService : BackgroundService
                 if (!await timer.WaitForNextTickAsync(stoppingToken))
                     break;
 
-                var now = _timeProvider.GetUtcNow();
-                await EnqueueDueCronRulesOnceAsync(lastCronCheck, now, stoppingToken);
+                var now = this.timeProvider.GetUtcNow();
+                _ = await EnqueueDueCronRulesOnceAsync(lastCronCheck, now, stoppingToken);
                 lastCronCheck = now;
 
-                await ProcessDueJobsOnceAsync(stoppingToken);
+                _ = await ProcessDueJobsOnceAsync(stoppingToken);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -180,7 +164,7 @@ public sealed class BackgroundAutomationService : BackgroundService
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Background automation loop error.");
+                this.logger.LogError(ex, "Background automation loop error.");
             }
         }
     }

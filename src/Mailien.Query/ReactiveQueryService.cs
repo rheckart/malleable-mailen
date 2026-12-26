@@ -11,22 +11,22 @@ namespace Mailien.Query;
 [JsonSerializable(typeof(IReadOnlyList<EmailAddress>))]
 [JsonSerializable(typeof(IReadOnlyList<AttachmentRecord>))]
 [JsonSerializable(typeof(IReadOnlyList<string>))]
-internal sealed partial class QueryJsonContext : JsonSerializerContext
+sealed partial class QueryJsonContext : JsonSerializerContext
 {
 }
 
 public sealed class ReactiveQueryService : IQueryEngine, IDisposable
 {
-    private readonly LocalDbStore _store;
-    private bool _disposed;
+    readonly LocalDbStore store;
+    bool disposed;
 
     public event Action? QueryInvalidated;
 
     public ReactiveQueryService(LocalDbStore store)
     {
         ArgumentNullException.ThrowIfNull(store);
-        _store = store;
-        _store.DataChanged += OnDataChanged;
+        this.store = store;
+        this.store.DataChanged += OnDataChanged;
     }
 
     public async Task<IReadOnlyList<ThreadRecord>> QueryThreadsAsync(
@@ -36,7 +36,7 @@ public sealed class ReactiveQueryService : IQueryEngine, IDisposable
         CancellationToken ct = default)
     {
         var compiled = SqliteQueryCompiler.CompileThreads(query, limit, offset);
-        return await _store.ExecuteReadAsync(async (conn, token) =>
+        return await store.ExecuteReadAsync(async (conn, token) =>
         {
             using var cmd = Bind(conn, compiled);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
@@ -66,7 +66,7 @@ public sealed class ReactiveQueryService : IQueryEngine, IDisposable
         CancellationToken ct = default)
     {
         var compiled = SqliteQueryCompiler.CompileMessages(query, limit, offset);
-        return await _store.ExecuteReadAsync(async (conn, token) =>
+        return await store.ExecuteReadAsync(async (conn, token) =>
         {
             using var cmd = Bind(conn, compiled);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
@@ -104,7 +104,7 @@ public sealed class ReactiveQueryService : IQueryEngine, IDisposable
         CancellationToken ct = default)
     {
         var compiled = SqliteQueryCompiler.CompileAnnotations(@namespace, query, limit);
-        return await _store.ExecuteReadAsync(async (conn, token) =>
+        return await store.ExecuteReadAsync(async (conn, token) =>
         {
             using var cmd = Bind(conn, compiled);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
@@ -122,26 +122,26 @@ public sealed class ReactiveQueryService : IQueryEngine, IDisposable
         }, ct).ConfigureAwait(false);
     }
 
-    private static SqliteCommand Bind(SqliteConnection conn, CompiledSqlQuery compiled)
+    static SqliteCommand Bind(SqliteConnection conn, CompiledSqlQuery compiled)
     {
         var cmd = conn.CreateCommand();
         cmd.CommandText = compiled.Sql;
         foreach (var (name, value) in compiled.Parameters)
-            cmd.Parameters.AddWithValue(name, value);
+            _ = cmd.Parameters.AddWithValue(name, value);
         return cmd;
     }
 
-    private static IReadOnlyList<string> DeserializeStrings(string json) =>
+    static IReadOnlyList<string> DeserializeStrings(string json) =>
         string.IsNullOrWhiteSpace(json)
             ? []
             : JsonSerializer.Deserialize(json, QueryJsonContext.Default.IReadOnlyListString) ?? [];
 
-    private void OnDataChanged() => QueryInvalidated?.Invoke();
+    void OnDataChanged() => QueryInvalidated?.Invoke();
 
     public void Dispose()
     {
-        if (_disposed) return;
-        _disposed = true;
-        _store.DataChanged -= OnDataChanged;
+        if (disposed) return;
+        disposed = true;
+        store.DataChanged -= OnDataChanged;
     }
 }

@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Mailien.Crypto;
 using Mailien.Data;
@@ -19,7 +18,7 @@ public sealed class WorkspaceSpecPersistenceTests
     [Fact]
     public async Task WorkspaceStateService_PersistsEditsPackSwitchUndoRedoAndRestoreAcrossColdRestart()
     {
-        var dbPath = Path.Combine(Path.GetTempPath(), $"mailien-spec-test-{Guid.NewGuid():N}.db");
+        string dbPath = Path.Combine(Path.GetTempPath(), $"mailien-spec-test-{Guid.NewGuid():N}.db");
         try
         {
             string defaultName;
@@ -86,19 +85,17 @@ public sealed class WorkspaceSpecPersistenceTests
             }
 
             // 6. Simulate cold restart with brand-new LocalDbStore and WorkspaceStateService
-            await using (var restartedStore = new LocalDbStore(dbPath))
-            {
-                var restartedState = new WorkspaceStateService(localStore: restartedStore);
-                await restartedState.LoadPersistedRevisionsAsync();
+            await using var restartedStore = new LocalDbStore(dbPath);
+            var restartedState = new WorkspaceStateService(localStore: restartedStore);
+            await restartedState.LoadPersistedRevisionsAsync();
 
-                Assert.Equal(4, restartedState.History.Count);
-                Assert.Equal(1, restartedState.HistoryIndex);
-                Assert.Equal("Custom YAML v2", restartedState.ActiveSpec.Metadata.Name);
-                Assert.Equal(rev0Id, restartedState.History[0].RevisionId);
-                Assert.Equal(rev1Id, restartedState.History[1].RevisionId);
-                Assert.True(restartedState.CanUndo);
-                Assert.True(restartedState.CanRedo);
-            }
+            Assert.Equal(4, restartedState.History.Count);
+            Assert.Equal(1, restartedState.HistoryIndex);
+            Assert.Equal("Custom YAML v2", restartedState.ActiveSpec.Metadata.Name);
+            Assert.Equal(rev0Id, restartedState.History[0].RevisionId);
+            Assert.Equal(rev1Id, restartedState.History[1].RevisionId);
+            Assert.True(restartedState.CanUndo);
+            Assert.True(restartedState.CanRedo);
         }
         finally
         {
@@ -114,7 +111,7 @@ public sealed class WorkspaceSpecPersistenceTests
         await using var store = new LocalDbStore(":memory:");
         var state = new WorkspaceStateService(localStore: store);
         await state.LoadPersistedRevisionsAsync();
-        var validName = state.ActiveSpec.Metadata.Name;
+        string validName = state.ActiveSpec.Metadata.Name;
 
         // Inject a newer corrupt revision as active directly in SQLite.
         await store.AddSpecRevisionAsync(new SpecRevisionRecord(
@@ -137,7 +134,7 @@ public sealed class WorkspaceSpecPersistenceTests
     public void WorkspaceStateService_OpenSculptorWithPrompt_HandoffWorks()
     {
         var state = new WorkspaceStateService();
-        var changes = 0;
+        int changes = 0;
         state.Changed += () => changes++;
 
         var thread = new UiThreadSummary(
@@ -162,7 +159,7 @@ public sealed class WorkspaceSpecPersistenceTests
         Assert.NotNull(state.ContextMenu);
         Assert.False(state.IsSculptorOpen);
 
-        var before = changes;
+        int before = changes;
         state.OpenSculptorWithPrompt("  Highlight urgent outage threads  ");
         Assert.True(state.IsSculptorOpen);
         Assert.Null(state.ContextMenu);
@@ -179,7 +176,7 @@ public sealed class WorkspaceSpecPersistenceTests
     {
         // Without ILocalStore
         var withoutStore = new ServiceCollection();
-        withoutStore.AddMailienUiServices();
+        _ = withoutStore.AddMailienUiServices();
         using (var sp = withoutStore.BuildServiceProvider())
         using (var scope = sp.CreateScope())
         {
@@ -191,14 +188,14 @@ public sealed class WorkspaceSpecPersistenceTests
         // With ILocalStore
         await using var store = new LocalDbStore(":memory:");
         var withStore = new ServiceCollection();
-        withStore.AddSingleton<ILocalStore>(store);
-        withStore.AddMailienUiServices();
+        _ = withStore.AddSingleton<ILocalStore>(store);
+        _ = withStore.AddMailienUiServices();
         using (var sp = withStore.BuildServiceProvider())
         using (var scope = sp.CreateScope())
         {
             var ws = scope.ServiceProvider.GetRequiredService<WorkspaceStateService>();
             await ws.LoadPersistedRevisionsAsync();
-            Assert.Single(await store.ListSpecRevisionsAsync(limit: 10));
+            _ = Assert.Single(await store.ListSpecRevisionsAsync(limit: 10));
         }
     }
 
@@ -230,7 +227,7 @@ public sealed class WorkspaceSpecPersistenceTests
         Assert.True(statusA.Ok, statusA.Message);
         Assert.True(statusA.Configured);
         Assert.True(statusA.LastSeq >= 1);
-        Assert.NotNull(statusA.LastSyncedAt);
+        _ = Assert.NotNull(statusA.LastSyncedAt);
         Assert.Equal("Device A Cloud Spec", statusA.ActiveSpecName);
         Assert.True(statusA.SpecRevisionCount >= 2);
         Assert.Equal($"Bearer {authToken}", server.LastAuthorizationHeader);
@@ -240,14 +237,14 @@ public sealed class WorkspaceSpecPersistenceTests
         AssertNoSecretsInSettings(settingsA, passphrase, authToken, userId);
 
         // Server must only see opaque encrypted payload (no plaintext spec name or secrets).
-        var serverDump = server.DumpRawPayloads();
+        string serverDump = server.DumpRawPayloads();
         Assert.NotEmpty(serverDump);
         Assert.DoesNotContain("Device A Cloud Spec", serverDump, StringComparison.Ordinal);
         Assert.DoesNotContain(passphrase, serverDump, StringComparison.Ordinal);
         Assert.DoesNotContain(authToken, serverDump, StringComparison.Ordinal);
 
         // Device B starts fresh with the same KDF salt provisioned in its secret store.
-        var saltB64 = await secretsA.GetAsync(DesktopCloudSyncService.SecretKdfSalt);
+        string? saltB64 = await secretsA.GetAsync(DesktopCloudSyncService.SecretKdfSalt);
         Assert.False(string.IsNullOrWhiteSpace(saltB64));
         Assert.DoesNotContain(saltB64!, string.Join('\n', settingsA.Values), StringComparison.Ordinal);
 
@@ -285,7 +282,7 @@ public sealed class WorkspaceSpecPersistenceTests
         Assert.False(string.IsNullOrWhiteSpace(statusC.Message));
     }
 
-    private static void AssertNoSecretsInSettings(
+    static void AssertNoSecretsInSettings(
         IReadOnlyDictionary<string, string> settings,
         string passphrase,
         string authToken,
@@ -302,7 +299,7 @@ public sealed class WorkspaceSpecPersistenceTests
         }
     }
 
-    private static void TryDeleteFile(string path)
+    static void TryDeleteFile(string path)
     {
         try
         {
@@ -315,22 +312,22 @@ public sealed class WorkspaceSpecPersistenceTests
         }
     }
 
-    private sealed class MockCloudSyncServer : HttpMessageHandler
+    sealed class MockCloudSyncServer : HttpMessageHandler
     {
-        private readonly object _gate = new();
-        private long _latestSeq;
-        private short _keyVersion = 1;
-        private string _kdfSaltB64 = string.Empty;
-        private object? _snapshot;
-        private readonly List<(long Seq, object Dto)> _deltas = [];
+        readonly Lock gate = new();
+        long latestSeq;
+        short keyVersion = 1;
+        string kdfSaltB64 = string.Empty;
+        object? snapshot;
+        readonly List<(long Seq, object Dto)> deltas = [];
 
         public string? LastAuthorizationHeader { get; private set; }
 
         public string DumpRawPayloads()
         {
-            lock (_gate)
+            lock (gate)
             {
-                return JsonSerializer.Serialize(new { snapshot = _snapshot, deltas = _deltas.Select(d => d.Dto).ToArray() });
+                return JsonSerializer.Serialize(new { snapshot, deltas = deltas.Select(d => d.Dto).ToArray() });
             }
         }
 
@@ -340,26 +337,25 @@ public sealed class WorkspaceSpecPersistenceTests
 
             if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath == "/v1/sync")
             {
-                var query = request.RequestUri.Query;
-                var sinceSeq = ParseQueryLong(query, "since_seq");
-                var includeSnapshot = query.Contains("include_snapshot=true", StringComparison.OrdinalIgnoreCase);
+                string query = request.RequestUri.Query;
+                long sinceSeq = ParseQueryLong(query, "since_seq");
+                bool includeSnapshot = query.Contains("include_snapshot=true", StringComparison.OrdinalIgnoreCase);
 
-                lock (_gate)
+                lock (gate)
                 {
-                    var deltas = _deltas
+                    object[] deltas = [.. this.deltas
                         .Where(d => d.Seq > sinceSeq)
                         .OrderBy(d => d.Seq)
-                        .Select(d => d.Dto)
-                        .ToArray();
+                        .Select(d => d.Dto)];
 
                     return new HttpResponseMessage(HttpStatusCode.OK)
                     {
                         Content = JsonContent.Create(new
                         {
-                            latest_seq = _latestSeq,
-                            key_version = _keyVersion,
-                            kdf_salt_b64 = _kdfSaltB64,
-                            snapshot = includeSnapshot ? _snapshot : null,
+                            latest_seq = latestSeq,
+                            key_version = this.keyVersion,
+                            kdf_salt_b64 = kdfSaltB64,
+                            snapshot = includeSnapshot ? snapshot : null,
                             deltas
                         })
                     };
@@ -368,48 +364,48 @@ public sealed class WorkspaceSpecPersistenceTests
 
             if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/v1/sync")
             {
-                var raw = await request.Content!.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                string raw = await request.Content!.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(raw);
                 var root = doc.RootElement;
-                var kind = root.GetProperty("kind").GetString()!;
-                var baseSeq = root.GetProperty("base_seq").GetInt64();
-                var schemaVersion = root.GetProperty("schema_version").GetInt16();
-                var keyVersion = root.GetProperty("key_version").GetInt16();
-                var saltB64 = root.GetProperty("kdf_salt_b64").GetString()!;
-                var alg = root.GetProperty("alg").GetString()!;
-                var nonceB64 = root.GetProperty("nonce_b64").GetString()!;
-                var ciphertextB64 = root.GetProperty("ciphertext_b64").GetString()!;
-                var deviceId = root.GetProperty("device_id").GetString()!;
-                var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+                string kind = root.GetProperty("kind").GetString()!;
+                long baseSeq = root.GetProperty("base_seq").GetInt64();
+                short schemaVersion = root.GetProperty("schema_version").GetInt16();
+                short keyVersion = root.GetProperty("key_version").GetInt16();
+                string saltB64 = root.GetProperty("kdf_salt_b64").GetString()!;
+                string alg = root.GetProperty("alg").GetString()!;
+                string nonceB64 = root.GetProperty("nonce_b64").GetString()!;
+                string ciphertextB64 = root.GetProperty("ciphertext_b64").GetString()!;
+                string deviceId = root.GetProperty("device_id").GetString()!;
+                long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
-                lock (_gate)
+                lock (gate)
                 {
-                    if (baseSeq != _latestSeq)
+                    if (baseSeq != latestSeq)
                     {
-                        var missed = _deltas.Where(d => d.Seq > baseSeq).OrderBy(d => d.Seq).Select(d => d.Dto).ToArray();
+                        object[] missed = [.. this.deltas.Where(d => d.Seq > baseSeq).OrderBy(d => d.Seq).Select(d => d.Dto)];
                         return new HttpResponseMessage(HttpStatusCode.Conflict)
                         {
                             Content = JsonContent.Create(new
                             {
                                 error = new { code = "sync_conflict", message = "behind" },
-                                latest_seq = _latestSeq,
-                                key_version = _keyVersion,
-                                kdf_salt_b64 = _kdfSaltB64,
-                                snapshot = _snapshot,
+                                latest_seq = latestSeq,
+                                key_version = this.keyVersion,
+                                kdf_salt_b64 = kdfSaltB64,
+                                snapshot,
                                 deltas = missed
                             })
                         };
                     }
 
-                    _latestSeq++;
-                    _keyVersion = keyVersion;
-                    _kdfSaltB64 = saltB64;
+                    latestSeq++;
+                    this.keyVersion = keyVersion;
+                    kdfSaltB64 = saltB64;
 
                     if (string.Equals(kind, "snapshot", StringComparison.OrdinalIgnoreCase))
                     {
-                        _snapshot = new
+                        snapshot = new
                         {
-                            seq = _latestSeq,
+                            seq = latestSeq,
                             schema_version = schemaVersion,
                             key_version = keyVersion,
                             alg,
@@ -420,9 +416,9 @@ public sealed class WorkspaceSpecPersistenceTests
                     }
                     else
                     {
-                        _deltas.Add((_latestSeq, new
+                        this.deltas.Add((latestSeq, new
                         {
-                            seq = _latestSeq,
+                            seq = latestSeq,
                             device_id = deviceId,
                             schema_version = schemaVersion,
                             key_version = keyVersion,
@@ -437,7 +433,7 @@ public sealed class WorkspaceSpecPersistenceTests
                     {
                         Content = JsonContent.Create(new
                         {
-                            new_seq = _latestSeq,
+                            new_seq = latestSeq,
                             needs_compaction = false
                         })
                     };
@@ -447,16 +443,16 @@ public sealed class WorkspaceSpecPersistenceTests
             return new HttpResponseMessage(HttpStatusCode.NotFound);
         }
 
-        private static long ParseQueryLong(string query, string key)
+        static long ParseQueryLong(string query, string key)
         {
-            var trimmed = query.TrimStart('?');
-            foreach (var part in trimmed.Split('&', StringSplitOptions.RemoveEmptyEntries))
+            string trimmed = query.TrimStart('?');
+            foreach (string part in trimmed.Split('&', StringSplitOptions.RemoveEmptyEntries))
             {
-                var eq = part.IndexOf('=');
+                int eq = part.IndexOf('=');
                 if (eq <= 0)
                     continue;
                 if (string.Equals(part[..eq], key, StringComparison.OrdinalIgnoreCase) &&
-                    long.TryParse(part[(eq + 1)..], out var parsed))
+                    long.TryParse(part[(eq + 1)..], out long parsed))
                 {
                     return parsed;
                 }

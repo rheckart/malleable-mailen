@@ -3,7 +3,7 @@ using static Mailien.Mcp.JsonRpcHelpers;
 
 namespace Mailien.Mcp;
 
-internal static class McpToolCatalog
+static class McpToolCatalog
 {
     public static readonly IReadOnlySet<string> CoreAndSculptingToolNames = new HashSet<string>(StringComparer.Ordinal)
     {
@@ -56,21 +56,19 @@ internal static class McpToolCatalog
 
     public static JsonArray BuildBuiltInTools()
     {
-        var tools = new JsonArray();
-
-        // 1. Accounts & Mailboxes
-        tools.Add(MakeToolDef(
+        var tools = new JsonArray
+        {
+            // 1. Accounts & Mailboxes
+            MakeToolDef(
             "list_accounts",
             "List all configured Mailien email accounts, their sync status, and sending identities/aliases.",
-            new JsonObject(), [], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            [], [], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "list_mailboxes",
             "List all mailboxes, system folders, and custom labels across accounts with total/unread counts and unified unread summary.",
             new JsonObject { ["account_id"] = PropStr("Optional account ID to filter mailboxes.") },
-            [], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "sync_mail",
             "Trigger a live sync from connected email servers (and optionally calendars and contacts).",
             new JsonObject
@@ -82,10 +80,10 @@ internal static class McpToolCatalog
                 ["wait"] = PropBool("Wait for mail sync to finish before returning (default true)."),
                 ["timeout_seconds"] = PropInt("Max seconds to wait for sync (default 25, max 60).")
             },
-            [], readOnly: false, destructive: false, idempotent: true, openWorld: true));
+            [], readOnly: false, destructive: false, idempotent: true, openWorld: true),
 
-        // 2. Reading & Searching Email
-        tools.Add(MakeToolDef(
+            // 2. Reading & Searching Email
+            MakeToolDef(
             "list_threads",
             "List email conversation threads from a folder, label, or unified view with optional unread/starred filter and search query.",
             new JsonObject
@@ -98,9 +96,8 @@ internal static class McpToolCatalog
                 ["limit"] = PropInt("Maximum threads to return (default 25, max 200)."),
                 ["offset"] = PropInt("Pagination offset (default 0).")
             },
-            [], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "search_emails",
             "Search emails across accounts using full-text search and structured filters (sender, recipient, subject, label, date range, attachments, unread/starred).",
             new JsonObject
@@ -120,9 +117,8 @@ internal static class McpToolCatalog
                 ["limit"] = PropInt("Maximum results (default 25, max 200)."),
                 ["offset"] = PropInt("Pagination offset (default 0).")
             },
-            [], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "get_thread",
             "Read a full email conversation thread and all of its messages in chronological order.",
             new JsonObject
@@ -132,9 +128,8 @@ internal static class McpToolCatalog
                 ["max_body_chars"] = PropInt("Max characters per message body (default 50000; 0 for unlimited)."),
                 ["mark_as_read"] = PropBool("Mark the thread as read after fetching (default false).")
             },
-            ["thread_id"], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            ["thread_id"], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "get_message",
             "Read a single email message by ID, including headers, body, labels, and attachments.",
             new JsonObject
@@ -143,9 +138,8 @@ internal static class McpToolCatalog
                 ["format"] = PropStr("Body format to return (default 'text').", "text", "html", "both"),
                 ["max_body_chars"] = PropInt("Max characters for message body (default 50000; 0 for unlimited).")
             },
-            ["message_id"], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            ["message_id"], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "download_attachment",
             "Download an email attachment to a local file path and optionally return text content for small text files.",
             new JsonObject
@@ -155,10 +149,10 @@ internal static class McpToolCatalog
                 ["dest_path"] = PropStr("Optional destination file path. Defaults to Mailien's attachment cache directory."),
                 ["include_text"] = PropBool("If true and UTF-8 text <= 256 KB, include text_content in the result (default false).")
             },
-            ["attachment_id"], readOnly: true, destructive: false, idempotent: true, openWorld: true));
+            ["attachment_id"], readOnly: true, destructive: false, idempotent: true, openWorld: true),
 
-        // 3. Organizing & Deleting Email
-        tools.Add(MakeToolDef(
+            // 3. Organizing & Deleting Email
+            MakeToolDef(
             "update_thread",
             "Apply an organization action to one or more threads: archive, trash, untrash, spam, purge, mark_read, mark_unread, star, unstar, add_label, or remove_label.",
             new JsonObject
@@ -171,9 +165,8 @@ internal static class McpToolCatalog
                 ["thread_ids"] = PropStrArray("Array of thread IDs for batch operations."),
                 ["label"] = PropStr("Label/mailbox name (required for add_label and remove_label).")
             },
-            ["action"], readOnly: false, destructive: true, idempotent: false, openWorld: true));
-
-        tools.Add(MakeToolDef(
+            ["action"], readOnly: false, destructive: true, idempotent: false, openWorld: true),
+            MakeToolDef(
             "delete_thread",
             "Move one or more threads to Trash (default), or permanently delete (purge) them when permanent=true and confirm_permanent=true.",
             new JsonObject
@@ -183,10 +176,10 @@ internal static class McpToolCatalog
                 ["permanent"] = PropBool("If true, permanently purge instead of moving to Trash (default false)."),
                 ["confirm_permanent"] = PropBool("Must be true when permanent=true to confirm irreversible deletion.")
             },
-            [], readOnly: false, destructive: true, idempotent: false, openWorld: true));
+            [], readOnly: false, destructive: true, idempotent: false, openWorld: true),
 
-        // 4. Composing, Replying, Forwarding & Drafts
-        tools.Add(MakeToolDef(
+            // 4. Composing, Replying, Forwarding & Drafts
+            MakeToolDef(
             "send_email",
             "Compose and immediately send a new email from a configured account/identity. Requires AllowSend policy.",
             new JsonObject
@@ -202,9 +195,8 @@ internal static class McpToolCatalog
                 ["from_email"] = PropStr("Optional sender email matching a configured identity."),
                 ["include_signature"] = PropBool("Append identity signature (default false).")
             },
-            ["subject"], readOnly: false, destructive: false, idempotent: false, openWorld: true));
-
-        tools.Add(MakeToolDef(
+            ["subject"], readOnly: false, destructive: false, idempotent: false, openWorld: true),
+            MakeToolDef(
             "reply_to_message",
             "Reply or Reply All to a specific message or thread. Sending immediately requires AllowSend policy; set as_draft=true to save a draft.",
             new JsonObject
@@ -223,9 +215,8 @@ internal static class McpToolCatalog
                 ["quote_original"] = PropBool("Include quoted original message below reply (default true)."),
                 ["as_draft"] = PropBool("Save as a draft instead of sending immediately (default false).")
             },
-            [], readOnly: false, destructive: false, idempotent: false, openWorld: true));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: false, destructive: false, idempotent: false, openWorld: true),
+            MakeToolDef(
             "forward_message",
             "Forward a message or thread to one or more recipients. Sending immediately requires AllowSend policy; set as_draft=true to save a draft.",
             new JsonObject
@@ -242,15 +233,13 @@ internal static class McpToolCatalog
                 ["from_email"] = PropStr("Optional sender email."),
                 ["as_draft"] = PropBool("Save as a draft instead of sending immediately (default false).")
             },
-            [], readOnly: false, destructive: false, idempotent: false, openWorld: true));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: false, destructive: false, idempotent: false, openWorld: true),
+            MakeToolDef(
             "list_drafts",
             "List all saved drafts, optionally filtered by account_id.",
             new JsonObject { ["account_id"] = PropStr("Optional account ID filter.") },
-            [], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "save_draft",
             "Create a new draft or update an existing draft.",
             new JsonObject
@@ -267,28 +256,25 @@ internal static class McpToolCatalog
                 ["reply_to_message_id"] = PropStr("Optional message ID this draft replies to."),
                 ["thread_id"] = PropStr("Optional thread ID to attach this draft to.")
             },
-            [], readOnly: false, destructive: false, idempotent: false, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: false, destructive: false, idempotent: false, openWorld: false),
+            MakeToolDef(
             "delete_draft",
             "Discard and delete a saved draft by draft_id.",
             new JsonObject { ["draft_id"] = PropStr("Draft ID from list_drafts or save_draft.") },
-            ["draft_id"], readOnly: false, destructive: true, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            ["draft_id"], readOnly: false, destructive: true, idempotent: true, openWorld: false),
+            MakeToolDef(
             "send_draft",
             "Send an existing saved draft by draft_id. Requires AllowSend policy.",
             new JsonObject { ["draft_id"] = PropStr("Draft ID from list_drafts or save_draft.") },
-            ["draft_id"], readOnly: false, destructive: false, idempotent: false, openWorld: true));
+            ["draft_id"], readOnly: false, destructive: false, idempotent: false, openWorld: true),
 
-        // 5. Calendar & Invites
-        tools.Add(MakeToolDef(
+            // 5. Calendar & Invites
+            MakeToolDef(
             "list_calendars",
             "List all synchronized calendars with visibility and read-only status.",
             new JsonObject { ["account_id"] = PropStr("Optional account ID filter.") },
-            [], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "list_calendar_events",
             "List calendar events within a date range.",
             new JsonObject
@@ -298,9 +284,8 @@ internal static class McpToolCatalog
                 ["calendar_id"] = PropStr("Optional calendar ID filter."),
                 ["only_visible"] = PropBool("Only include visible calendars (default false).")
             },
-            [], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "save_calendar_event",
             "Create a new calendar event or update an existing event.",
             new JsonObject
@@ -315,9 +300,8 @@ internal static class McpToolCatalog
                 ["all_day"] = PropBool("Whether this is an all-day event (default false)."),
                 ["attendees"] = PropRecipients("Optional attendee list.")
             },
-            ["title", "start_date"], readOnly: false, destructive: false, idempotent: false, openWorld: true));
-
-        tools.Add(MakeToolDef(
+            ["title", "start_date"], readOnly: false, destructive: false, idempotent: false, openWorld: true),
+            MakeToolDef(
             "delete_calendar_event",
             "Delete a calendar event locally and on the remote calendar server.",
             new JsonObject
@@ -325,9 +309,8 @@ internal static class McpToolCatalog
                 ["event_id"] = PropStr("Event ID to delete."),
                 ["calendar_id"] = PropStr("Optional calendar ID owning the event.")
             },
-            ["event_id"], readOnly: false, destructive: true, idempotent: true, openWorld: true));
-
-        tools.Add(MakeToolDef(
+            ["event_id"], readOnly: false, destructive: true, idempotent: true, openWorld: true),
+            MakeToolDef(
             "rsvp_invite",
             "Respond to an inline .ics calendar invitation on an email message (ACCEPTED, TENTATIVE, or DECLINED).",
             new JsonObject
@@ -335,16 +318,15 @@ internal static class McpToolCatalog
                 ["message_id"] = PropStr("Message ID containing the calendar invite."),
                 ["status"] = PropStr("RSVP status.", "ACCEPTED", "TENTATIVE", "DECLINED")
             },
-            ["message_id", "status"], readOnly: false, destructive: false, idempotent: true, openWorld: true));
+            ["message_id", "status"], readOnly: false, destructive: false, idempotent: true, openWorld: true),
 
-        // 6. Contacts
-        tools.Add(MakeToolDef(
+            // 6. Contacts
+            MakeToolDef(
             "list_address_books",
             "List all synchronized address books.",
             new JsonObject { ["account_id"] = PropStr("Optional account ID filter.") },
-            [], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "search_contacts",
             "Search synced contacts by name, email, or group.",
             new JsonObject
@@ -353,9 +335,8 @@ internal static class McpToolCatalog
                 ["address_book_id"] = PropStr("Optional address book ID filter."),
                 ["limit"] = PropInt("Maximum results (default 50, max 200).")
             },
-            [], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "save_contact",
             "Create a new contact or update an existing contact.",
             new JsonObject
@@ -367,9 +348,8 @@ internal static class McpToolCatalog
                 ["secondary_email"] = PropStr("Secondary email address."),
                 ["groups"] = PropStrArray("Optional contact groups.")
             },
-            [], readOnly: false, destructive: false, idempotent: false, openWorld: true));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: false, destructive: false, idempotent: false, openWorld: true),
+            MakeToolDef(
             "delete_contact",
             "Delete a contact locally and on the remote server.",
             new JsonObject
@@ -377,10 +357,10 @@ internal static class McpToolCatalog
                 ["contact_id"] = PropStr("Contact ID to delete."),
                 ["address_book_id"] = PropStr("Optional address book ID.")
             },
-            ["contact_id"], readOnly: false, destructive: true, idempotent: true, openWorld: true));
+            ["contact_id"], readOnly: false, destructive: true, idempotent: true, openWorld: true),
 
-        // 7. Scam Shield
-        tools.Add(MakeToolDef(
+            // 7. Scam Shield
+            MakeToolDef(
             "check_email_scam",
             "Run Mailien Scam Shield assessment on a thread or message.",
             new JsonObject
@@ -389,15 +369,13 @@ internal static class McpToolCatalog
                 ["message_id"] = PropStr("Specific message ID to check."),
                 ["use_ai"] = PropBool("Allow AI escalation via configured Scam Shield provider (default false).")
             },
-            [], readOnly: true, destructive: false, idempotent: true, openWorld: true));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: true, destructive: false, idempotent: true, openWorld: true),
+            MakeToolDef(
             "list_scam_alerts",
             "List messages currently flagged as suspicious or likely scam by Mailien Scam Shield.",
             new JsonObject { ["limit"] = PropInt("Maximum alerts to return (default 50, max 200).") },
-            [], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "block_scam_sender",
             "Block a sender email or domain cluster in Scam Shield and optionally move the thread to Spam.",
             new JsonObject
@@ -409,9 +387,8 @@ internal static class McpToolCatalog
                 ["mark_as_spam"] = PropBool("Mark thread as scam/spam (default true)."),
                 ["reason"] = PropStr("Optional reason stored on the blocklist entry.")
             },
-            [], readOnly: false, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            [], readOnly: false, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "unblock_scam_sender",
             "Remove a sender email or domain from the Scam Shield blocklist.",
             new JsonObject
@@ -419,29 +396,26 @@ internal static class McpToolCatalog
                 ["value"] = PropStr("Blocked email address or domain to remove."),
                 ["kind"] = PropStr("Optional block type ('sender' or 'domain'); inferred from '@' if omitted.", "sender", "domain")
             },
-            ["value"], readOnly: false, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            ["value"], readOnly: false, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "list_blocked_senders",
             "List all senders and domains currently blocked by Mailien Scam Shield.",
-            new JsonObject(), [], readOnly: true, destructive: false, idempotent: true, openWorld: false));
+            [], [], readOnly: true, destructive: false, idempotent: true, openWorld: false),
 
-        // 8. Malleable Spec Sculpting Tools
-        tools.Add(MakeToolDef(
+            // 8. Malleable Spec Sculpting Tools
+            MakeToolDef(
             "list_components",
             "List all registered Mailien UI components, allowed props, layout types, events, rule actions, and theme options.",
-            new JsonObject(), [], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            [], [], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "validate_workspace_spec",
             "Validate a WorkspaceSpec YAML string for schema correctness and Roslyn sandbox security/capabilities.",
             new JsonObject
             {
                 ["spec_yaml"] = PropStr("WorkspaceSpec YAML document to validate.")
             },
-            ["spec_yaml"], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            ["spec_yaml"], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "simulate_workspace_spec",
             "Dry-run a WorkspaceSpec YAML's rules and lenses against sample or local inbox emails using InboxSimulator.",
             new JsonObject
@@ -449,9 +423,8 @@ internal static class McpToolCatalog
                 ["spec_yaml"] = PropStr("WorkspaceSpec YAML document to simulate."),
                 ["limit"] = PropInt("Max local emails to simulate against when 'emails' is omitted (default 50, max 200).")
             },
-            ["spec_yaml"], readOnly: true, destructive: false, idempotent: true, openWorld: false));
-
-        tools.Add(MakeToolDef(
+            ["spec_yaml"], readOnly: true, destructive: false, idempotent: true, openWorld: false),
+            MakeToolDef(
             "propose_workspace_change",
             "Use WorkspaceSculptorService to propose a validated, sandbox-checked WorkspaceSpec YAML change from a natural-language prompt.",
             new JsonObject
@@ -461,7 +434,8 @@ internal static class McpToolCatalog
                 ["max_attempts"] = PropInt("Maximum self-repair attempts (default 3, max 5)."),
                 ["roslyn_diagnostics_hint"] = PropStrArray("Optional previous diagnostics to help repair a spec.")
             },
-            ["prompt"], readOnly: true, destructive: false, idempotent: false, openWorld: true));
+            ["prompt"], readOnly: true, destructive: false, idempotent: false, openWorld: true)
+        };
 
         return tools;
     }

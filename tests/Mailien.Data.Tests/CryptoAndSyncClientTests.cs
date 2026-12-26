@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -11,10 +10,10 @@ namespace Mailien.Data.Tests;
 
 public sealed class CryptoAndSyncClientTests
 {
-    private static readonly DateTimeOffset T0 = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000);
-    private static readonly string TestUserId = "11111111-2222-3333-4444-555555555555";
+    static readonly DateTimeOffset T0 = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000);
+    static readonly string TestUserId = "11111111-2222-3333-4444-555555555555";
 
-    private static SyncableStateSnapshot SampleSnapshot(string theme, DateTimeOffset ts, string packSlug = "dev-triage") => new()
+    static SyncableStateSnapshot SampleSnapshot(string theme, DateTimeOffset ts, string packSlug = "dev-triage") => new()
     {
         SchemaVersion = SyncableStateSnapshot.SchemaVersionV2,
         ExportedAtMs = ts.ToUnixTimeMilliseconds(),
@@ -30,14 +29,14 @@ public sealed class CryptoAndSyncClientTests
         WorkspaceSpecs = [new SpecRevisionRecord("rev-1", "name: demo", "sha1", "user", "init", ts, IsActive: true)],
         InstalledPacks = [new SyncedPackRef(packSlug, "1.0.0", "sha-p", true, ts)],
         Keymaps = new Dictionary<string, string> { ["archive"] = "e" },
-        Annotations = [new AnnotationRecord("message", "m1", "receipt", """{"amount": 42}""", ts)]
+        Annotations = [new AnnotationRecord("message", "m1", "receipt", /*lang=json,strict*/ """{"amount": 42}""", ts)]
     };
 
     [Fact]
     public void RecoveryKey_GenerationAndCrockfordNormalization()
     {
-        var key = CloudCrypto.GenerateRecoveryKey();
-        var groups = key.Split('-');
+        string key = CloudCrypto.GenerateRecoveryKey();
+        string[] groups = key.Split('-');
         Assert.Equal(6, groups.Length);
         Assert.All(groups, g => Assert.Equal(5, g.Length));
         Assert.DoesNotContain('I', key);
@@ -46,8 +45,8 @@ public sealed class CryptoAndSyncClientTests
         Assert.DoesNotContain('U', key);
 
         // Forgiving normalization: lowercase, spaces, no hyphens, O->0, I/L->1.
-        var canonical = "01234-56789-ABCDE-FGHJK-MNPQR-STVWX";
-        var messy = "o1234  i6789 lbcde-fghjk mnpqr stvwx";
+        string canonical = "01234-56789-ABCDE-FGHJK-MNPQR-STVWX";
+        string messy = "o1234  i6789 lbcde-fghjk mnpqr stvwx";
         Assert.Equal("01234-16789-1BCDE-FGHJK-MNPQR-STVWX", CloudCrypto.NormalizeRecoveryKeyOrPassphrase(messy));
         Assert.Equal(canonical, CloudCrypto.NormalizeRecoveryKeyOrPassphrase(canonical.ToLowerInvariant().Replace("-", " ")));
 
@@ -58,22 +57,22 @@ public sealed class CryptoAndSyncClientTests
     [Fact]
     public void KeyDerivation_AadAndDefaultParams()
     {
-        var salt = CloudCrypto.GenerateSalt();
+        byte[] salt = CloudCrypto.GenerateSalt();
         Assert.Equal(16, salt.Length);
 
-        var key1 = CloudCrypto.DeriveMasterKey("01234-56789-ABCDE-FGHJK-MNPQR-STVWX", salt, KdfParams.FastForTests);
-        var key2 = CloudCrypto.DeriveMasterKey("oI234 56789 abcde-fghjk mnpqr stvwx", salt, KdfParams.FastForTests);
+        byte[] key1 = CloudCrypto.DeriveMasterKey("01234-56789-ABCDE-FGHJK-MNPQR-STVWX", salt, KdfParams.FastForTests);
+        byte[] key2 = CloudCrypto.DeriveMasterKey("oI234 56789 abcde-fghjk mnpqr stvwx", salt, KdfParams.FastForTests);
         // O->0 and I->1 match!
         Assert.Equal(key1, key2);
         Assert.Equal(32, key1.Length);
 
-        var encKey1 = CloudCrypto.DeriveEncryptionKey(key1);
-        var encKey2 = CloudCrypto.DeriveEncryptionKey(key2, Encoding.UTF8.GetBytes("mailien-sync-enc-v1"));
+        byte[] encKey1 = CloudCrypto.DeriveEncryptionKey(key1);
+        byte[] encKey2 = CloudCrypto.DeriveEncryptionKey(key2, Encoding.UTF8.GetBytes("mailien-sync-enc-v1"));
         Assert.Equal(encKey1, encKey2);
         Assert.Equal(32, encKey1.Length);
 
         // Verify default 64 MiB Argon2id parameters execute cleanly once.
-        var defaultMsk = CloudCrypto.DeriveMasterKey("passphrase", salt, KdfParams.Default);
+        byte[] defaultMsk = CloudCrypto.DeriveMasterKey("passphrase", salt, KdfParams.Default);
         Assert.Equal(32, defaultMsk.Length);
 
         Assert.Equal(
@@ -84,8 +83,8 @@ public sealed class CryptoAndSyncClientTests
     [Fact]
     public void SyncPayload_RoundTripTamperAndWrongAadDetection()
     {
-        var salt = CloudCrypto.GenerateSalt();
-        var msk = CloudCrypto.DeriveMasterKey("my recovery passphrase", salt, KdfParams.FastForTests);
+        byte[] salt = CloudCrypto.GenerateSalt();
+        byte[] msk = CloudCrypto.DeriveMasterKey("my recovery passphrase", salt, KdfParams.FastForTests);
         var snap = SampleSnapshot("dark", T0);
 
         var (nonce, ct) = CloudCrypto.EncryptSyncPayload(msk, snap, TestUserId, 2, 1, "delta");
@@ -99,62 +98,62 @@ public sealed class CryptoAndSyncClientTests
         Assert.Equal("dev-triage", Assert.Single(dec.InstalledPacks).Slug);
         Assert.Equal("rev-1", Assert.Single(dec.WorkspaceSpecs).Id);
         Assert.Equal("e", dec.Keymaps["archive"]);
-        Assert.Equal("""{"amount": 42}""", Assert.Single(dec.Annotations).JsonPayload);
+        Assert.Equal(/*lang=json,strict*/ """{"amount": 42}""", Assert.Single(dec.Annotations).JsonPayload);
 
         // Tampered ciphertext rejected.
-        var badCt = (byte[])ct.Clone();
+        byte[] badCt = (byte[])ct.Clone();
         badCt[0] ^= 0x01;
-        Assert.Throws<CryptographicException>(() =>
+        _ = Assert.Throws<CryptographicException>(() =>
             CloudCrypto.DecryptSyncPayload(msk, nonce, badCt, TestUserId, 2, 1, "delta"));
 
         // Tampered nonce rejected.
-        var badNonce = (byte[])nonce.Clone();
+        byte[] badNonce = (byte[])nonce.Clone();
         badNonce[^1] ^= 0x80;
-        Assert.Throws<CryptographicException>(() =>
+        _ = Assert.Throws<CryptographicException>(() =>
             CloudCrypto.DecryptSyncPayload(msk, badNonce, ct, TestUserId, 2, 1, "delta"));
 
         // Wrong AAD components all rejected.
-        Assert.Throws<CryptographicException>(() => CloudCrypto.DecryptSyncPayload(msk, nonce, ct, "other-user", 2, 1, "delta"));
-        Assert.Throws<CryptographicException>(() => CloudCrypto.DecryptSyncPayload(msk, nonce, ct, TestUserId, 1, 1, "delta"));
-        Assert.Throws<CryptographicException>(() => CloudCrypto.DecryptSyncPayload(msk, nonce, ct, TestUserId, 2, 2, "delta"));
-        Assert.Throws<CryptographicException>(() => CloudCrypto.DecryptSyncPayload(msk, nonce, ct, TestUserId, 2, 1, "snapshot"));
+        _ = Assert.Throws<CryptographicException>(() => CloudCrypto.DecryptSyncPayload(msk, nonce, ct, "other-user", 2, 1, "delta"));
+        _ = Assert.Throws<CryptographicException>(() => CloudCrypto.DecryptSyncPayload(msk, nonce, ct, TestUserId, 1, 1, "delta"));
+        _ = Assert.Throws<CryptographicException>(() => CloudCrypto.DecryptSyncPayload(msk, nonce, ct, TestUserId, 2, 2, "delta"));
+        _ = Assert.Throws<CryptographicException>(() => CloudCrypto.DecryptSyncPayload(msk, nonce, ct, TestUserId, 2, 1, "snapshot"));
     }
 
     [Fact]
     public void GzipDecompress_RejectsDecompressionBomb()
     {
-        var bombPlain = new byte[2 * 1024 * 1024]; // 2 MiB of zeros compresses tiny
-        var gz = CloudCrypto.GzipCompress(bombPlain);
+        byte[] bombPlain = new byte[2 * 1024 * 1024]; // 2 MiB of zeros compresses tiny
+        byte[] gz = CloudCrypto.GzipCompress(bombPlain);
         Assert.True(gz.Length < 10_000);
 
-        Assert.Throws<InvalidDataException>(() => CloudCrypto.GzipDecompress(gz, maxBytes: 64 * 1024));
+        _ = Assert.Throws<InvalidDataException>(() => CloudCrypto.GzipDecompress(gz, maxBytes: 64 * 1024));
 
-        var msk = CloudCrypto.DeriveMasterKey("pw", CloudCrypto.GenerateSalt(), KdfParams.FastForTests);
+        byte[] msk = CloudCrypto.DeriveMasterKey("pw", CloudCrypto.GenerateSalt(), KdfParams.FastForTests);
         var (nonce, ct) = CloudCrypto.EncryptSyncPayloadJson(msk, bombPlain, TestUserId, 2, 1, "delta");
-        Assert.Throws<InvalidDataException>(() =>
+        _ = Assert.Throws<InvalidDataException>(() =>
             CloudCrypto.DecryptSyncPayloadJson(msk, nonce, ct, TestUserId, 2, 1, "delta", maxDecompressedBytes: 64 * 1024));
     }
 
     [Fact]
     public async Task CloudSyncClient_PullPushConflictMergeRetryAndCompaction()
     {
-        var salt = CloudCrypto.GenerateSalt();
-        var msk = CloudCrypto.DeriveMasterKey("sync-test-secret", salt, KdfParams.FastForTests);
+        byte[] salt = CloudCrypto.GenerateSalt();
+        byte[] msk = CloudCrypto.DeriveMasterKey("sync-test-secret", salt, KdfParams.FastForTests);
         var deviceA = Guid.NewGuid();
         var deviceB = Guid.NewGuid();
         var remoteDelta = SampleSnapshot("dark", T0.AddMinutes(5), packSlug: "finance-receipts");
         var (remoteNonce, remoteCt) = CloudCrypto.EncryptSyncPayload(msk, remoteDelta, TestUserId, 2, 1, "delta");
 
         var requests = new List<(HttpMethod Method, string Path, JsonElement? Body)>();
-        var postCall = 0;
+        int postCall = 0;
 
         using var handler = new StubHttpMessageHandler(async req =>
         {
             JsonElement? body = null;
             if (req.Content is not null)
             {
-                var raw = await req.Content.ReadAsStringAsync();
-                body = JsonDocument.Parse(raw).RootElement.Clone();
+                string raw = await req.Content.ReadAsStringAsync();
+                body = JsonElement.Parse(raw);
             }
             requests.Add((req.Method, req.RequestUri!.PathAndQuery, body));
 
@@ -222,10 +221,9 @@ public sealed class CryptoAndSyncClientTests
                 return JsonResponse(HttpStatusCode.OK, new { new_seq = 7, needs_compaction = false });
             }
 
-            if (req.Method == HttpMethod.Delete && req.RequestUri.AbsolutePath == "/v1/sync")
-                return new HttpResponseMessage(HttpStatusCode.NoContent);
-
-            return new HttpResponseMessage(HttpStatusCode.NotFound);
+            return req.Method == HttpMethod.Delete && req.RequestUri.AbsolutePath == "/v1/sync"
+                ? new HttpResponseMessage(HttpStatusCode.NoContent)
+                : new HttpResponseMessage(HttpStatusCode.NotFound);
         });
 
         using var http = new HttpClient(handler) { BaseAddress = new Uri("https://cloud.example.com") };
@@ -260,8 +258,8 @@ public sealed class CryptoAndSyncClientTests
         Assert.Equal(6, posts[2].Body!.Value.GetProperty("base_seq").GetInt64());
 
         // 3. Verify server-side ciphertext decrypts cleanly & contains no secret preference keys.
-        var snapNonce = Convert.FromBase64String(posts[2].Body!.Value.GetProperty("nonce_b64").GetString()!);
-        var snapCt = Convert.FromBase64String(posts[2].Body!.Value.GetProperty("ciphertext_b64").GetString()!);
+        byte[] snapNonce = Convert.FromBase64String(posts[2].Body!.Value.GetProperty("nonce_b64").GetString()!);
+        byte[] snapCt = Convert.FromBase64String(posts[2].Body!.Value.GetProperty("ciphertext_b64").GetString()!);
         var decryptedCompacted = CloudCrypto.DecryptSyncPayload(msk, snapNonce, snapCt, TestUserId, 2, 1, "snapshot");
         Assert.Equal(2, decryptedCompacted.InstalledPacks.Count);
         Assert.False(decryptedCompacted.Preferences.ContainsKey("openai_api_key"));
@@ -271,12 +269,12 @@ public sealed class CryptoAndSyncClientTests
         Assert.Contains(requests, r => r.Method == HttpMethod.Delete && r.Path == "/v1/sync");
     }
 
-    private static HttpResponseMessage JsonResponse(HttpStatusCode status, object payload) => new(status)
+    static HttpResponseMessage JsonResponse(HttpStatusCode status, object payload) => new(status)
     {
         Content = JsonContent.Create(payload)
     };
 
-    private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responder) : HttpMessageHandler
+    sealed class StubHttpMessageHandler(Func<HttpRequestMessage, Task<HttpResponseMessage>> responder) : HttpMessageHandler
     {
         protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
             => responder(request);

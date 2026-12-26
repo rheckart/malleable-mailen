@@ -1,4 +1,3 @@
-using System.Net.Http.Json;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
@@ -6,44 +5,42 @@ using Microsoft.Extensions.AI;
 
 namespace Mailien.AI;
 
-public sealed class AiUpstreamUnavailableException : Exception
+public sealed class AiUpstreamUnavailableException(string message, Exception? innerException = null) : Exception(message, innerException)
 {
-    public AiUpstreamUnavailableException(string message, Exception? innerException = null)
-        : base(message, innerException) { }
 }
 
 public sealed class GeminiChatClient : IChatClient
 {
-    private const int MaxUpstreamBytes = 1 << 20;
+    const int MaxUpstreamBytes = 1 << 20;
 
-    private readonly HttpClient _httpClient;
-    private readonly string _apiKey;
-    private readonly string _model;
-    private readonly string _baseUrl;
-    private readonly ChatClientMetadata _metadata;
+    readonly HttpClient httpClient;
+    readonly string apiKey;
+    readonly string model;
+    readonly string baseUrl;
+    readonly ChatClientMetadata metadata;
 
     public GeminiChatClient(HttpClient httpClient, string apiKey, string model, string baseUrl)
     {
-        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _apiKey = apiKey ?? throw new ArgumentNullException(nameof(apiKey));
-        _model = string.IsNullOrWhiteSpace(model) ? "gemini-2.5-flash" : model.Trim();
-        _baseUrl = NormalizeBaseUrl(baseUrl);
-        _metadata = new ChatClientMetadata("gemini", new Uri(_baseUrl), _model);
+        this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+        this.apiKey = apiKey ?? throw new ArgumentNullException(nameof(apiKey));
+        this.model = string.IsNullOrWhiteSpace(model) ? "gemini-2.5-flash" : model.Trim();
+        this.baseUrl = NormalizeBaseUrl(baseUrl);
+        metadata = new ChatClientMetadata("gemini", new Uri(this.baseUrl), this.model);
     }
 
     public static string NormalizeBaseUrl(string? rawBaseUrl)
     {
-        var fallback = "https://generativelanguage.googleapis.com/v1beta";
+        string fallback = "https://generativelanguage.googleapis.com/v1beta";
         if (string.IsNullOrWhiteSpace(rawBaseUrl))
             return fallback;
 
-        var trimmed = rawBaseUrl.Trim();
+        string trimmed = rawBaseUrl.Trim();
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri))
             return trimmed.TrimEnd('/');
 
         // Strip query string/fragment and accidental endpoint suffixes such as /interactions or /models/...
-        var path = uri.AbsolutePath.TrimEnd('/');
-        var modelsIdx = path.IndexOf("/models/", StringComparison.OrdinalIgnoreCase);
+        string path = uri.AbsolutePath.TrimEnd('/');
+        int modelsIdx = path.IndexOf("/models/", StringComparison.OrdinalIgnoreCase);
         if (modelsIdx >= 0)
             path = path[..modelsIdx];
         else if (path.EndsWith("/interactions", StringComparison.OrdinalIgnoreCase))
@@ -60,22 +57,22 @@ public sealed class GeminiChatClient : IChatClient
         ChatOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        var model = string.IsNullOrWhiteSpace(options?.ModelId) ? _model : options.ModelId!;
-        var endpoint = $"{_baseUrl}/models/{model}:generateContent";
+        string model = string.IsNullOrWhiteSpace(options?.ModelId) ? this.model : options.ModelId!;
+        string endpoint = $"{baseUrl}/models/{model}:generateContent";
 
         var systemParts = new List<object>();
         var contents = new List<object>();
 
         foreach (var msg in messages)
         {
-            var text = msg.Text ?? string.Empty;
+            string text = msg.Text ?? string.Empty;
             if (msg.Role == ChatRole.System)
             {
                 systemParts.Add(new { text });
             }
             else
             {
-                var role = msg.Role == ChatRole.Assistant ? "model" : "user";
+                string role = msg.Role == ChatRole.Assistant ? "model" : "user";
                 contents.Add(new
                 {
                     role,
@@ -99,7 +96,7 @@ public sealed class GeminiChatClient : IChatClient
         else if (model.StartsWith("gemini-3", StringComparison.OrdinalIgnoreCase) ||
                  model.StartsWith("gemini-4", StringComparison.OrdinalIgnoreCase))
         {
-            var level = model.Contains("flash", StringComparison.OrdinalIgnoreCase) ? "minimal" : "low";
+            string level = model.Contains("flash", StringComparison.OrdinalIgnoreCase) ? "minimal" : "low";
             generationConfig["thinkingConfig"] = new Dictionary<string, string> { ["thinkingLevel"] = level };
         }
 
@@ -115,13 +112,13 @@ public sealed class GeminiChatClient : IChatClient
         {
             Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
         };
-        req.Headers.TryAddWithoutValidation("x-goog-api-key", _apiKey);
+        _ = req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
 
-        using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        var body = await HttpReadHelper.ReadStringLimitedAsync(resp.Content, MaxUpstreamBytes, cancellationToken);
+        using var resp = await httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        string body = await HttpReadHelper.ReadStringLimitedAsync(resp.Content, MaxUpstreamBytes, cancellationToken);
         if (!resp.IsSuccessStatusCode)
         {
-            var detail = ExtractSafeErrorMessage(body, _apiKey);
+            string detail = ExtractSafeErrorMessage(body, apiKey);
             throw new HttpRequestException(string.IsNullOrWhiteSpace(detail)
                 ? $"Gemini returned HTTP {(int)resp.StatusCode}."
                 : $"Gemini returned HTTP {(int)resp.StatusCode}: {detail}");
@@ -142,9 +139,9 @@ public sealed class GeminiChatClient : IChatClient
         {
             if (!part.TryGetProperty("text", out var textEl) || textEl.ValueKind != JsonValueKind.String)
                 continue;
-            var txt = textEl.GetString() ?? string.Empty;
+            string txt = textEl.GetString() ?? string.Empty;
             fallbackText ??= txt;
-            var isThought = part.TryGetProperty("thought", out var thoughtEl) && thoughtEl.ValueKind == JsonValueKind.True;
+            bool isThought = part.TryGetProperty("thought", out var thoughtEl) && thoughtEl.ValueKind == JsonValueKind.True;
             if (!isThought)
             {
                 outText = txt;
@@ -185,11 +182,11 @@ public sealed class GeminiChatClient : IChatClient
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null) =>
-        serviceKey is null && serviceType == typeof(ChatClientMetadata) ? _metadata : null;
+        serviceKey is null && serviceType == typeof(ChatClientMetadata) ? metadata : null;
 
     public void Dispose() { }
 
-    private static string ExtractSafeErrorMessage(string body, string apiKey)
+    static string ExtractSafeErrorMessage(string body, string apiKey)
     {
         if (string.IsNullOrWhiteSpace(body))
             return string.Empty;
@@ -212,14 +209,14 @@ public sealed class GeminiChatClient : IChatClient
         if (string.IsNullOrWhiteSpace(msg))
             return string.Empty;
 
-        var sanitized = string.IsNullOrEmpty(apiKey)
+        string sanitized = string.IsNullOrEmpty(apiKey)
             ? msg
             : msg.Replace(apiKey, "[redacted]", StringComparison.Ordinal);
         return sanitized.Length > 240 ? sanitized[..240] : sanitized;
     }
 }
 
-internal static class HttpReadHelper
+static class HttpReadHelper
 {
     public static async Task<string> ReadStringLimitedAsync(
         HttpContent content,
@@ -228,7 +225,7 @@ internal static class HttpReadHelper
     {
         await using var stream = await content.ReadAsStreamAsync(cancellationToken);
         using var ms = new MemoryStream();
-        var buffer = new byte[8192];
+        byte[] buffer = new byte[8192];
         int read;
         while ((read = await stream.ReadAsync(buffer, cancellationToken)) > 0)
         {

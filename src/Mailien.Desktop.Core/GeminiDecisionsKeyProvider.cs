@@ -9,42 +9,42 @@ namespace Mailien.Desktop;
 /// </summary>
 public sealed class GeminiDecisionsKeyProvider
 {
-    private readonly Lock _lock = new();
-    private string? _dedicatedKey;
-    private string? _geminiAiKey;
+    readonly Lock syncLock = new();
+    string? dedicatedKey;
+    string? geminiAiKey;
 
     public void SetDedicatedKey(string? key)
     {
-        lock (_lock)
-            _dedicatedKey = string.IsNullOrWhiteSpace(key) ? null : key.Trim();
+        lock (syncLock)
+            dedicatedKey = string.IsNullOrWhiteSpace(key) ? null : key.Trim();
     }
 
     public void SetGeminiAiKey(string? key)
     {
-        lock (_lock)
-            _geminiAiKey = string.IsNullOrWhiteSpace(key) ? null : key.Trim();
+        lock (syncLock)
+            geminiAiKey = string.IsNullOrWhiteSpace(key) ? null : key.Trim();
     }
 
     public bool HasDedicatedKey
     {
         get
         {
-            lock (_lock)
-                return !string.IsNullOrEmpty(_dedicatedKey);
+            lock (syncLock)
+                return !string.IsNullOrEmpty(dedicatedKey);
         }
     }
 
     public string? GetEffectiveApiKey()
     {
-        lock (_lock)
+        lock (syncLock)
         {
-            if (!string.IsNullOrEmpty(_dedicatedKey))
-                return _dedicatedKey;
-            if (!string.IsNullOrEmpty(_geminiAiKey))
-                return _geminiAiKey;
+            if (!string.IsNullOrEmpty(dedicatedKey))
+                return dedicatedKey;
+            if (!string.IsNullOrEmpty(geminiAiKey))
+                return geminiAiKey;
         }
 
-        var env = Environment.GetEnvironmentVariable("GOOGLE_GEMINI_API_KEY");
+        string? env = Environment.GetEnvironmentVariable("GOOGLE_GEMINI_API_KEY");
         if (!string.IsNullOrWhiteSpace(env))
             return env.Trim();
 
@@ -54,11 +54,11 @@ public sealed class GeminiDecisionsKeyProvider
 
     public (bool HasDedicatedKey, bool HasEffectiveKey, string Source) GetStatus()
     {
-        lock (_lock)
+        lock (syncLock)
         {
-            if (!string.IsNullOrEmpty(_dedicatedKey))
+            if (!string.IsNullOrEmpty(dedicatedKey))
                 return (true, true, "dedicated");
-            if (!string.IsNullOrEmpty(_geminiAiKey))
+            if (!string.IsNullOrEmpty(geminiAiKey))
                 return (false, true, "gemini_ai");
         }
 

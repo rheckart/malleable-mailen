@@ -12,18 +12,16 @@ namespace Mailien.UI.Tests;
 
 public sealed class AiSculptorAndThemeTests : BunitContext
 {
-    private sealed class FakeChatClient : IChatClient
+    sealed class FakeChatClient(Func<IList<ChatMessage>, string> responder) : IChatClient
     {
-        private readonly Func<IList<ChatMessage>, string> _responder;
-
-        public FakeChatClient(Func<IList<ChatMessage>, string> responder) => _responder = responder;
+        readonly Func<IList<ChatMessage>, string> responder = responder;
 
         public Task<ChatResponse> GetResponseAsync(
             IEnumerable<ChatMessage> messages,
             ChatOptions? options = null,
             CancellationToken cancellationToken = default)
         {
-            var text = _responder(messages.ToList());
+            string text = this.responder([.. messages]);
             var response = new ChatResponse(new ChatMessage(ChatRole.Assistant, text))
             {
                 ModelId = "fake-sculptor-1"
@@ -47,14 +45,14 @@ public sealed class AiSculptorAndThemeTests : BunitContext
     [Fact]
     public void AiSculptorDrawerWidget_RunsDryRunSimulation_AndAppliesAndUndoesSpec()
     {
-        Services.AddMailienUiServices();
+        _ = Services.AddMailienUiServices();
         var tempState = new WorkspaceStateService();
-        var originalName = tempState.ActiveSpec.Metadata.Name;
+        string originalName = tempState.ActiveSpec.Metadata.Name;
 
         var proposedSpec = WorkspaceSpecCodec.DeserializeYaml(tempState.ActiveSpecYaml);
         proposedSpec.Metadata.Name = "Sculpted Workspace";
         // Remove the starter pack's time-of-day rule (after: "21:00") so the assertion is deterministic at any UTC hour.
-        proposedSpec.Rules.RemoveAll(r => r.Id == "quiet-evenings");
+        _ = proposedSpec.Rules.RemoveAll(r => r.Id == "quiet-evenings");
         proposedSpec.Rules.Add(new RuleSpec
         {
             Id = "tag-outages",
@@ -67,14 +65,14 @@ public sealed class AiSculptorAndThemeTests : BunitContext
         });
         if (!proposedSpec.DeclaredCapabilities.Contains("write:mail_state"))
             proposedSpec.DeclaredCapabilities.Add("write:mail_state");
-        var proposedYaml = WorkspaceSpecCodec.SerializeYaml(proposedSpec);
-        var payloadJson = JsonSerializer.Serialize(new
+        string proposedYaml = WorkspaceSpecCodec.SerializeYaml(proposedSpec);
+        string payloadJson = JsonSerializer.Serialize(new
         {
             spec_yaml = proposedYaml,
             diff_summary = "Renamed workspace and added outage tagging rule."
         });
 
-        Services.AddSingleton<IChatClient>(new FakeChatClient(_ => payloadJson));
+        _ = Services.AddSingleton<IChatClient>(new FakeChatClient(_ => payloadJson));
         var state = Services.GetRequiredService<WorkspaceStateService>();
 
         var cut = Render<AiSculptorDrawerWidget>();
@@ -179,7 +177,7 @@ public sealed class AiSculptorAndThemeTests : BunitContext
         };
 
         var dynamicCols = WidgetHelpers.ResolveKanbanColumns(dynamicProps, ["Outages", "GitHub", "Feed", "Follow Up"]);
-        Assert.Equal(["Inbox", "Unlabeled", "Outages", "GitHub", "Follow Up"], dynamicCols.Select(c => c.Title).ToArray());
+        Assert.Equal(["Inbox", "Unlabeled", "Outages", "GitHub", "Follow Up"], [.. dynamicCols.Select(c => c.Title)]);
         Assert.Equal("in:inbox unread:true", dynamicCols[0].Query);
         Assert.Equal("in:inbox -has:userlabels unread:true", dynamicCols[1].Query);
         Assert.Equal("label:Outages unread:true", dynamicCols[2].Query);
@@ -190,14 +188,14 @@ public sealed class AiSculptorAndThemeTests : BunitContext
             ["columns"] = new object[] { "Inbox", "Outages", "Follow Up", "label:GitHub" }
         };
         var shorthandCols = WidgetHelpers.ResolveKanbanColumns(shorthandProps, null);
-        Assert.Equal(["Inbox", "Outages", "Follow Up", "GitHub"], shorthandCols.Select(c => c.Title).ToArray());
-        Assert.Equal(["in:inbox", "label:Outages", "label:\"Follow Up\"", "label:GitHub"], shorthandCols.Select(c => c.Query).ToArray());
+        Assert.Equal(["Inbox", "Outages", "Follow Up", "GitHub"], [.. shorthandCols.Select(c => c.Title)]);
+        Assert.Equal(["in:inbox", "label:Outages", "label:\"Follow Up\"", "label:GitHub"], [.. shorthandCols.Select(c => c.Query)]);
     }
 
     [Fact]
     public void AiSculptorDrawerWidget_SendsMailboxLabels_AutoActivatesNewTweetDeckPerspective_AndSupportsUndoAndClose()
     {
-        Services.AddMailienUiServices();
+        _ = Services.AddMailienUiServices();
         var tempState = new WorkspaceStateService();
         var proposedSpec = WorkspaceSpecCodec.DeserializeYaml(tempState.ActiveSpecYaml);
         proposedSpec.Perspectives.Add(new PerspectiveSpec
@@ -225,20 +223,20 @@ public sealed class AiSculptorAndThemeTests : BunitContext
                 ]
             }
         });
-        var payloadJson = JsonSerializer.Serialize(new
+        string payloadJson = JsonSerializer.Serialize(new
         {
             spec_yaml = WorkspaceSpecCodec.SerializeYaml(proposedSpec),
             diff_summary = "Added TweetDeck-style Label Deck perspective."
         });
 
         IList<ChatMessage>? capturedMessages = null;
-        Services.AddSingleton<IChatClient>(new FakeChatClient(msgs =>
+        _ = Services.AddSingleton<IChatClient>(new FakeChatClient(msgs =>
         {
             capturedMessages = msgs;
             return payloadJson;
         }));
         var state = Services.GetRequiredService<WorkspaceStateService>();
-        var closed = false;
+        bool closed = false;
 
         var cut = Render<AiSculptorDrawerWidget>(p => p.Add(x => x.OnClose, () => closed = true));
         cut.Find("#mln-sculpt-prompt").Change("Give me a TweetDeck view with a swim lane per label");
@@ -247,8 +245,8 @@ public sealed class AiSculptorAndThemeTests : BunitContext
         cut.WaitForAssertion(() =>
         {
             Assert.NotNull(capturedMessages);
-            var systemMsg = capturedMessages!.First(m => m.Role == ChatRole.System).Text ?? string.Empty;
-            var userMsg = capturedMessages!.First(m => m.Role == ChatRole.User).Text ?? string.Empty;
+            string systemMsg = capturedMessages!.First(m => m.Role == ChatRole.System).Text ?? string.Empty;
+            string userMsg = capturedMessages!.First(m => m.Role == ChatRole.User).Text ?? string.Empty;
             Assert.Contains("source: labels", systemMsg, StringComparison.Ordinal);
             Assert.Contains("Outages", userMsg, StringComparison.Ordinal);
             Assert.Contains("GitHub", userMsg, StringComparison.Ordinal);

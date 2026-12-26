@@ -9,20 +9,25 @@ public sealed record OutboxMutationPayload(
     IReadOnlyList<MessageRecord> PreviousMessages,
     IReadOnlyList<ThreadRecord> PreviousThreads);
 
-public sealed record SyncEngineEventArgs(string AccountId, string Kind, string? Detail = null);
+public sealed class SyncEngineEventArgs(string accountId, string kind, string? detail = null) : EventArgs
+{
+    public string AccountId { get; } = accountId;
+    public string Kind { get; } = kind;
+    public string? Detail { get; } = detail;
+}
 
 public sealed class SyncEngine : ISyncEngine
 {
     public const int DefaultMaxAttempts = 5;
 
-    private readonly ILocalStore _store;
-    private readonly Dictionary<string, IMailProvider> _providers;
-    private readonly Dictionary<string, ICalendarProvider> _calendarProviders;
-    private readonly Dictionary<string, IContactsProvider> _contactsProviders;
-    private readonly ISecretStore? _secrets;
-    private readonly TimeProvider _time;
-    private readonly int _maxAttempts;
-    private readonly TimeSpan _baseRetryDelay;
+    readonly ILocalStore store;
+    readonly Dictionary<string, IMailProvider> providers;
+    readonly Dictionary<string, ICalendarProvider> calendarProviders;
+    readonly Dictionary<string, IContactsProvider> contactsProviders;
+    readonly ISecretStore? secrets;
+    readonly TimeProvider time;
+    readonly int maxAttempts;
+    readonly TimeSpan baseRetryDelay;
 
     public event EventHandler<SyncEngineEventArgs>? DataChanged;
     public event EventHandler<SyncEngineEventArgs>? SyncCompleted;
@@ -40,17 +45,17 @@ public sealed class SyncEngine : ISyncEngine
         IEnumerable<IContactsProvider>? contactsProviders = null,
         ISecretStore? secrets = null)
     {
-        _store = store ?? throw new ArgumentNullException(nameof(store));
+        this.store = store ?? throw new ArgumentNullException(nameof(store));
         ArgumentNullException.ThrowIfNull(providers);
-        _providers = providers.ToDictionary(p => p.ProviderKind, p => p, StringComparer.OrdinalIgnoreCase);
-        _calendarProviders = calendarProviders?.ToDictionary(p => p.ProviderKind, p => p, StringComparer.OrdinalIgnoreCase)
-            ?? new Dictionary<string, ICalendarProvider>(StringComparer.OrdinalIgnoreCase);
-        _contactsProviders = contactsProviders?.ToDictionary(p => p.ProviderKind, p => p, StringComparer.OrdinalIgnoreCase)
-            ?? new Dictionary<string, IContactsProvider>(StringComparer.OrdinalIgnoreCase);
-        _secrets = secrets;
-        _time = timeProvider ?? TimeProvider.System;
-        _maxAttempts = Math.Max(1, maxAttempts);
-        _baseRetryDelay = baseRetryDelay ?? TimeSpan.FromSeconds(15);
+        this.providers = providers.ToDictionary(p => p.ProviderKind, p => p, StringComparer.OrdinalIgnoreCase);
+        this.calendarProviders = calendarProviders?.ToDictionary(p => p.ProviderKind, p => p, StringComparer.OrdinalIgnoreCase)
+            ?? [with(StringComparer.OrdinalIgnoreCase)];
+        this.contactsProviders = contactsProviders?.ToDictionary(p => p.ProviderKind, p => p, StringComparer.OrdinalIgnoreCase)
+            ?? [with(StringComparer.OrdinalIgnoreCase)];
+        this.secrets = secrets;
+        time = timeProvider ?? TimeProvider.System;
+        this.maxAttempts = Math.Max(1, maxAttempts);
+        this.baseRetryDelay = baseRetryDelay ?? TimeSpan.FromSeconds(15);
     }
 
     public async Task<bool> HasProviderForAccountAsync(AccountRecord account, CancellationToken ct = default)
@@ -64,13 +69,13 @@ public sealed class SyncEngine : ISyncEngine
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
         ArgumentNullException.ThrowIfNull(request);
 
-        var account = await _store.GetAccountAsync(accountId, ct).ConfigureAwait(false)
+        var account = await store.GetAccountAsync(accountId, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Account '{accountId}' not found.");
 
         var provider = await TryResolveMailProviderAsync(account, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"No mail provider registered for kind '{account.Provider}'.");
 
-        var sentId = await provider.SendMessageAsync(account, request, ct).ConfigureAwait(false);
+        string sentId = await provider.SendMessageAsync(account, request, ct).ConfigureAwait(false);
         DataChanged?.Invoke(this, new SyncEngineEventArgs(accountId, "sent", sentId));
         return sentId;
     }
@@ -84,7 +89,7 @@ public sealed class SyncEngine : ISyncEngine
 
         try
         {
-            var ok = await provider.TestConnectionAsync(account, ct).ConfigureAwait(false);
+            bool ok = await provider.TestConnectionAsync(account, ct).ConfigureAwait(false);
             return ok
                 ? (true, $"Connected via {provider.ProviderKind} for {account.Email}.")
                 : (false, $"Connection test failed for {account.Email} ({provider.ProviderKind}).");
@@ -98,19 +103,19 @@ public sealed class SyncEngine : ISyncEngine
     public async Task<ProviderSyncResult> SyncAccountAsync(string accountId, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
-        var account = await _store.GetAccountAsync(accountId, ct).ConfigureAwait(false)
+        var account = await store.GetAccountAsync(accountId, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Account '{accountId}' not found.");
 
         var provider = await TryResolveMailProviderAsync(account, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"No mail provider registered for kind '{account.Provider}'.");
 
         // 1. Flush pending outbox ops first (best-effort) so optimistic local edits aren't clobbered.
-        var pendingOps = await _store.GetPendingOutboxOpsAsync(accountId, limit: 100, ct).ConfigureAwait(false);
+        var pendingOps = await store.GetPendingOutboxOpsAsync(accountId, limit: 100, ct).ConfigureAwait(false);
         if (pendingOps.Count > 0)
         {
             try
             {
-                await FlushOutboxAsync(accountId, ct).ConfigureAwait(false);
+                _ = await FlushOutboxAsync(accountId, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -119,23 +124,23 @@ public sealed class SyncEngine : ISyncEngine
         }
 
         // 2. Sync mail.
-        var cursor = await _store.GetSyncCursorAsync(accountId, "mail", ct).ConfigureAwait(false);
+        string? cursor = await store.GetSyncCursorAsync(accountId, "mail", ct).ConfigureAwait(false);
         try
         {
             var result = await provider.SyncAsync(account, cursor, ct).ConfigureAwait(false);
 
             if (result.Mailboxes.Count > 0)
-                await _store.UpsertMailboxesAsync(result.Mailboxes, ct).ConfigureAwait(false);
+                await store.UpsertMailboxesAsync(result.Mailboxes, ct).ConfigureAwait(false);
             if (result.Messages.Count > 0)
-                await _store.UpsertMessagesAsync(result.Messages, ct).ConfigureAwait(false);
+                await store.UpsertMessagesAsync(result.Messages, ct).ConfigureAwait(false);
             if (result.Threads.Count > 0)
-                await _store.UpsertThreadsAsync(result.Threads, ct).ConfigureAwait(false);
+                await store.UpsertThreadsAsync(result.Threads, ct).ConfigureAwait(false);
 
-            foreach (var delId in result.DeletedMessageIds)
-                await _store.DeleteMessageAsync(delId, ct).ConfigureAwait(false);
+            foreach (string delId in result.DeletedMessageIds)
+                await store.DeleteMessageAsync(delId, ct).ConfigureAwait(false);
 
             if (!string.IsNullOrWhiteSpace(result.NextCursor))
-                await _store.SetSyncCursorAsync(accountId, "mail", result.NextCursor, ct).ConfigureAwait(false);
+                await store.SetSyncCursorAsync(accountId, "mail", result.NextCursor, ct).ConfigureAwait(false);
 
             // 3. Best-effort identities / SendAs aliases sync.
             if (provider is FastmailJmapProvider jmap)
@@ -144,7 +149,7 @@ public sealed class SyncEngine : ISyncEngine
                 {
                     var identities = await jmap.GetIdentitiesAsync(account, ct).ConfigureAwait(false);
                     foreach (var identity in identities)
-                        await _store.UpsertIdentityAsync(identity, ct).ConfigureAwait(false);
+                        await store.UpsertIdentityAsync(identity, ct).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -157,7 +162,7 @@ public sealed class SyncEngine : ISyncEngine
                 {
                     var identities = await gmail.GetSendAsIdentitiesAsync(account, ct).ConfigureAwait(false);
                     foreach (var identity in identities)
-                        await _store.UpsertIdentityAsync(identity, ct).ConfigureAwait(false);
+                        await store.UpsertIdentityAsync(identity, ct).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -171,8 +176,8 @@ public sealed class SyncEngine : ISyncEngine
             {
                 try
                 {
-                    var calCursor = await _store.GetSyncCursorAsync(accountId, "calendar", ct).ConfigureAwait(false);
-                    var existingCalendars = (await _store.GetCalendarsAsync(accountId, ct).ConfigureAwait(false))
+                    string? calCursor = await store.GetSyncCursorAsync(accountId, "calendar", ct).ConfigureAwait(false);
+                    var existingCalendars = (await store.GetCalendarsAsync(accountId, ct).ConfigureAwait(false))
                         .ToDictionary(c => c.Id, StringComparer.Ordinal);
                     var calResult = await calProvider.SyncCalendarsAsync(account, calCursor, ct).ConfigureAwait(false);
                     foreach (var cal in calResult.Calendars)
@@ -180,14 +185,14 @@ public sealed class SyncEngine : ISyncEngine
                         var merged = existingCalendars.TryGetValue(cal.Id, out var existing)
                             ? cal with { IsVisible = existing.IsVisible }
                             : cal;
-                        await _store.UpsertCalendarAsync(merged, ct).ConfigureAwait(false);
+                        await store.UpsertCalendarAsync(merged, ct).ConfigureAwait(false);
                     }
                     if (calResult.Events.Count > 0)
-                        await _store.UpsertCalendarEventsAsync(calResult.Events, ct).ConfigureAwait(false);
-                    foreach (var delEventId in calResult.DeletedEventIds)
-                        await _store.DeleteCalendarEventAsync(delEventId, ct).ConfigureAwait(false);
+                        await store.UpsertCalendarEventsAsync(calResult.Events, ct).ConfigureAwait(false);
+                    foreach (string delEventId in calResult.DeletedEventIds)
+                        await store.DeleteCalendarEventAsync(delEventId, ct).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(calResult.NextCursor))
-                        await _store.SetSyncCursorAsync(accountId, "calendar", calResult.NextCursor, ct).ConfigureAwait(false);
+                        await store.SetSyncCursorAsync(accountId, "calendar", calResult.NextCursor, ct).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -201,16 +206,16 @@ public sealed class SyncEngine : ISyncEngine
             {
                 try
                 {
-                    var contactsCursor = await _store.GetSyncCursorAsync(accountId, "contacts", ct).ConfigureAwait(false);
+                    string? contactsCursor = await store.GetSyncCursorAsync(accountId, "contacts", ct).ConfigureAwait(false);
                     var contactsResult = await contactsProvider.SyncContactsAsync(account, contactsCursor, ct).ConfigureAwait(false);
                     foreach (var book in contactsResult.AddressBooks)
-                        await _store.UpsertAddressBookAsync(book, ct).ConfigureAwait(false);
+                        await store.UpsertAddressBookAsync(book, ct).ConfigureAwait(false);
                     if (contactsResult.Contacts.Count > 0)
-                        await _store.UpsertContactsAsync(contactsResult.Contacts, ct).ConfigureAwait(false);
-                    foreach (var delContactId in contactsResult.DeletedContactIds)
-                        await _store.DeleteContactAsync(delContactId, ct).ConfigureAwait(false);
+                        await store.UpsertContactsAsync(contactsResult.Contacts, ct).ConfigureAwait(false);
+                    foreach (string delContactId in contactsResult.DeletedContactIds)
+                        await store.DeleteContactAsync(delContactId, ct).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(contactsResult.NextCursor))
-                        await _store.SetSyncCursorAsync(accountId, "contacts", contactsResult.NextCursor, ct).ConfigureAwait(false);
+                        await store.SetSyncCursorAsync(accountId, "contacts", contactsResult.NextCursor, ct).ConfigureAwait(false);
                 }
                 catch (Exception ex) when (ex is not OperationCanceledException)
                 {
@@ -218,8 +223,8 @@ public sealed class SyncEngine : ISyncEngine
                 }
             }
 
-            var now = _time.GetUtcNow();
-            await _store.UpsertAccountAsync(account with { LastSyncedAt = now, LastError = null, UpdatedAt = now }, ct).ConfigureAwait(false);
+            var now = time.GetUtcNow();
+            await store.UpsertAccountAsync(account with { LastSyncedAt = now, LastError = null, UpdatedAt = now }, ct).ConfigureAwait(false);
 
             var evt = new SyncEngineEventArgs(accountId, "sync", $"Synced {result.Messages.Count} messages");
             SyncCompleted?.Invoke(this, evt);
@@ -228,8 +233,8 @@ public sealed class SyncEngine : ISyncEngine
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            var now = _time.GetUtcNow();
-            await _store.UpsertAccountAsync(account with { LastError = ex.Message, UpdatedAt = now }, ct).ConfigureAwait(false);
+            var now = time.GetUtcNow();
+            await store.UpsertAccountAsync(account with { LastError = ex.Message, UpdatedAt = now }, ct).ConfigureAwait(false);
             await LogErrorAsync("sync", accountId, ex.Message, ex.GetType().Name, ct).ConfigureAwait(false);
             SyncFailed?.Invoke(this, new SyncEngineEventArgs(accountId, "sync_failed", ex.Message));
             throw;
@@ -238,14 +243,14 @@ public sealed class SyncEngine : ISyncEngine
 
     public async Task SyncAllAccountsAsync(CancellationToken ct = default)
     {
-        var accounts = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
+        var accounts = await store.GetAccountsAsync(ct).ConfigureAwait(false);
         foreach (var account in accounts)
         {
             if (!account.Enabled || await TryResolveMailProviderAsync(account, ct).ConfigureAwait(false) is null)
                 continue;
             try
             {
-                await SyncAccountAsync(account.Id, ct).ConfigureAwait(false);
+                _ = await SyncAccountAsync(account.Id, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
@@ -263,23 +268,23 @@ public sealed class SyncEngine : ISyncEngine
         // Snapshot prior state for deterministic rollback if the server rejects the mutation.
         var prevMessages = new List<MessageRecord>();
         var affectedThreadIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var msgId in request.MessageIds)
+        foreach (string msgId in request.MessageIds)
         {
-            var msg = await _store.GetMessageAsync(msgId, ct).ConfigureAwait(false);
+            var msg = await store.GetMessageAsync(msgId, ct).ConfigureAwait(false);
             if (msg is not null)
             {
                 prevMessages.Add(msg);
                 if (!string.IsNullOrEmpty(msg.ThreadId))
-                    affectedThreadIds.Add(msg.ThreadId);
+                    _ = affectedThreadIds.Add(msg.ThreadId);
             }
         }
         if (!string.IsNullOrEmpty(request.ThreadId))
-            affectedThreadIds.Add(request.ThreadId);
+            _ = affectedThreadIds.Add(request.ThreadId);
 
         var prevThreads = new List<ThreadRecord>();
-        foreach (var tid in affectedThreadIds)
+        foreach (string tid in affectedThreadIds)
         {
-            var th = await _store.GetThreadAsync(tid, ct).ConfigureAwait(false);
+            var th = await store.GetThreadAsync(tid, ct).ConfigureAwait(false);
             if (th is not null)
                 prevThreads.Add(th);
         }
@@ -287,7 +292,7 @@ public sealed class SyncEngine : ISyncEngine
         // Apply optimistic local mutation immediately.
         await ApplyOptimisticLocalAsync(request, prevMessages, prevThreads, ct).ConfigureAwait(false);
 
-        var now = _time.GetUtcNow();
+        var now = time.GetUtcNow();
         var payload = new OutboxMutationPayload(request, prevMessages, prevThreads);
         var op = new OutboxOpRecord(
             Id: Guid.NewGuid().ToString("N"),
@@ -301,17 +306,17 @@ public sealed class SyncEngine : ISyncEngine
             UpdatedAt: now,
             NextAttemptAt: now);
 
-        await _store.EnqueueOutboxOpAsync(op, ct).ConfigureAwait(false);
+        await store.EnqueueOutboxOpAsync(op, ct).ConfigureAwait(false);
         DataChanged?.Invoke(this, new SyncEngineEventArgs(request.AccountId, "optimistic_mutation", request.Kind));
     }
 
     public async Task<OutboxFlushResult> FlushOutboxAsync(string? accountId = null, CancellationToken ct = default)
     {
-        var pending = await _store.GetPendingOutboxOpsAsync(accountId, limit: 100, ct).ConfigureAwait(false);
-        var now = _time.GetUtcNow();
-        var succeeded = 0;
-        var failed = 0;
-        var remaining = 0;
+        var pending = await store.GetPendingOutboxOpsAsync(accountId, limit: 100, ct).ConfigureAwait(false);
+        var now = time.GetUtcNow();
+        int succeeded = 0;
+        int failed = 0;
+        int remaining = 0;
 
         foreach (var op in pending)
         {
@@ -328,7 +333,7 @@ public sealed class SyncEngine : ISyncEngine
             }
             catch (JsonException ex)
             {
-                await _store.DeleteOutboxOpAsync(op.Id, ct).ConfigureAwait(false);
+                await store.DeleteOutboxOpAsync(op.Id, ct).ConfigureAwait(false);
                 await LogErrorAsync("outbox", op.AccountId, $"Malformed outbox payload: {ex.Message}", op.Id, ct).ConfigureAwait(false);
                 failed++;
                 continue;
@@ -336,12 +341,12 @@ public sealed class SyncEngine : ISyncEngine
 
             if (payload is null)
             {
-                await _store.DeleteOutboxOpAsync(op.Id, ct).ConfigureAwait(false);
+                await store.DeleteOutboxOpAsync(op.Id, ct).ConfigureAwait(false);
                 failed++;
                 continue;
             }
 
-            var account = await _store.GetAccountAsync(op.AccountId, ct).ConfigureAwait(false);
+            var account = await store.GetAccountAsync(op.AccountId, ct).ConfigureAwait(false);
             var provider = account is not null
                 ? await TryResolveMailProviderAsync(account, ct).ConfigureAwait(false)
                 : null;
@@ -355,30 +360,30 @@ public sealed class SyncEngine : ISyncEngine
             try
             {
                 await provider.ApplyMutationAsync(account, payload.Request, ct).ConfigureAwait(false);
-                await _store.DeleteOutboxOpAsync(op.Id, ct).ConfigureAwait(false);
+                await store.DeleteOutboxOpAsync(op.Id, ct).ConfigureAwait(false);
                 succeeded++;
             }
             catch (Exception ex) when (IsTransient(ex))
             {
-                var nextAttempts = op.Attempts + 1;
-                if (nextAttempts >= _maxAttempts)
+                int nextAttempts = op.Attempts + 1;
+                if (nextAttempts >= maxAttempts)
                 {
-                    await RollbackAndFailOpAsync(op with { Attempts = nextAttempts }, payload, $"Exceeded max retry attempts ({_maxAttempts}): {ex.Message}", ct).ConfigureAwait(false);
+                    await RollbackAndFailOpAsync(op with { Attempts = nextAttempts }, payload, $"Exceeded max retry attempts ({maxAttempts}): {ex.Message}", ct).ConfigureAwait(false);
                     failed++;
                 }
                 else
                 {
-                    var backoffSeconds = Math.Pow(2, nextAttempts - 1);
-                    var nextAttemptAt = _time.GetUtcNow() + TimeSpan.FromTicks((long)(_baseRetryDelay.Ticks * backoffSeconds));
-                    await _store.UpdateOutboxOpAsync(op with
+                    double backoffSeconds = Math.Pow(2, nextAttempts - 1);
+                    var nextAttemptAt = time.GetUtcNow() + TimeSpan.FromTicks((long)(baseRetryDelay.Ticks * backoffSeconds));
+                    await store.UpdateOutboxOpAsync(op with
                     {
                         Status = "pending",
                         Attempts = nextAttempts,
                         LastError = ex.Message,
-                        UpdatedAt = _time.GetUtcNow(),
+                        UpdatedAt = time.GetUtcNow(),
                         NextAttemptAt = nextAttemptAt
                     }, ct).ConfigureAwait(false);
-                    await LogErrorAsync("outbox_retry", op.AccountId, $"Transient error (attempt {nextAttempts}/{_maxAttempts}): {ex.Message}", op.Id, ct, "warning").ConfigureAwait(false);
+                    await LogErrorAsync("outbox_retry", op.AccountId, $"Transient error (attempt {nextAttempts}/{maxAttempts}): {ex.Message}", op.Id, ct, "warning").ConfigureAwait(false);
                     failed++;
                     remaining++;
                 }
@@ -396,7 +401,7 @@ public sealed class SyncEngine : ISyncEngine
         return result;
     }
 
-    private async Task ApplyOptimisticLocalAsync(
+    async Task ApplyOptimisticLocalAsync(
         MailMutationRequest request,
         IReadOnlyList<MessageRecord> messages,
         IReadOnlyList<ThreadRecord> threads,
@@ -405,24 +410,24 @@ public sealed class SyncEngine : ISyncEngine
         if (request.Kind == MailMutationKind.PermanentDelete)
         {
             foreach (var msg in messages)
-                await _store.DeleteMessageAsync(msg.Id, ct).ConfigureAwait(false);
+                await store.DeleteMessageAsync(msg.Id, ct).ConfigureAwait(false);
             foreach (var th in threads)
             {
-                var remaining = await _store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false);
+                var remaining = await store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false);
                 if (remaining.Count == 0)
-                    await _store.DeleteThreadAsync(th.Id, ct).ConfigureAwait(false);
+                    await store.DeleteThreadAsync(th.Id, ct).ConfigureAwait(false);
             }
             return;
         }
 
         var updatedMsgs = messages.Select(m => MutateMessageLocal(m, request)).ToList();
         if (updatedMsgs.Count > 0)
-            await _store.UpsertMessagesAsync(updatedMsgs, ct).ConfigureAwait(false);
+            await store.UpsertMessagesAsync(updatedMsgs, ct).ConfigureAwait(false);
 
         var updatedThreads = new List<ThreadRecord>();
         foreach (var th in threads)
         {
-            var thMsgs = await _store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false);
+            var thMsgs = await store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false);
             if (thMsgs.Count == 0)
             {
                 updatedThreads.Add(MutateThreadFallback(th, request));
@@ -435,14 +440,14 @@ public sealed class SyncEngine : ISyncEngine
                 IsStarred = thMsgs.Any(m => m.IsStarred),
                 HasAttachments = thMsgs.Any(m => m.Attachments.Count > 0),
                 LastMessageAt = latest.Date,
-                Labels = thMsgs.SelectMany(m => m.Labels).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+                Labels = [.. thMsgs.SelectMany(m => m.Labels).Distinct(StringComparer.OrdinalIgnoreCase)]
             });
         }
         if (updatedThreads.Count > 0)
-            await _store.UpsertThreadsAsync(updatedThreads, ct).ConfigureAwait(false);
+            await store.UpsertThreadsAsync(updatedThreads, ct).ConfigureAwait(false);
     }
 
-    private static MessageRecord MutateMessageLocal(MessageRecord msg, MailMutationRequest req)
+    static MessageRecord MutateMessageLocal(MessageRecord msg, MailMutationRequest req)
     {
         var labels = msg.Labels.ToList();
         switch (req.Kind)
@@ -461,10 +466,10 @@ public sealed class SyncEngine : ISyncEngine
                 return msg with { Labels = labels };
             case MailMutationKind.RemoveLabel:
                 if (!string.IsNullOrWhiteSpace(req.Label))
-                    labels.RemoveAll(l => string.Equals(l, req.Label, StringComparison.OrdinalIgnoreCase));
+                    _ = labels.RemoveAll(l => string.Equals(l, req.Label, StringComparison.OrdinalIgnoreCase));
                 return msg with { Labels = labels };
             case MailMutationKind.Archive:
-                labels.RemoveAll(l => string.Equals(l, "inbox", StringComparison.OrdinalIgnoreCase));
+                _ = labels.RemoveAll(l => string.Equals(l, "inbox", StringComparison.OrdinalIgnoreCase));
                 if (labels.Count == 0)
                     labels.Add("archive");
                 return msg with { Labels = labels };
@@ -477,7 +482,7 @@ public sealed class SyncEngine : ISyncEngine
         }
     }
 
-    private static ThreadRecord MutateThreadFallback(ThreadRecord th, MailMutationRequest req)
+    static ThreadRecord MutateThreadFallback(ThreadRecord th, MailMutationRequest req)
     {
         var labels = th.Labels.ToList();
         switch (req.Kind)
@@ -487,7 +492,7 @@ public sealed class SyncEngine : ISyncEngine
             case MailMutationKind.Star: return th with { IsStarred = true };
             case MailMutationKind.Unstar: return th with { IsStarred = false };
             case MailMutationKind.Archive:
-                labels.RemoveAll(l => string.Equals(l, "inbox", StringComparison.OrdinalIgnoreCase));
+                _ = labels.RemoveAll(l => string.Equals(l, "inbox", StringComparison.OrdinalIgnoreCase));
                 if (labels.Count == 0) labels.Add("archive");
                 return th with { Labels = labels };
             case MailMutationKind.Trash: return th with { Labels = ["trash"] };
@@ -495,7 +500,7 @@ public sealed class SyncEngine : ISyncEngine
         }
     }
 
-    private async Task RollbackAndFailOpAsync(
+    async Task RollbackAndFailOpAsync(
         OutboxOpRecord op,
         OutboxMutationPayload payload,
         string errorMessage,
@@ -503,15 +508,15 @@ public sealed class SyncEngine : ISyncEngine
     {
         // Restore prior messages and threads captured before optimistic mutation.
         if (payload.PreviousMessages.Count > 0)
-            await _store.UpsertMessagesAsync(payload.PreviousMessages, ct).ConfigureAwait(false);
+            await store.UpsertMessagesAsync(payload.PreviousMessages, ct).ConfigureAwait(false);
         if (payload.PreviousThreads.Count > 0)
-            await _store.UpsertThreadsAsync(payload.PreviousThreads, ct).ConfigureAwait(false);
+            await store.UpsertThreadsAsync(payload.PreviousThreads, ct).ConfigureAwait(false);
 
-        await _store.UpdateOutboxOpAsync(op with
+        await store.UpdateOutboxOpAsync(op with
         {
             Status = "failed",
             LastError = errorMessage,
-            UpdatedAt = _time.GetUtcNow(),
+            UpdatedAt = time.GetUtcNow(),
             NextAttemptAt = null
         }, ct).ConfigureAwait(false);
 
@@ -519,78 +524,72 @@ public sealed class SyncEngine : ISyncEngine
         DataChanged?.Invoke(this, new SyncEngineEventArgs(op.AccountId, "rollback", op.Kind));
     }
 
-    private async Task LogErrorAsync(string scope, string accountId, string message, string? detail, CancellationToken ct, string severity = "error")
+    async Task LogErrorAsync(string scope, string accountId, string message, string? detail, CancellationToken ct, string severity = "error")
     {
-        await _store.AddErrorLogAsync(new ErrorLogEntry(
+        await store.AddErrorLogAsync(new ErrorLogEntry(
             Id: 0,
             Scope: scope,
             Message: message,
             Detail: detail,
-            CreatedAt: _time.GetUtcNow(),
+            CreatedAt: time.GetUtcNow(),
             AccountId: accountId,
             Severity: severity), ct).ConfigureAwait(false);
         ErrorLogged?.Invoke(this, new SyncEngineEventArgs(accountId, scope, message));
     }
 
-    private async Task<IMailProvider?> TryResolveMailProviderAsync(AccountRecord account, CancellationToken ct)
+    async Task<IMailProvider?> TryResolveMailProviderAsync(AccountRecord account, CancellationToken ct)
     {
-        var raw = account.Provider?.Trim() ?? string.Empty;
+        string raw = account.Provider?.Trim() ?? string.Empty;
         if (string.Equals(raw, "gmail", StringComparison.OrdinalIgnoreCase)
-            && _secrets is not null
-            && _providers.TryGetValue(AccountSecretKeys.GmailOAuth, out var gmailOAuth)
-            && await AccountSecretKeys.HasOAuthTokenAsync(_secrets, account.Id, ct).ConfigureAwait(false))
+            && secrets is not null
+            && providers.TryGetValue(AccountSecretKeys.GmailOAuth, out var gmailOAuth)
+            && await AccountSecretKeys.HasOAuthTokenAsync(secrets, account.Id, ct).ConfigureAwait(false))
         {
             return gmailOAuth;
         }
 
-        if (_providers.TryGetValue(raw, out var direct))
+        if (providers.TryGetValue(raw, out var direct))
             return direct;
 
-        var canonical = await AccountSecretKeys.ResolveMailProviderKindAsync(
-            raw, account.Id, _secrets, _providers.Keys, ct).ConfigureAwait(false);
-        return _providers.GetValueOrDefault(canonical);
+        string canonical = await AccountSecretKeys.ResolveMailProviderKindAsync(
+            raw, account.Id, secrets, providers.Keys, ct).ConfigureAwait(false);
+        return providers.GetValueOrDefault(canonical);
     }
 
-    private ICalendarProvider? ResolveCalendarProvider(AccountRecord account, IMailProvider mailProvider)
+    ICalendarProvider? ResolveCalendarProvider(AccountRecord account, IMailProvider mailProvider)
     {
-        var mailKind = AccountSecretKeys.CanonicalizeMailProvider(mailProvider.ProviderKind);
+        string mailKind = AccountSecretKeys.CanonicalizeMailProvider(mailProvider.ProviderKind);
         if (mailKind == AccountSecretKeys.GmailOAuth
-            && _calendarProviders.TryGetValue(AccountSecretKeys.GoogleCalendar, out var googleCal))
+            && calendarProviders.TryGetValue(AccountSecretKeys.GoogleCalendar, out var googleCal))
         {
             return googleCal;
         }
 
-        if ((account.SupportsCalDav
+        return (account.SupportsCalDav
              || AccountSecretKeys.IsFastmailAccount(account)
              || string.Equals(account.Provider?.Trim(), AccountSecretKeys.CalDav, StringComparison.OrdinalIgnoreCase))
-            && _calendarProviders.TryGetValue(AccountSecretKeys.CalDav, out var calDav))
-        {
-            return calDav;
-        }
-
-        return null;
+            && calendarProviders.TryGetValue(AccountSecretKeys.CalDav, out var calDav)
+            ? calDav
+            : null;
     }
 
-    private IContactsProvider? ResolveContactsProvider(AccountRecord account, IMailProvider mailProvider)
+    IContactsProvider? ResolveContactsProvider(AccountRecord account, IMailProvider mailProvider)
     {
-        var mailKind = AccountSecretKeys.CanonicalizeMailProvider(mailProvider.ProviderKind);
+        string mailKind = AccountSecretKeys.CanonicalizeMailProvider(mailProvider.ProviderKind);
         if (mailKind == AccountSecretKeys.GmailOAuth
-            && _contactsProviders.TryGetValue(AccountSecretKeys.GoogleContacts, out var googleContacts))
+            && contactsProviders.TryGetValue(AccountSecretKeys.GoogleContacts, out var googleContacts))
         {
             return googleContacts;
         }
 
-        if ((account.SupportsCardDav
+        return (account.SupportsCardDav
              || AccountSecretKeys.IsFastmailAccount(account)
              || string.Equals(account.Provider?.Trim(), AccountSecretKeys.CardDav, StringComparison.OrdinalIgnoreCase))
-            && _contactsProviders.TryGetValue(AccountSecretKeys.CardDav, out var cardDav))
-        {
-            return cardDav;
-        }
-
-        return null;
+            && contactsProviders.TryGetValue(AccountSecretKeys.CardDav, out var cardDav)
+            ? cardDav
+            : null;
     }
 
-    private static bool IsTransient(Exception ex) =>
+    static bool IsTransient(Exception ex) =>
         ex is ProviderTransientException or HttpRequestException or TimeoutException;
 }

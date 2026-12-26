@@ -28,20 +28,20 @@ public static class CloudCrypto
     public const string SyncEncInfo = "mailien-sync-enc-v1";
     public const string SyncAlgorithm = "xchacha20-poly1305";
 
-    private const string CrockfordAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
-    private const int RecoveryGroups = 6;
-    private const int RecoveryGroupLen = 5;
-    private const int RecoveryTotalChars = RecoveryGroups * RecoveryGroupLen;
+    const string CrockfordAlphabet = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    const int RecoveryGroups = 6;
+    const int RecoveryGroupLen = 5;
+    const int RecoveryTotalChars = RecoveryGroups * RecoveryGroupLen;
 
     public static string GenerateRecoveryKey()
     {
         Span<char> buffer = stackalloc char[RecoveryTotalChars + RecoveryGroups - 1];
-        var pos = 0;
-        for (var g = 0; g < RecoveryGroups; g++)
+        int pos = 0;
+        for (int g = 0; g < RecoveryGroups; g++)
         {
             if (g > 0)
                 buffer[pos++] = '-';
-            for (var i = 0; i < RecoveryGroupLen; i++)
+            for (int i = 0; i < RecoveryGroupLen; i++)
                 buffer[pos++] = CrockfordAlphabet[RandomNumberGenerator.GetInt32(32)];
         }
         return new string(buffer);
@@ -49,14 +49,14 @@ public static class CloudCrypto
 
     public static string NormalizeRecoveryKeyOrPassphrase(string input)
     {
-        var trimmed = (input ?? string.Empty).Trim();
+        string trimmed = (input ?? string.Empty).Trim();
         if (trimmed.Length == 0)
             return string.Empty;
 
         var cleaned = new StringBuilder(RecoveryTotalChars);
-        var looksLikeRecoveryKey = true;
+        bool looksLikeRecoveryKey = true;
 
-        foreach (var ch in trimmed)
+        foreach (char ch in trimmed)
         {
             if (ch == '-' || char.IsWhiteSpace(ch))
                 continue;
@@ -66,18 +66,18 @@ public static class CloudCrypto
                 break;
             }
 
-            var upper = char.ToUpperInvariant(ch);
+            char upper = char.ToUpperInvariant(ch);
             if (upper == 'O')
             {
-                cleaned.Append('0');
+                _ = cleaned.Append('0');
             }
             else if (upper is 'I' or 'L')
             {
-                cleaned.Append('1');
+                _ = cleaned.Append('1');
             }
-            else if ((upper >= '0' && upper <= '9') || (upper >= 'A' && upper <= 'Z' && upper != 'U'))
+            else if (upper is >= '0' and <= '9' or >= 'A' and <= 'Z' and not 'U')
             {
-                cleaned.Append(upper);
+                _ = cleaned.Append(upper);
             }
             else
             {
@@ -88,13 +88,13 @@ public static class CloudCrypto
 
         if (looksLikeRecoveryKey && cleaned.Length == RecoveryTotalChars)
         {
-            var raw = cleaned.ToString();
+            string raw = cleaned.ToString();
             var formatted = new StringBuilder(RecoveryTotalChars + RecoveryGroups - 1);
-            for (var g = 0; g < RecoveryGroups; g++)
+            for (int g = 0; g < RecoveryGroups; g++)
             {
                 if (g > 0)
-                    formatted.Append('-');
-                formatted.Append(raw, g * RecoveryGroupLen, RecoveryGroupLen);
+                    _ = formatted.Append('-');
+                _ = formatted.Append(raw, g * RecoveryGroupLen, RecoveryGroupLen);
             }
             return formatted.ToString();
         }
@@ -104,14 +104,14 @@ public static class CloudCrypto
 
     public static byte[] GenerateSalt()
     {
-        var salt = new byte[SaltBytes];
+        byte[] salt = new byte[SaltBytes];
         RandomNumberGenerator.Fill(salt);
         return salt;
     }
 
     public static byte[] DeriveMasterKey(string keyOrPassphrase, ReadOnlySpan<byte> salt, KdfParams? kdfParams = null)
     {
-        var normalized = NormalizeRecoveryKeyOrPassphrase(keyOrPassphrase);
+        string normalized = NormalizeRecoveryKeyOrPassphrase(keyOrPassphrase);
         if (normalized.Length == 0)
             throw new ArgumentException("Recovery key or passphrase cannot be empty.", nameof(keyOrPassphrase));
         if (salt.Length != SaltBytes)
@@ -122,13 +122,13 @@ public static class CloudCrypto
             throw new ArgumentOutOfRangeException(nameof(kdfParams), "Argon2id iterations must be >= 1.");
         if (kdf.Parallelism < 1)
             throw new ArgumentOutOfRangeException(nameof(kdfParams), "Argon2id parallelism must be >= 1.");
-        var memoryKiB = checked((int)(kdf.MemoryBytes / 1024L));
+        int memoryKiB = checked((int)(kdf.MemoryBytes / 1024L));
         if (memoryKiB < 8 * kdf.Parallelism)
             throw new ArgumentOutOfRangeException(nameof(kdfParams), "Argon2id memory is below minimum.");
 
-        var secretUtf8 = Encoding.UTF8.GetBytes(normalized);
-        var saltCopy = salt.ToArray();
-        var masterKey = new byte[MasterKeyBytes];
+        byte[] secretUtf8 = Encoding.UTF8.GetBytes(normalized);
+        byte[] saltCopy = salt.ToArray();
+        byte[] masterKey = new byte[MasterKeyBytes];
         try
         {
             var argonParams = new Argon2Parameters.Builder(Argon2Parameters.Argon2id)
@@ -141,7 +141,7 @@ public static class CloudCrypto
 
             var generator = new Argon2BytesGenerator();
             generator.Init(argonParams);
-            generator.GenerateBytes(secretUtf8, masterKey);
+            _ = generator.GenerateBytes(secretUtf8, masterKey);
             return masterKey;
         }
         finally
@@ -155,14 +155,14 @@ public static class CloudCrypto
         if (masterKey.Length != MasterKeyBytes)
             throw new ArgumentException($"Master key must be exactly {MasterKeyBytes} bytes.", nameof(masterKey));
 
-        var infoBytes = info.IsEmpty ? Encoding.UTF8.GetBytes(SyncEncInfo) : info.ToArray();
-        var ikm = masterKey.ToArray();
+        byte[] infoBytes = info.IsEmpty ? Encoding.UTF8.GetBytes(SyncEncInfo) : info.ToArray();
+        byte[] ikm = masterKey.ToArray();
         try
         {
             var hkdf = new HkdfBytesGenerator(new Sha256Digest());
             hkdf.Init(new HkdfParameters(ikm, null, infoBytes));
-            var encKey = new byte[EncKeyBytes];
-            hkdf.GenerateBytes(encKey, 0, EncKeyBytes);
+            byte[] encKey = new byte[EncKeyBytes];
+            _ = hkdf.GenerateBytes(encKey, 0, EncKeyBytes);
             return encKey;
         }
         finally
@@ -192,12 +192,12 @@ public static class CloudCrypto
         using var input = new MemoryStream(compressed.ToArray(), writable: false);
         using var gzip = new GZipStream(input, CompressionMode.Decompress);
         using var output = new MemoryStream();
-        var buffer = new byte[16 * 1024];
-        var total = 0;
+        byte[] buffer = new byte[16 * 1024];
+        int total = 0;
 
         while (true)
         {
-            var read = gzip.Read(buffer, 0, buffer.Length);
+            int read = gzip.Read(buffer, 0, buffer.Length);
             if (read == 0)
                 break;
 
@@ -222,9 +222,9 @@ public static class CloudCrypto
         if (encKey.Length != EncKeyBytes)
             throw new ArgumentException($"Encryption key must be exactly {EncKeyBytes} bytes.", nameof(encKey));
 
-        var nonce = new byte[NonceBytes];
+        byte[] nonce = new byte[NonceBytes];
         RandomNumberGenerator.Fill(nonce);
-        var ciphertext = EncryptAeadWithNonce(encKey, nonce, plaintext, aad);
+        byte[] ciphertext = EncryptAeadWithNonce(encKey, nonce, plaintext, aad);
         return (nonce, ciphertext);
     }
 
@@ -239,16 +239,16 @@ public static class CloudCrypto
         if (nonce.Length != NonceBytes)
             throw new ArgumentException($"AEAD nonce must be exactly {NonceBytes} bytes.", nameof(nonce));
 
-        var keyCopy = encKey.ToArray();
+        byte[] keyCopy = encKey.ToArray();
         try
         {
             var cipher = new XChaCha20Poly1305();
             var parameters = new AeadParameters(new KeyParameter(keyCopy), TagBytes * 8, nonce.ToArray(), aad.ToArray());
             cipher.Init(true, parameters);
 
-            var ptBytes = plaintext.ToArray();
-            var output = new byte[cipher.GetOutputSize(ptBytes.Length)];
-            var len = cipher.ProcessBytes(ptBytes, 0, ptBytes.Length, output, 0);
+            byte[] ptBytes = plaintext.ToArray();
+            byte[] output = new byte[cipher.GetOutputSize(ptBytes.Length)];
+            int len = cipher.ProcessBytes(ptBytes, 0, ptBytes.Length, output, 0);
             len += cipher.DoFinal(output, len);
 
             if (len != output.Length)
@@ -274,16 +274,16 @@ public static class CloudCrypto
         if (ciphertext.Length < TagBytes)
             throw new CryptographicException("Ciphertext is too short.");
 
-        var keyCopy = encKey.ToArray();
+        byte[] keyCopy = encKey.ToArray();
         try
         {
             var cipher = new XChaCha20Poly1305();
             var parameters = new AeadParameters(new KeyParameter(keyCopy), TagBytes * 8, nonce.ToArray(), aad.ToArray());
             cipher.Init(false, parameters);
 
-            var ctBytes = ciphertext.ToArray();
-            var output = new byte[cipher.GetOutputSize(ctBytes.Length)];
-            var len = cipher.ProcessBytes(ctBytes, 0, ctBytes.Length, output, 0);
+            byte[] ctBytes = ciphertext.ToArray();
+            byte[] output = new byte[cipher.GetOutputSize(ctBytes.Length)];
+            int len = cipher.ProcessBytes(ctBytes, 0, ctBytes.Length, output, 0);
             len += cipher.DoFinal(output, len);
 
             if (len != output.Length)
@@ -308,11 +308,11 @@ public static class CloudCrypto
         int keyVersion,
         string kind)
     {
-        var encKey = DeriveEncryptionKey(masterKey, Encoding.UTF8.GetBytes(SyncEncInfo));
+        byte[] encKey = DeriveEncryptionKey(masterKey, Encoding.UTF8.GetBytes(SyncEncInfo));
         try
         {
-            var gz = GzipCompress(utf8Json);
-            var aad = BuildAad(userId, schemaVersion, keyVersion, kind);
+            byte[] gz = GzipCompress(utf8Json);
+            byte[] aad = BuildAad(userId, schemaVersion, keyVersion, kind);
             return EncryptAead(encKey, gz, aad);
         }
         finally
@@ -331,11 +331,11 @@ public static class CloudCrypto
         string kind,
         int maxDecompressedBytes = DefaultMaxDecompressedBytes)
     {
-        var encKey = DeriveEncryptionKey(masterKey, Encoding.UTF8.GetBytes(SyncEncInfo));
+        byte[] encKey = DeriveEncryptionKey(masterKey, Encoding.UTF8.GetBytes(SyncEncInfo));
         try
         {
-            var aad = BuildAad(userId, schemaVersion, keyVersion, kind);
-            var gz = DecryptAead(encKey, nonce, ciphertext, aad);
+            byte[] aad = BuildAad(userId, schemaVersion, keyVersion, kind);
+            byte[] gz = DecryptAead(encKey, nonce, ciphertext, aad);
             return GzipDecompress(gz, maxDecompressedBytes);
         }
         finally
@@ -357,11 +357,9 @@ public static class CloudCrypto
         {
             SchemaVersion = schemaVersion,
             Preferences = SyncableStateSnapshot.FilterSafePreferences(snapshot.Preferences),
-            ScamBlockedEntries = snapshot.ScamBlockedEntries
-                .Select(b => b with { RemoteRuleId = null })
-                .ToArray()
+            ScamBlockedEntries = [.. snapshot.ScamBlockedEntries.Select(b => b with { RemoteRuleId = null })]
         };
-        var jsonBytes = JsonSerializer.SerializeToUtf8Bytes(sanitized, CryptoJsonContext.Default.SyncableStateSnapshot);
+        byte[] jsonBytes = JsonSerializer.SerializeToUtf8Bytes(sanitized, CryptoJsonContext.Default.SyncableStateSnapshot);
         return EncryptSyncPayloadJson(masterKey, jsonBytes, userId, schemaVersion, keyVersion, kind);
     }
 
@@ -375,7 +373,7 @@ public static class CloudCrypto
         string kind,
         int maxDecompressedBytes = DefaultMaxDecompressedBytes)
     {
-        var jsonBytes = DecryptSyncPayloadJson(
+        byte[] jsonBytes = DecryptSyncPayloadJson(
             masterKey, nonce, ciphertext, userId, schemaVersion, keyVersion, kind, maxDecompressedBytes);
         var snapshot = JsonSerializer.Deserialize(jsonBytes, CryptoJsonContext.Default.SyncableStateSnapshot)
             ?? throw new InvalidDataException("Decrypted sync payload is not a valid SyncableStateSnapshot.");
@@ -383,9 +381,7 @@ public static class CloudCrypto
         return snapshot with
         {
             Preferences = SyncableStateSnapshot.FilterSafePreferences(snapshot.Preferences),
-            ScamBlockedEntries = snapshot.ScamBlockedEntries
-                .Select(b => b with { RemoteRuleId = null })
-                .ToArray()
+            ScamBlockedEntries = [.. snapshot.ScamBlockedEntries.Select(b => b with { RemoteRuleId = null })]
         };
     }
 }

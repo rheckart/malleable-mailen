@@ -11,6 +11,6 @@ namespace Mailien.Data;
 [JsonSerializable(typeof(IReadOnlyList<string>))]
 [JsonSerializable(typeof(AiVerdict))]
 [JsonSerializable(typeof(DomainIntelRecord))]
-internal sealed partial class DataJsonContext : JsonSerializerContext
+sealed partial class DataJsonContext : JsonSerializerContext
 {
 }

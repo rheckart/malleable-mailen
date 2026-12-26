@@ -40,31 +40,25 @@ public sealed record PreparedDecisionCriteria(
 /// Stage 1 returns catch-all, confidence &lt; threshold, is unconfigured, or errors.
 /// Never invents or creates labels outside the account's existing user labels.
 /// </summary>
-public sealed class TwoStageEmailLabelClassifier
+public sealed class TwoStageEmailLabelClassifier(
+    IGeminiDecisionsClient? decisionsClient = null,
+    IChatClient? chatClient = null)
 {
-    private const int MaxDecisionOptions = 255;
-    private const int MaxCriteriaKeyLength = 128;
+    const int MaxDecisionOptions = 255;
+    const int MaxCriteriaKeyLength = 128;
 
-    private const string DecisionInstructions =
+    const string DecisionInstructions =
         "Select the single best existing folder/label for this email, or other if no existing folder/label clearly fits.";
 
-    private const string FallbackSystemPrompt =
+    const string FallbackSystemPrompt =
         """You are an email classification assistant. Given an email summary, a list of existing user-created labels/folders, and optional probability candidates from a fast classifier, select the single best existing label/folder for the email—or "NONE" if it genuinely does not clearly belong in any existing label/folder. CRITICAL: You MUST ONLY choose an exact label name from the provided existing_labels list, or "NONE". Never invent a new label. Respond ONLY with a valid JSON object matching this exact schema: {"label": "<exact existing label or NONE>", "reason": "short 1-sentence explanation"}""";
 
-    private readonly IGeminiDecisionsClient? _decisionsClient;
-    private readonly IChatClient? _chatClient;
+    readonly IGeminiDecisionsClient? decisionsClient = decisionsClient;
+    readonly IChatClient? chatClient = chatClient;
 
-    public TwoStageEmailLabelClassifier(
-        IGeminiDecisionsClient? decisionsClient = null,
-        IChatClient? chatClient = null)
-    {
-        _decisionsClient = decisionsClient;
-        _chatClient = chatClient;
-    }
+    public bool CanRunStage1 => this.decisionsClient is { IsConfigured: true };
 
-    public bool CanRunStage1 => _decisionsClient is { IsConfigured: true };
-
-    public bool CanRunStage2 => _chatClient switch
+    public bool CanRunStage2 => this.chatClient switch
     {
         ConfigurableChatClient cfg => cfg.IsConfigured,
         FallbackChatClient fb => fb.HasProvider,
@@ -85,8 +79,8 @@ public sealed class TwoStageEmailLabelClassifier
             return new EmailLabelClassificationResult(null, null, "none", 0.0, [], "none", "Account has no existing user labels.");
 
         var opts = options ?? new LabelClassificationOptions();
-        var threshold = Math.Clamp(opts.ConfidenceThreshold, 0.0, 1.0);
-        var emailSummary = BuildEmailInputSummary(message, Math.Max(200, opts.MaxInputChars));
+        double threshold = Math.Clamp(opts.ConfidenceThreshold, 0.0, 1.0);
+        string emailSummary = BuildEmailInputSummary(message, Math.Max(200, opts.MaxInputChars));
         var prepared = PrepareCriteria(existingUserLabels, opts.LabelDescriptions);
 
         IReadOnlyList<LabelCandidateScore> topCandidates = [];
@@ -97,11 +91,11 @@ public sealed class TwoStageEmailLabelClassifier
             : opts.DecisionModel.Trim();
 
         // Stage 1: Gemini Decisions API (gemini-decision-2)
-        if (CanRunStage1 && _decisionsClient is not null)
+        if (CanRunStage1 && this.decisionsClient is not null)
         {
             try
             {
-                var decision = await _decisionsClient.EvaluateChoiceAsync(
+                var decision = await this.decisionsClient.EvaluateChoiceAsync(
                     emailSummary,
                     DecisionInstructions,
                     prepared.Criteria,
@@ -110,13 +104,12 @@ public sealed class TwoStageEmailLabelClassifier
 
                 stage1Model = decision.Model;
                 stage1Confidence = decision.Confidence;
-                topCandidates = decision.Probabilities
+                topCandidates = [.. decision.Probabilities
                     .OrderByDescending(kv => kv.Value)
                     .Take(3)
                     .Select(kv => new LabelCandidateScore(
                         prepared.KeyToLabel.TryGetValue(kv.Key, out var lbl) ? lbl.Name : kv.Key,
-                        kv.Value))
-                    .ToList();
+                        kv.Value))];
 
                 if (!string.Equals(decision.Choice, prepared.CatchAllKey, StringComparison.Ordinal) &&
                     decision.Confidence >= threshold &&
@@ -143,7 +136,7 @@ public sealed class TwoStageEmailLabelClassifier
         }
 
         // Stage 2: Configured Mailien AI Client fallback
-        if (opts.FallbackToChatClient && CanRunStage2 && _chatClient is not null)
+        if (opts.FallbackToChatClient && CanRunStage2 && this.chatClient is not null)
         {
             try
             {
@@ -160,7 +153,7 @@ public sealed class TwoStageEmailLabelClassifier
             }
             catch (Exception ex)
             {
-                var combinedErr = string.IsNullOrWhiteSpace(stage1Error)
+                string combinedErr = string.IsNullOrWhiteSpace(stage1Error)
                     ? ex.Message
                     : $"Stage 1: {stage1Error}; Stage 2: {ex.Message}";
                 return new EmailLabelClassificationResult(
@@ -169,14 +162,11 @@ public sealed class TwoStageEmailLabelClassifier
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(stage1Error))
-        {
-            return new EmailLabelClassificationResult(
+        return !string.IsNullOrWhiteSpace(stage1Error)
+            ? new EmailLabelClassificationResult(
                 null, null, "error", stage1Confidence, topCandidates, stage1Model,
-                Reason: "Stage 1 failed and no fallback AI client is configured.", Error: stage1Error);
-        }
-
-        return new EmailLabelClassificationResult(
+                Reason: "Stage 1 failed and no fallback AI client is configured.", Error: stage1Error)
+            : new EmailLabelClassificationResult(
             null, null, "none", stage1Confidence, topCandidates,
             CanRunStage1 ? stage1Model : "unconfigured",
             Reason: CanRunStage1
@@ -192,28 +182,28 @@ public sealed class TwoStageEmailLabelClassifier
 
         var criteria = new Dictionary<string, string>(StringComparer.Ordinal);
         var keyToLabel = new Dictionary<string, UserLabelOption>(StringComparer.Ordinal);
-        var maxLabels = MaxDecisionOptions - 1; // Reserve 1 slot for catch-all.
+        int maxLabels = MaxDecisionOptions - 1; // Reserve 1 slot for catch-all.
 
         foreach (var label in labels)
         {
             if (criteria.Count >= maxLabels)
                 break;
 
-            var baseKey = SanitizeCriteriaKey(label.Name);
+            string baseKey = SanitizeCriteriaKey(label.Name);
             if (string.IsNullOrEmpty(baseKey))
                 continue;
 
-            var key = baseKey;
-            var suffix = 2;
+            string key = baseKey;
+            int suffix = 2;
             while (criteria.ContainsKey(key))
             {
-                var tag = $" #{suffix++}";
-                var maxPrefix = Math.Max(1, MaxCriteriaKeyLength - tag.Length);
+                string tag = $" #{suffix++}";
+                int maxPrefix = Math.Max(1, MaxCriteriaKeyLength - tag.Length);
                 key = (baseKey.Length > maxPrefix ? baseKey[..maxPrefix].TrimEnd() : baseKey) + tag;
             }
 
             string desc = descriptions is not null &&
-                          descriptions.TryGetValue(label.Name, out var customDesc) &&
+                          descriptions.TryGetValue(label.Name, out string? customDesc) &&
                           !string.IsNullOrWhiteSpace(customDesc)
                 ? customDesc.Trim()
                 : $"Email belongs in the existing folder/label: {label.Name}";
@@ -222,11 +212,11 @@ public sealed class TwoStageEmailLabelClassifier
             keyToLabel[key] = label;
         }
 
-        var catchAll = "other";
+        string catchAll = "other";
         if (criteria.Keys.Any(k => string.Equals(k, catchAll, StringComparison.OrdinalIgnoreCase)))
         {
             catchAll = "__other__";
-            var n = 2;
+            int n = 2;
             while (criteria.Keys.Any(k => string.Equals(k, catchAll, StringComparison.OrdinalIgnoreCase)))
                 catchAll = $"__other_{n++}__";
         }
@@ -242,7 +232,7 @@ public sealed class TwoStageEmailLabelClassifier
 
         var sb = new StringBuilder(Math.Min(rawLabel.Length, MaxCriteriaKeyLength));
         bool lastWasSpace = false;
-        foreach (var ch in rawLabel)
+        foreach (char ch in rawLabel)
         {
             if (char.IsControl(ch))
                 continue;
@@ -251,13 +241,13 @@ public sealed class TwoStageEmailLabelClassifier
             {
                 if (!lastWasSpace && sb.Length > 0)
                 {
-                    sb.Append(' ');
+                    _ = sb.Append(' ');
                     lastWasSpace = true;
                 }
                 continue;
             }
 
-            sb.Append(ch);
+            _ = sb.Append(ch);
             lastWasSpace = false;
             if (sb.Length >= MaxCriteriaKeyLength)
                 break;
@@ -270,44 +260,44 @@ public sealed class TwoStageEmailLabelClassifier
     {
         ArgumentNullException.ThrowIfNull(message);
 
-        var from = string.IsNullOrWhiteSpace(message.From.Name)
+        string from = string.IsNullOrWhiteSpace(message.From.Name)
             ? message.From.Email
             : $"{message.From.Name} <{message.From.Email}>";
-        var to = string.Join(", ", message.To.Select(t => string.IsNullOrWhiteSpace(t.Name) ? t.Email : $"{t.Name} <{t.Email}>"));
-        var bodySource = !string.IsNullOrWhiteSpace(message.BodyText) ? message.BodyText : message.Snippet;
+        string to = string.Join(", ", message.To.Select(t => string.IsNullOrWhiteSpace(t.Name) ? t.Email : $"{t.Name} <{t.Email}>"));
+        string bodySource = !string.IsNullOrWhiteSpace(message.BodyText) ? message.BodyText : message.Snippet;
 
         var sb = new StringBuilder();
-        sb.Append("From: ").AppendLine(from);
+        _ = sb.Append("From: ").AppendLine(from);
         if (!string.IsNullOrWhiteSpace(to))
-            sb.Append("To: ").AppendLine(to);
-        sb.Append("Subject: ").AppendLine(message.Subject);
-        sb.Append("Date: ").AppendLine(message.Date.ToString("O", CultureInfo.InvariantCulture));
+            _ = sb.Append("To: ").AppendLine(to);
+        _ = sb.Append("Subject: ").AppendLine(message.Subject);
+        _ = sb.Append("Date: ").AppendLine(message.Date.ToString("O", CultureInfo.InvariantCulture));
         if (!string.IsNullOrWhiteSpace(message.Snippet))
-            sb.Append("Snippet: ").AppendLine(message.Snippet);
+            _ = sb.Append("Snippet: ").AppendLine(message.Snippet);
         if (!string.IsNullOrWhiteSpace(bodySource) && !string.Equals(bodySource.Trim(), message.Snippet?.Trim(), StringComparison.Ordinal))
         {
-            sb.AppendLine("Body:");
-            sb.Append(bodySource);
+            _ = sb.AppendLine("Body:");
+            _ = sb.Append(bodySource);
         }
 
         return ScamShieldAiAnalyzer.TruncateRunes(sb.ToString().Trim(), maxChars);
     }
 
-    private async Task<EmailLabelClassificationResult> RunChatFallbackAsync(
+    async Task<EmailLabelClassificationResult> RunChatFallbackAsync(
         string emailSummary,
         IReadOnlyList<UserLabelOption> existingUserLabels,
         IReadOnlyList<LabelCandidateScore> topCandidates,
         double stage1Confidence,
         CancellationToken cancellationToken)
     {
-        var userPayload = JsonSerializer.Serialize(new
+        string userPayload = JsonSerializer.Serialize(new
         {
             email = emailSummary,
             existing_labels = existingUserLabels.Select(l => l.Name).ToList(),
             decision_top_candidates = topCandidates.Select(c => new { label = c.Label, probability = Math.Round(c.Probability, 4) }).ToList()
         });
 
-        var response = await _chatClient!.GetResponseAsync(
+        var response = await this.chatClient!.GetResponseAsync(
             [
                 new ChatMessage(ChatRole.System, FallbackSystemPrompt),
                 new ChatMessage(ChatRole.User, userPayload)
@@ -315,7 +305,7 @@ public sealed class TwoStageEmailLabelClassifier
             new ChatOptions { Temperature = 0.1f },
             cancellationToken).ConfigureAwait(false);
 
-        var model = string.IsNullOrWhiteSpace(response.ModelId) ? "configured-ai" : response.ModelId!;
+        string model = string.IsNullOrWhiteSpace(response.ModelId) ? "configured-ai" : response.ModelId!;
         var (chosenLabel, reason) = ParseFallbackResponse(response.Text);
 
         if (string.IsNullOrWhiteSpace(chosenLabel) ||
@@ -330,14 +320,11 @@ public sealed class TwoStageEmailLabelClassifier
         // Strict guard: ONLY allow an existing user label from this account.
         var matched = existingUserLabels.FirstOrDefault(l =>
             string.Equals(l.Name, chosenLabel, StringComparison.OrdinalIgnoreCase));
-        if (matched is null)
-        {
-            return new EmailLabelClassificationResult(
+        return matched is null
+            ? new EmailLabelClassificationResult(
                 null, null, "none", stage1Confidence, topCandidates, model,
-                Reason: $"Ignored non-existent label '{chosenLabel}' returned by fallback model.");
-        }
-
-        return new EmailLabelClassificationResult(
+                Reason: $"Ignored non-existent label '{chosenLabel}' returned by fallback model.")
+            : new EmailLabelClassificationResult(
             LabelName: matched.Name,
             LabelId: matched.Id,
             Stage: "fallback",
@@ -352,14 +339,14 @@ public sealed class TwoStageEmailLabelClassifier
         if (string.IsNullOrWhiteSpace(rawText))
             return (null, null);
 
-        var cleaned = JsonExtractionHelper.ExtractJsonObject(rawText);
+        string cleaned = JsonExtractionHelper.ExtractJsonObject(rawText);
         using var doc = JsonDocument.Parse(cleaned);
         var root = doc.RootElement;
 
-        var label = root.TryGetProperty("label", out var lp) && lp.ValueKind == JsonValueKind.String
+        string? label = root.TryGetProperty("label", out var lp) && lp.ValueKind == JsonValueKind.String
             ? lp.GetString()?.Trim()
             : null;
-        var reason = root.TryGetProperty("reason", out var rp) && rp.ValueKind == JsonValueKind.String
+        string? reason = root.TryGetProperty("reason", out var rp) && rp.ValueKind == JsonValueKind.String
             ? rp.GetString()?.Trim()
             : null;
 

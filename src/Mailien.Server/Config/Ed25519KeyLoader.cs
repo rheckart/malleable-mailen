@@ -31,18 +31,18 @@ public static class Ed25519KeyLoader
     {
         if (File.Exists(path))
         {
-            var existing = File.ReadAllText(path);
+            string existing = File.ReadAllText(path);
             return (ParsePrivateKey(existing), false);
         }
 
-        var dir = Path.GetDirectoryName(path);
+        string? dir = Path.GetDirectoryName(path);
         if (!string.IsNullOrEmpty(dir))
-            Directory.CreateDirectory(dir);
+            _ = Directory.CreateDirectory(dir);
 
         var key = GenerateKey();
-        var pem = ExportPkcs8Pem(key);
+        string pem = ExportPkcs8Pem(key);
 
-        var tmpPath = Path.Combine(dir ?? ".", $".jwt_ed25519_{Guid.NewGuid():N}.tmp");
+        string tmpPath = Path.Combine(dir ?? ".", $".jwt_ed25519_{Guid.NewGuid():N}.tmp");
         try
         {
             File.WriteAllText(tmpPath, pem, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
@@ -66,15 +66,15 @@ public static class Ed25519KeyLoader
 
     public static Ed25519PrivateKeyParameters ParsePrivateKey(string raw)
     {
-        var trimmed = (raw ?? string.Empty).Trim();
+        string trimmed = (raw ?? string.Empty).Trim();
         if (string.IsNullOrEmpty(trimmed))
             throw new FormatException("Empty Ed25519 private key.");
 
         if (trimmed.Contains("-----BEGIN", StringComparison.Ordinal))
             return ParsePem(trimmed);
 
-        var decoded = DecodeBase64Flexible(trimmed);
-        var asText = Encoding.UTF8.GetString(decoded);
+        byte[] decoded = DecodeBase64Flexible(trimmed);
+        string asText = Encoding.UTF8.GetString(decoded);
         if (asText.Contains("-----BEGIN", StringComparison.Ordinal))
             return ParsePem(asText);
 
@@ -93,17 +93,16 @@ public static class Ed25519KeyLoader
         if (decoded.Length == 64)
             return new Ed25519PrivateKeyParameters(decoded.AsSpan(0, 32).ToArray(), 0);
 
-        if (decoded.Length == 32)
-            return new Ed25519PrivateKeyParameters(decoded, 0);
-
-        throw new FormatException($"Unsupported decoded Ed25519 key length {decoded.Length}.");
+        return decoded.Length == 32
+            ? new Ed25519PrivateKeyParameters(decoded, 0)
+            : throw new FormatException($"Unsupported decoded Ed25519 key length {decoded.Length}.");
     }
 
-    private static Ed25519PrivateKeyParameters ParsePem(string pem)
+    static Ed25519PrivateKeyParameters ParsePem(string pem)
     {
         using var sr = new StringReader(pem);
         var reader = new PemReader(sr);
-        var obj = reader.ReadObject()
+        object obj = reader.ReadObject()
             ?? throw new FormatException("Invalid PEM block.");
 
         return obj switch
@@ -114,11 +113,11 @@ public static class Ed25519KeyLoader
         };
     }
 
-    private static byte[] DecodeBase64Flexible(string raw)
+    static byte[] DecodeBase64Flexible(string raw)
     {
         // Try standard, url-safe, padded and unpadded
-        var normalized = raw.Replace('-', '+').Replace('_', '/');
-        var mod = normalized.Length % 4;
+        string normalized = raw.Replace('-', '+').Replace('_', '/');
+        int mod = normalized.Length % 4;
         if (mod == 2) normalized += "==";
         else if (mod == 3) normalized += "=";
         else if (mod == 1) throw new FormatException("Invalid base64 length.");

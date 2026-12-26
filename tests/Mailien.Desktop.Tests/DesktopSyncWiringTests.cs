@@ -11,7 +11,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using Mailien.AI;
 using Mailien.Data;
-using Mailien.Desktop;
 using Mailien.Domain;
 using Mailien.Domain.Contracts;
 using Mailien.Intelligence;
@@ -25,31 +24,27 @@ namespace Mailien.Desktop.Tests;
 
 public sealed class DesktopSyncWiringTests
 {
-    private sealed class StubHttpHandler : HttpMessageHandler
+    sealed class StubHttpHandler(Func<HttpRequestMessage, string, HttpResponseMessage> handler) : HttpMessageHandler
     {
-        private readonly Func<HttpRequestMessage, string, HttpResponseMessage> _handler;
-
-        public StubHttpHandler(Func<HttpRequestMessage, string, HttpResponseMessage> handler) => _handler = handler;
+        readonly Func<HttpRequestMessage, string, HttpResponseMessage> sendHandler = handler;
 
         public List<(string Method, Uri Uri, string? AuthHeader, string Body)> Requests { get; } = [];
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
+            string body = request.Content is null ? string.Empty : await request.Content.ReadAsStringAsync(cancellationToken);
             Requests.Add((request.Method.Method, request.RequestUri!, request.Headers.Authorization?.ToString(), body));
-            return _handler(request, body);
+            return sendHandler(request, body);
         }
     }
 
-    private sealed class RecordingMailProvider : IMailProvider
+    sealed class RecordingMailProvider(string kind) : IMailProvider
     {
-        public string ProviderKind { get; }
+        public string ProviderKind { get; } = kind;
         public Func<AccountRecord, SendMessageRequest, CancellationToken, Task<string>>? OnSend { get; set; }
         public Func<AccountRecord, MailMutationRequest, CancellationToken, Task>? OnMutate { get; set; }
         public List<SendMessageRequest> SentRequests { get; } = [];
         public List<MailMutationRequest> Mutations { get; } = [];
-
-        public RecordingMailProvider(string kind) => ProviderKind = kind;
 
         public Task<ProviderSyncResult> SyncAsync(AccountRecord account, string? cursor, CancellationToken ct = default) =>
             Task.FromResult(new ProviderSyncResult(account.Id, cursor ?? "c1", [], [], [], []));
@@ -80,19 +75,19 @@ public sealed class DesktopSyncWiringTests
             Task.FromResult(true);
     }
 
-    private static HttpResponseMessage JsonResponse(string json, HttpStatusCode status = HttpStatusCode.OK) =>
+    static HttpResponseMessage JsonResponse(string json, HttpStatusCode status = HttpStatusCode.OK) =>
         new(status)
         {
             Content = new StringContent(json, Encoding.UTF8, "application/json")
         };
 
-    private static HttpResponseMessage XmlResponse(string xml, HttpStatusCode status = HttpStatusCode.OK) =>
+    static HttpResponseMessage XmlResponse(string xml, HttpStatusCode status = HttpStatusCode.OK) =>
         new(status)
         {
             Content = new StringContent(xml, Encoding.UTF8, "application/xml")
         };
 
-    private static AccountRecord MakeAccount(
+    static AccountRecord MakeAccount(
         string id,
         string provider,
         string email = "maya@example.com",
@@ -266,10 +261,10 @@ public sealed class DesktopSyncWiringTests
 
         using var handler = new StubHttpHandler((req, body) =>
         {
-            var host = req.RequestUri!.Host;
+            string host = req.RequestUri!.Host;
             if (host == "api.fastmail.com" && req.RequestUri.AbsolutePath == "/jmap/session")
             {
-                return JsonResponse("""
+                return JsonResponse(/*lang=json,strict*/ """
                 {
                   "apiUrl": "https://api.fastmail.com/jmap/api/",
                   "primaryAccounts": { "urn:ietf:params:jmap:mail": "u1" },
@@ -284,12 +279,16 @@ public sealed class DesktopSyncWiringTests
                 var responses = new JsonArray();
                 foreach (var c in calls.EnumerateArray())
                 {
-                    var name = c[0].GetString()!;
-                    var callId = c[2].GetString()!;
+                    string name = c[0].GetString()!;
+                    string callId = c[2].GetString()!;
                     if (name == "Mailbox/get")
+                    {
                         responses.Add(new JsonArray(name, JsonNode.Parse("""{ "list": [{ "id": "mb1", "name": "Inbox", "role": "inbox" }] }"""), callId));
+                    }
                     else if (name == "Email/query")
+                    {
                         responses.Add(new JsonArray(name, JsonNode.Parse("""{ "ids": ["m-live-1"] }"""), callId));
+                    }
                     else if (name == "Email/get")
                     {
                         responses.Add(new JsonArray(name, JsonNode.Parse("""
@@ -303,15 +302,19 @@ public sealed class DesktopSyncWiringTests
                         """), callId));
                     }
                     else if (name == "Thread/get")
+                    {
                         responses.Add(new JsonArray(name, JsonNode.Parse("""{ "list": [{ "id": "t-live-1", "emailIds": ["m-live-1"] }] }"""), callId));
+                    }
                     else if (name == "Identity/get")
+                    {
                         responses.Add(new JsonArray(name, JsonNode.Parse("""{ "list": [] }"""), callId));
+                    }
                 }
                 return JsonResponse(new JsonObject { ["methodResponses"] = responses }.ToJsonString());
             }
-            if (host is "caldav.custom.example" or "carddav.custom.example")
-                return XmlResponse("""<d:multistatus xmlns:d="DAV:"/>""");
-            return JsonResponse("{}", HttpStatusCode.NotFound);
+            return host is "caldav.custom.example" or "carddav.custom.example"
+                ? XmlResponse("""<d:multistatus xmlns:d="DAV:"/>""")
+                : JsonResponse("{}", HttpStatusCode.NotFound);
         });
 
         using var http = new HttpClient(handler);
@@ -337,11 +340,11 @@ public sealed class DesktopSyncWiringTests
         Assert.True(ok);
         Assert.Contains("fastmail_jmap", testMsg, StringComparison.Ordinal);
 
-        var syncMsg = await settings.SyncAccountAsync(acct.Id);
+        string syncMsg = await settings.SyncAccountAsync(acct.Id);
         Assert.Contains("1 message(s)", syncMsg, StringComparison.Ordinal);
         Assert.Contains("maya@fastmail.com", syncMsg, StringComparison.Ordinal);
 
-        var allMsg = await settings.SyncAllAccountsAsync();
+        string allMsg = await settings.SyncAllAccountsAsync();
         Assert.Contains("1 account(s)", allMsg, StringComparison.Ordinal);
 
         Assert.NotNull(await store.GetMessageAsync("m-live-1"));
@@ -349,7 +352,7 @@ public sealed class DesktopSyncWiringTests
             handler.Requests.Where(r => r.Uri.Host == "api.fastmail.com"),
             r => Assert.Equal("Bearer fmu1-saved-token", r.AuthHeader));
 
-        var expectedBasic = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("maya@fastmail.com:dav-saved-pw"));
+        string expectedBasic = "Basic " + Convert.ToBase64String(Encoding.UTF8.GetBytes("maya@fastmail.com:dav-saved-pw"));
         Assert.Contains(handler.Requests, r => r.Uri.Host == "caldav.custom.example" && r.AuthHeader == expectedBasic);
         Assert.Contains(handler.Requests, r => r.Uri.Host == "carddav.custom.example" && r.AuthHeader == expectedBasic);
     }
@@ -417,7 +420,7 @@ public sealed class DesktopSyncWiringTests
         {
             OnMutate = (_, req, _) =>
             {
-                flushedTcs.TrySetResult(req);
+                _ = flushedTcs.TrySetResult(req);
                 return Task.CompletedTask;
             }
         };
@@ -449,7 +452,7 @@ public sealed class DesktopSyncWiringTests
 
         // Failure on live send prevents persisting a phantom sent copy locally.
         provider.OnSend = (_, _, _) => throw new ProviderRejectedException("quota exceeded");
-        await Assert.ThrowsAsync<ProviderRejectedException>(() => liveAdapter.SendMessageAsync(new UiComposeDraft(
+        _ = await Assert.ThrowsAsync<ProviderRejectedException>(() => liveAdapter.SendMessageAsync(new UiComposeDraft(
             To: "fail@example.org",
             Cc: "",
             Bcc: "",
@@ -460,9 +463,8 @@ public sealed class DesktopSyncWiringTests
 
         // Thread action flushes outbox in background in non-demo mode.
         await liveAdapter.ApplyThreadActionAsync("th-1", "archive");
-        var completed = await Task.WhenAny(flushedTcs.Task, Task.Delay(TimeSpan.FromSeconds(5)));
-        Assert.Same(flushedTcs.Task, completed);
-        Assert.Equal(MailMutationKind.Archive, (await flushedTcs.Task).Kind);
+        var flushed = await flushedTcs.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        Assert.Equal(MailMutationKind.Archive, flushed.Kind);
 
         // Demo mode skips live provider send.
         provider.SentRequests.Clear();
@@ -480,11 +482,11 @@ public sealed class DesktopSyncWiringTests
     [Fact]
     public void ResolveLinuxDisplayFallback_HandlesExistingEnvWaylandLockPreferenceX11AndEmptyDirs()
     {
-        var tempRoot = Path.Combine(Path.GetTempPath(), $"mailien-display-test-{Guid.NewGuid():N}");
-        var runtimeDir = Path.Combine(tempRoot, "runtime");
-        var x11Dir = Path.Combine(tempRoot, "x11");
-        Directory.CreateDirectory(runtimeDir);
-        Directory.CreateDirectory(x11Dir);
+        string tempRoot = Path.Combine(Path.GetTempPath(), $"mailien-display-test-{Guid.NewGuid():N}");
+        string runtimeDir = Path.Combine(tempRoot, "runtime");
+        string x11Dir = Path.Combine(tempRoot, "x11");
+        _ = Directory.CreateDirectory(runtimeDir);
+        _ = Directory.CreateDirectory(x11Dir);
 
         try
         {
@@ -554,7 +556,7 @@ public sealed class DesktopSyncWiringTests
         Assert.Contains(identities, i => i.AccountId == acct2.Id && i.Email == "maya@gmail.com" && i.IdentityId == "id-gm-main");
 
         // Save, list, reload draft
-        var draftId = await adapter.SaveDraftAsync(new UiComposeDraft(
+        string draftId = await adapter.SaveDraftAsync(new UiComposeDraft(
             To: "\"Doe, Jane\" <jane@example.org>",
             Cc: "bob@example.org",
             Bcc: "secret@example.org",
@@ -566,7 +568,7 @@ public sealed class DesktopSyncWiringTests
             BodyHtml: "<h1>Hello Jane</h1>"));
 
         var drafts = await adapter.GetDraftsAsync();
-        Assert.Single(drafts);
+        _ = Assert.Single(drafts);
         var loaded = await adapter.GetDraftAsync(draftId);
         Assert.NotNull(loaded);
         Assert.Equal("Draft HTML", loaded!.Subject);
@@ -589,12 +591,12 @@ public sealed class DesktopSyncWiringTests
         Assert.Equal("jane@example.org", sentReq.To.Single().Email);
         Assert.Equal("Doe, Jane", sentReq.To.Single().Name);
         Assert.Equal("<h1>Hello Jane</h1>", sentReq.BodyHtml);
-        Assert.Single(sentReq.Attachments!);
+        _ = Assert.Single(sentReq.Attachments!);
 
         var savedMsg = await store.GetMessageAsync("remote-sent-id-1");
         Assert.NotNull(savedMsg);
         Assert.Equal("<h1>Hello Jane</h1>", savedMsg!.BodyHtml);
-        Assert.Single(savedMsg.Attachments);
+        _ = Assert.Single(savedMsg.Attachments);
         Assert.Empty(await adapter.GetDraftsAsync());
     }
 }

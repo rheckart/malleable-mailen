@@ -23,16 +23,16 @@ namespace Mailien.Desktop.Tests;
 
 public sealed class AutoLabelingEngineTests
 {
-    private sealed class StubHttpHandler(Func<HttpRequestMessage, string?, HttpResponseMessage> handler) : HttpMessageHandler
+    sealed class StubHttpHandler(Func<HttpRequestMessage, string?, HttpResponseMessage> handler) : HttpMessageHandler
     {
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+            string? body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
             return handler(request, body);
         }
     }
 
-    private sealed class StubChatClient(Func<IReadOnlyList<ChatMessage>, string> responder, string modelId = "gemini-2.5-flash") : IChatClient
+    sealed class StubChatClient(Func<IReadOnlyList<ChatMessage>, string> responder, string modelId = "gemini-2.5-flash") : IChatClient
     {
         public int CallCount { get; private set; }
         public string? LastUserText { get; private set; }
@@ -58,7 +58,7 @@ public sealed class AutoLabelingEngineTests
         public void Dispose() { }
     }
 
-    private sealed class StubDecisionsClient(Func<string, IReadOnlyDictionary<string, string>, string?, GeminiChoiceDecisionResult> responder, bool configured = true) : IGeminiDecisionsClient
+    sealed class StubDecisionsClient(Func<string, IReadOnlyDictionary<string, string>, string?, GeminiChoiceDecisionResult> responder, bool configured = true) : IGeminiDecisionsClient
     {
         public int CallCount { get; private set; }
         public bool IsConfigured => configured;
@@ -75,7 +75,7 @@ public sealed class AutoLabelingEngineTests
         }
     }
 
-    private sealed class RecordingMailProvider(string kind, Action<AccountRecord, MailMutationRequest>? onMutate = null) : IMailProvider
+    sealed class RecordingMailProvider(string kind, Action<AccountRecord, MailMutationRequest>? onMutate = null) : IMailProvider
     {
         public List<MailMutationRequest> Mutations { get; } = [];
         public string ProviderKind => kind;
@@ -117,7 +117,7 @@ public sealed class AutoLabelingEngineTests
 
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent("""
+                Content = new StringContent(/*lang=json,strict*/ """
                 {
                   "answers": {
                     "label": {
@@ -187,7 +187,7 @@ public sealed class AutoLabelingEngineTests
             DateTimeOffset.UtcNow, false, false, false, string.Empty, ["inbox"], [], []);
 
         // 1. Stage 1 high confidence (>= 0.7) -> does NOT call Stage 2 chat client
-        var chat1 = new StubChatClient(_ => """{"label":"Work","reason":"unused"}""");
+        var chat1 = new StubChatClient(_ => /*lang=json,strict*/ """{"label":"Work","reason":"unused"}""");
         var dec1 = new StubDecisionsClient((_, _, m) => new GeminiChoiceDecisionResult(
             "Finance/Receipts", 0.91,
             new Dictionary<string, double> { ["Finance/Receipts"] = 0.91, ["Work"] = 0.05, ["__other__"] = 0.04 },
@@ -201,7 +201,7 @@ public sealed class AutoLabelingEngineTests
         Assert.Equal(0, chat1.CallCount);
 
         // 2. Stage 1 low confidence (< 0.7) -> falls back to Stage 2 chat client with top-3 candidates
-        var chat2 = new StubChatClient(_ => """{"label":"Finance/Receipts","reason":"Receipt from Stripe"}""");
+        var chat2 = new StubChatClient(_ => /*lang=json,strict*/ """{"label":"Finance/Receipts","reason":"Receipt from Stripe"}""");
         var dec2 = new StubDecisionsClient((_, _, m) => new GeminiChoiceDecisionResult(
             "Finance/Receipts", 0.52,
             new Dictionary<string, double> { ["Finance/Receipts"] = 0.52, ["Work"] = 0.28, ["__other__"] = 0.20 },
@@ -216,7 +216,7 @@ public sealed class AutoLabelingEngineTests
         Assert.Contains("decision_top_candidates", chat2.LastUserText ?? string.Empty);
 
         // 3. Stage 2 invents a non-existent label -> rejected cleanly as "none"
-        var chat3 = new StubChatClient(_ => """{"label":"BrandNewInventedLabel","reason":"made up"}""");
+        var chat3 = new StubChatClient(_ => /*lang=json,strict*/ """{"label":"BrandNewInventedLabel","reason":"made up"}""");
         var dec3 = new StubDecisionsClient((_, _, m) => new GeminiChoiceDecisionResult(
             "__other__", 0.85,
             new Dictionary<string, double> { ["__other__"] = 0.85, ["Work"] = 0.15 },
@@ -266,12 +266,12 @@ public sealed class AutoLabelingEngineTests
         {
             if (input.Contains("Receipt", StringComparison.OrdinalIgnoreCase))
             {
-                var key = criteria.Keys.First(k => k.Contains("Receipts", StringComparison.OrdinalIgnoreCase));
+                string key = criteria.Keys.First(k => k.Contains("Receipts", StringComparison.OrdinalIgnoreCase));
                 return new GeminiChoiceDecisionResult(key, 0.93, new Dictionary<string, double> { [key] = 0.93, ["other"] = 0.07 }, model ?? "gemini-decision-2", 80);
             }
             return new GeminiChoiceDecisionResult("other", 0.88, new Dictionary<string, double> { ["other"] = 0.88 }, model ?? "gemini-decision-2", 80);
         });
-        var chat = new StubChatClient(_ => """{"label":"NONE","reason":"Personal note, no label fits"}""");
+        var chat = new StubChatClient(_ => /*lang=json,strict*/ """{"label":"NONE","reason":"Personal note, no label fits"}""");
         var classifier = new TwoStageEmailLabelClassifier(decisions, chat);
 
         var catalog = new StarterPackCatalog();
@@ -311,8 +311,8 @@ public sealed class AutoLabelingEngineTests
         Assert.NotNull(await store.GetAnnotationAsync("message", "fm_m2", WorkspaceRuleExecutionEngine.AutoLabelAnnotationNamespace));
 
         // Second run must skip already-labeled AND previously-declined NONE messages (0 extra LLM calls!)
-        var decisionsBefore = decisions.CallCount;
-        var chatBefore = chat.CallCount;
+        int decisionsBefore = decisions.CallCount;
+        int chatBefore = chat.CallCount;
         var report2 = await engine.ExecuteAsync(spec, new RuleExecutionOptions(Target: "desktop", FlushOutbox: true));
         Assert.Equal(decisionsBefore, decisions.CallCount);
         Assert.Equal(chatBefore, chat.CallCount);
@@ -334,16 +334,16 @@ public sealed class AutoLabelingEngineTests
         ]);
 
         var unlabeled = await query.QueryThreadsAsync("in:inbox -has:userlabels");
-        Assert.Equal(["t1"], unlabeled.Select(t => t.Id).ToArray());
+        Assert.Equal(["t1"], [.. unlabeled.Select(t => t.Id)]);
 
         var labeled = await query.QueryThreadsAsync("in:inbox has:userlabels");
-        Assert.Equal(["t2"], labeled.Select(t => t.Id).ToArray());
+        Assert.Equal(["t2"], [.. labeled.Select(t => t.Id)]);
 
         var nonNewsletter = await query.QueryThreadsAsync("in:inbox has:unsubscribe:false");
-        Assert.Equal(["t1"], nonNewsletter.Select(t => t.Id).ToArray());
+        Assert.Equal(["t1"], [.. nonNewsletter.Select(t => t.Id)]);
 
         var spacedLabel = await query.QueryThreadsAsync("label:\"Action Required\"");
-        Assert.Equal(["t2"], spacedLabel.Select(t => t.Id).ToArray());
+        Assert.Equal(["t2"], [.. spacedLabel.Select(t => t.Id)]);
     }
 
     [Fact]
@@ -361,7 +361,7 @@ public sealed class AutoLabelingEngineTests
         await state1.FlushPersistenceAsync();
 
         Assert.Equal("classic-omamail", state1.ActiveSpec.Metadata.Slug);
-        Assert.Equal(["mail", "calendar", "contacts"], state1.ActiveSpec.Perspectives.Select(p => p.Id).ToArray());
+        Assert.Equal(["mail", "calendar", "contacts"], [.. state1.ActiveSpec.Perspectives.Select(p => p.Id)]);
         Assert.Contains(state1.ActiveSpec.Rules, r => r.Id == "auto-classify-inbox");
         Assert.Contains(state1.ActiveSpec.Rules, r => r.Id == "quiet-evenings");
 
@@ -370,7 +370,7 @@ public sealed class AutoLabelingEngineTests
         await state1.FlushPersistenceAsync();
 
         Assert.Equal("dev-triage", state1.BaseSpec.Metadata.Slug);
-        Assert.Equal(["triage", "security"], state1.ActiveSpec.Perspectives.Select(p => p.Id).ToArray());
+        Assert.Equal(["triage", "security"], [.. state1.ActiveSpec.Perspectives.Select(p => p.Id)]);
         Assert.Contains(state1.ActiveSpec.Rules, r => r.Id == "auto-classify-inbox");
         Assert.Contains(state1.ActiveSpec.Rules, r => r.Id == "wake-for-outages");
 
@@ -381,7 +381,7 @@ public sealed class AutoLabelingEngineTests
         Assert.Equal("dev-triage", state2.BaseSpec.Metadata.Slug);
         Assert.True(state2.IsOverlayPackEnabled("auto-label-inbox"));
         Assert.Contains(state2.ActiveSpec.Rules, r => r.Id == "auto-classify-inbox");
-        Assert.Single(state2.ActiveOverlayPacks);
+        _ = Assert.Single(state2.ActiveOverlayPacks);
         Assert.Equal("auto-label-inbox", state2.ActiveOverlayPacks[0].Slug);
 
         // Disabling the overlay removes its rules without touching the display layout.

@@ -26,32 +26,25 @@ public interface IGeminiDecisionsClient
 /// Client for Google's Gemini Decisions API (POST /v1beta/decisions, model gemini-decision-2).
 /// Evaluates a single-select choice question with zero output tokens and calibrated probabilities.
 /// </summary>
-public sealed class GeminiDecisionsClient : IGeminiDecisionsClient
+public sealed class GeminiDecisionsClient(
+    HttpClient httpClient,
+    Func<string?> apiKeyProvider,
+    string? baseUrl = null) : IGeminiDecisionsClient
 {
     public const string DefaultModel = "gemini-decision-2";
     public const string DefaultBaseUrl = "https://generativelanguage.googleapis.com/v1beta";
-    private const int MaxUpstreamBytes = 1 << 20;
+    const int MaxUpstreamBytes = 1 << 20;
 
-    private readonly HttpClient _httpClient;
-    private readonly Func<string?> _apiKeyProvider;
-    private readonly string _baseUrl;
-
-    public GeminiDecisionsClient(
-        HttpClient httpClient,
-        Func<string?> apiKeyProvider,
-        string? baseUrl = null)
-    {
-        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _apiKeyProvider = apiKeyProvider ?? throw new ArgumentNullException(nameof(apiKeyProvider));
-        _baseUrl = (string.IsNullOrWhiteSpace(baseUrl) ? DefaultBaseUrl : baseUrl.Trim()).TrimEnd('/');
-    }
+    readonly HttpClient httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+    readonly Func<string?> apiKeyProvider = apiKeyProvider ?? throw new ArgumentNullException(nameof(apiKeyProvider));
+    readonly string baseUrl = (string.IsNullOrWhiteSpace(baseUrl) ? DefaultBaseUrl : baseUrl.Trim()).TrimEnd('/');
 
     public GeminiDecisionsClient(HttpClient httpClient, string apiKey, string? baseUrl = null)
         : this(httpClient, () => apiKey, baseUrl)
     {
     }
 
-    public bool IsConfigured => !string.IsNullOrWhiteSpace(_apiKeyProvider());
+    public bool IsConfigured => !string.IsNullOrWhiteSpace(this.apiKeyProvider());
 
     public async Task<GeminiChoiceDecisionResult> EvaluateChoiceAsync(
         string input,
@@ -66,12 +59,12 @@ public sealed class GeminiDecisionsClient : IGeminiDecisionsClient
         if (criteria.Count > 255)
             throw new ArgumentException("Gemini Decisions choice questions support at most 255 criteria options.", nameof(criteria));
 
-        var apiKey = _apiKeyProvider()?.Trim();
+        string? apiKey = this.apiKeyProvider()?.Trim();
         if (string.IsNullOrWhiteSpace(apiKey))
             throw new AiNotConfiguredException("Gemini API key is not configured for Gemini Decisions API.");
 
-        var effectiveModel = string.IsNullOrWhiteSpace(model) ? DefaultModel : model.Trim();
-        var endpoint = $"{_baseUrl}/decisions";
+        string effectiveModel = string.IsNullOrWhiteSpace(model) ? DefaultModel : model.Trim();
+        string endpoint = $"{this.baseUrl}/decisions";
 
         var payload = new Dictionary<string, object>
         {
@@ -92,13 +85,13 @@ public sealed class GeminiDecisionsClient : IGeminiDecisionsClient
         {
             Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
         };
-        req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
+        _ = req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
 
-        using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-        var body = await HttpReadHelper.ReadStringLimitedAsync(resp.Content, MaxUpstreamBytes, cancellationToken).ConfigureAwait(false);
+        using var resp = await this.httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
+        string body = await HttpReadHelper.ReadStringLimitedAsync(resp.Content, MaxUpstreamBytes, cancellationToken).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
         {
-            var detail = ExtractSafeErrorMessage(body, apiKey);
+            string detail = ExtractSafeErrorMessage(body, apiKey);
             throw new HttpRequestException(string.IsNullOrWhiteSpace(detail)
                 ? $"Gemini Decisions API returned HTTP {(int)resp.StatusCode}."
                 : $"Gemini Decisions API returned HTTP {(int)resp.StatusCode}: {detail}");
@@ -113,8 +106,8 @@ public sealed class GeminiDecisionsClient : IGeminiDecisionsClient
             throw new InvalidOperationException("Gemini Decisions API response is missing answers.label.");
         }
 
-        var choice = labelAns.TryGetProperty("choice", out var chEl) ? chEl.GetString() ?? string.Empty : string.Empty;
-        var confidence = labelAns.TryGetProperty("confidence", out var confEl) && confEl.ValueKind == JsonValueKind.Number
+        string choice = labelAns.TryGetProperty("choice", out var chEl) ? chEl.GetString() ?? string.Empty : string.Empty;
+        double confidence = labelAns.TryGetProperty("confidence", out var confEl) && confEl.ValueKind == JsonValueKind.Number
             ? Math.Clamp(confEl.GetDouble(), 0.0, 1.0)
             : 0.0;
 
@@ -140,7 +133,7 @@ public sealed class GeminiDecisionsClient : IGeminiDecisionsClient
         return new GeminiChoiceDecisionResult(choice, confidence, probabilities, effectiveModel, inputTokens);
     }
 
-    private static string ExtractSafeErrorMessage(string body, string apiKey)
+    static string ExtractSafeErrorMessage(string body, string apiKey)
     {
         if (string.IsNullOrWhiteSpace(body))
             return string.Empty;
@@ -163,7 +156,7 @@ public sealed class GeminiDecisionsClient : IGeminiDecisionsClient
         if (string.IsNullOrWhiteSpace(msg))
             return string.Empty;
 
-        var sanitized = string.IsNullOrEmpty(apiKey)
+        string sanitized = string.IsNullOrEmpty(apiKey)
             ? msg
             : msg.Replace(apiKey, "[redacted]", StringComparison.Ordinal);
         return sanitized.Length > 240 ? sanitized[..240] : sanitized;

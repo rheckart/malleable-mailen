@@ -7,25 +7,25 @@ namespace Mailien.AI;
 
 public sealed class AnthropicChatClient : IChatClient
 {
-    private const int MaxUpstreamBytes = 1 << 20;
-    private const string AnthropicVersion = "2023-06-01";
-    private const int DefaultMaxTokens = 4096;
+    const int MaxUpstreamBytes = 1 << 20;
+    const string AnthropicVersion = "2023-06-01";
+    const int DefaultMaxTokens = 4096;
 
-    private readonly HttpClient _httpClient;
-    private readonly string _apiKey;
-    private readonly string _model;
-    private readonly string _baseUrl;
-    private readonly ChatClientMetadata _metadata;
+    readonly HttpClient httpClient;
+    readonly string apiKey;
+    readonly string model;
+    readonly string baseUrl;
+    readonly ChatClientMetadata metadata;
 
     public AnthropicChatClient(HttpClient httpClient, string apiKey, string model, string baseUrl)
     {
-        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _apiKey = apiKey?.Trim() ?? string.Empty;
-        _model = string.IsNullOrWhiteSpace(model) ? AiProviderDefaults.DefaultModel(AiProviderKind.Anthropic) : model.Trim();
-        _baseUrl = (string.IsNullOrWhiteSpace(baseUrl)
+        this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+        this.apiKey = apiKey?.Trim() ?? string.Empty;
+        this.model = string.IsNullOrWhiteSpace(model) ? AiProviderDefaults.DefaultModel(AiProviderKind.Anthropic) : model.Trim();
+        this.baseUrl = (string.IsNullOrWhiteSpace(baseUrl)
             ? AiProviderDefaults.DefaultBaseUrl(AiProviderKind.Anthropic)
             : baseUrl.Trim()).TrimEnd('/');
-        _metadata = new ChatClientMetadata("anthropic", new Uri(_baseUrl), _model);
+        metadata = new ChatClientMetadata("anthropic", new Uri(this.baseUrl), this.model);
     }
 
     public async Task<ChatResponse> GetResponseAsync(
@@ -33,15 +33,15 @@ public sealed class AnthropicChatClient : IChatClient
         ChatOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        var model = string.IsNullOrWhiteSpace(options?.ModelId) ? _model : options.ModelId!;
-        var endpoint = $"{_baseUrl}/v1/messages";
+        string model = string.IsNullOrWhiteSpace(options?.ModelId) ? this.model : options.ModelId!;
+        string endpoint = $"{baseUrl}/v1/messages";
 
         var systemParts = new List<string>();
         var formattedMessages = new List<Dictionary<string, string>>();
 
         foreach (var msg in messages)
         {
-            var text = msg.Text ?? string.Empty;
+            string text = msg.Text ?? string.Empty;
             if (msg.Role == ChatRole.System)
             {
                 if (!string.IsNullOrWhiteSpace(text))
@@ -49,7 +49,7 @@ public sealed class AnthropicChatClient : IChatClient
             }
             else
             {
-                var role = msg.Role == ChatRole.Assistant ? "assistant" : "user";
+                string role = msg.Role == ChatRole.Assistant ? "assistant" : "user";
                 formattedMessages.Add(new Dictionary<string, string>
                 {
                     ["role"] = role,
@@ -73,11 +73,11 @@ public sealed class AnthropicChatClient : IChatClient
         {
             Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
         };
-        req.Headers.TryAddWithoutValidation("x-api-key", _apiKey);
-        req.Headers.TryAddWithoutValidation("anthropic-version", AnthropicVersion);
+        _ = req.Headers.TryAddWithoutValidation("x-api-key", apiKey);
+        _ = req.Headers.TryAddWithoutValidation("anthropic-version", AnthropicVersion);
 
-        using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        var body = await HttpReadHelper.ReadStringLimitedAsync(resp.Content, MaxUpstreamBytes, cancellationToken);
+        using var resp = await httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        string body = await HttpReadHelper.ReadStringLimitedAsync(resp.Content, MaxUpstreamBytes, cancellationToken);
         if (!resp.IsSuccessStatusCode)
             throw new HttpRequestException($"Anthropic returned HTTP {(int)resp.StatusCode}.");
 
@@ -86,7 +86,7 @@ public sealed class AnthropicChatClient : IChatClient
         if (!root.TryGetProperty("content", out var content) || content.GetArrayLength() == 0)
             throw new InvalidOperationException("Anthropic returned empty content.");
 
-        var outText = content[0].GetProperty("text").GetString() ?? string.Empty;
+        string outText = content[0].GetProperty("text").GetString() ?? string.Empty;
 
         long inTok = 0;
         long outTok = 0;
@@ -120,7 +120,7 @@ public sealed class AnthropicChatClient : IChatClient
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null) =>
-        serviceKey is null && serviceType == typeof(ChatClientMetadata) ? _metadata : null;
+        serviceKey is null && serviceType == typeof(ChatClientMetadata) ? metadata : null;
 
     public void Dispose() { }
 }

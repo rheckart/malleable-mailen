@@ -1,4 +1,3 @@
-using Mailien.Data;
 using Mailien.Domain;
 using Mailien.Query;
 using Xunit;
@@ -7,9 +6,9 @@ namespace Mailien.Data.Tests;
 
 public sealed class QueryEngineTests
 {
-    private static readonly DateTimeOffset BaseTime = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000);
+    static readonly DateTimeOffset BaseTime = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000);
 
-    private static async Task<(LocalDbStore Store, ReactiveQueryService Query)> SeedAsync()
+    static async Task<(LocalDbStore Store, ReactiveQueryService Query)> SeedAsync()
     {
         var store = new LocalDbStore(":memory:");
         await store.UpsertAccountAsync(new AccountRecord(
@@ -53,11 +52,11 @@ public sealed class QueryEngineTests
             "m3", "t3", "acc-1", 85, ["young_domain", "spf_fail"], null, null, BaseTime.AddMinutes(31)));
 
         await store.UpsertAnnotationAsync(new AnnotationRecord(
-            "message", "m1", "receipt", """{"amount": 250.5, "vendor": "Acme", "paid": false}""", BaseTime.AddMinutes(12)));
+            "message", "m1", "receipt", /*lang=json,strict*/ """{"amount": 250.5, "vendor": "Acme", "paid": false}""", BaseTime.AddMinutes(12)));
         await store.UpsertAnnotationAsync(new AnnotationRecord(
-            "message", "m2", "receipt", """{"amount": 19.0, "vendor": "DigestCo", "paid": true}""", BaseTime.AddMinutes(22)));
+            "message", "m2", "receipt", /*lang=json,strict*/ """{"amount": 19.0, "vendor": "DigestCo", "paid": true}""", BaseTime.AddMinutes(22)));
         await store.UpsertAnnotationAsync(new AnnotationRecord(
-            "thread", "t1", "finance.tax", """{"year": 2026, "deductible": true}""", BaseTime.AddMinutes(15)));
+            "thread", "t1", "finance.tax", /*lang=json,strict*/ """{"year": 2026, "deductible": true}""", BaseTime.AddMinutes(15)));
 
         return (store, new ReactiveQueryService(store));
     }
@@ -147,9 +146,9 @@ public sealed class QueryEngineTests
 
         var badAst = new ParsedQuery();
         badAst.HasAnnotationNamespaces.Add("foo') OR 1=1 --");
-        Assert.Throws<ArgumentException>(() => SqliteQueryCompiler.CompileThreads(badAst));
+        _ = Assert.Throws<ArgumentException>(() => SqliteQueryCompiler.CompileThreads(badAst));
 
-        Assert.Throws<ArgumentException>(() => SqliteQueryCompiler.CompileAnnotations("ns'; DROP TABLE annotations;"));
+        _ = Assert.Throws<ArgumentException>(() => SqliteQueryCompiler.CompileAnnotations("ns'; DROP TABLE annotations;"));
     }
 
     [Fact]
@@ -157,7 +156,7 @@ public sealed class QueryEngineTests
     {
         await using var store = new LocalDbStore();
         using var query = new ReactiveQueryService(store);
-        var events = 0;
+        int events = 0;
         query.QueryInvalidated += () => events++;
 
         await store.UpsertAccountAsync(new AccountRecord("a1", "a@b.com", "A", "jmap", null, null, true, BaseTime, BaseTime));

@@ -14,14 +14,9 @@ public interface IAuthMailer
         CancellationToken cancellationToken = default);
 }
 
-public sealed class LogAuthMailer : IAuthMailer
+public sealed class LogAuthMailer(ILogger<LogAuthMailer> logger) : IAuthMailer
 {
-    private readonly ILogger<LogAuthMailer> _logger;
-
-    public LogAuthMailer(ILogger<LogAuthMailer> logger)
-    {
-        _logger = logger;
-    }
+    readonly ILogger<LogAuthMailer> logger = logger;
 
     public Task SendAuthChallengeAsync(
         string toEmail,
@@ -30,23 +25,21 @@ public sealed class LogAuthMailer : IAuthMailer
         string magicLink,
         CancellationToken cancellationToken = default)
     {
-        _logger.LogInformation(
-            "Mailien self-hosted sign-in challenge created. Email={Email} Code={Code} ChallengeId={ChallengeId} MagicLink={MagicLink}",
-            toEmail, code, challengeId, magicLink);
+        if (this.logger.IsEnabled(LogLevel.Information))
+        {
+            this.logger.LogInformation(
+                "Mailien self-hosted sign-in challenge created. Email={Email} Code={Code} ChallengeId={ChallengeId} MagicLink={MagicLink}",
+                toEmail, code, challengeId, magicLink);
+        }
         return Task.CompletedTask;
     }
 }
 
 public sealed record SmtpOptions(string Host, int Port, string User, string Pass, string From);
 
-public sealed class SmtpAuthMailer : IAuthMailer
+public sealed class SmtpAuthMailer(SmtpOptions options) : IAuthMailer
 {
-    private readonly SmtpOptions _options;
-
-    public SmtpAuthMailer(SmtpOptions options)
-    {
-        _options = options ?? throw new ArgumentNullException(nameof(options));
-    }
+    readonly SmtpOptions options = options ?? throw new ArgumentNullException(nameof(options));
 
     public async Task SendAuthChallengeAsync(
         string toEmail,
@@ -55,12 +48,12 @@ public sealed class SmtpAuthMailer : IAuthMailer
         string magicLink,
         CancellationToken cancellationToken = default)
     {
-        var cleanCode = StripCrlf(code);
-        var cleanLink = StripCrlf(magicLink);
-        var cleanChallenge = StripCrlf(challengeId);
+        string cleanCode = StripCrlf(code);
+        string cleanLink = StripCrlf(magicLink);
+        string cleanChallenge = StripCrlf(challengeId);
 
         var message = new MimeMessage();
-        message.From.Add(MailboxAddress.Parse(StripCrlf(_options.From)));
+        message.From.Add(MailboxAddress.Parse(StripCrlf(this.options.From)));
         message.To.Add(MailboxAddress.Parse(StripCrlf(toEmail)));
         message.Subject = $"Your Mailien sign-in code: {cleanCode}";
         message.Body = new TextPart("plain")
@@ -74,18 +67,18 @@ public sealed class SmtpAuthMailer : IAuthMailer
         };
 
         using var client = new SmtpClient();
-        var secureOption = _options.Port == 465
+        var secureOption = this.options.Port == 465
             ? SecureSocketOptions.SslOnConnect
             : SecureSocketOptions.StartTlsWhenAvailable;
 
-        await client.ConnectAsync(_options.Host, _options.Port, secureOption, cancellationToken);
-        if (!string.IsNullOrEmpty(_options.User) && !string.IsNullOrEmpty(_options.Pass))
-            await client.AuthenticateAsync(_options.User, _options.Pass, cancellationToken);
+        await client.ConnectAsync(this.options.Host, this.options.Port, secureOption, cancellationToken);
+        if (!string.IsNullOrEmpty(this.options.User) && !string.IsNullOrEmpty(this.options.Pass))
+            await client.AuthenticateAsync(this.options.User, this.options.Pass, cancellationToken);
 
-        await client.SendAsync(FormatOptions.Default, new MailKit.SendRequest(message), cancellationToken);
+        _ = await client.SendAsync(FormatOptions.Default, new MailKit.SendRequest(message), cancellationToken);
         await client.DisconnectAsync(true, cancellationToken);
     }
 
-    private static string StripCrlf(string value) =>
+    static string StripCrlf(string value) =>
         (value ?? string.Empty).Replace("\r", string.Empty, StringComparison.Ordinal).Replace("\n", string.Empty, StringComparison.Ordinal);
 }

@@ -6,7 +6,7 @@ public sealed class ContextMenuItemSpec
     public string Label { get; set; } = string.Empty;
     public string? AltLabel { get; set; }
     public string Action { get; set; } = string.Empty;
-    public Dictionary<string, object?> Params { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, object?> Params { get; set; } = [with(StringComparer.Ordinal)];
     public string? Shortcut { get; set; }
     public bool Danger { get; set; }
     public bool SeparatorBefore { get; set; }

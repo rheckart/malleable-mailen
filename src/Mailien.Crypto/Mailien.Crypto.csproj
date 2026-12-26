@@ -2,6 +2,8 @@
   <PropertyGroup>
     <RootNamespace>Mailien.Crypto</RootNamespace>
     <IsAotCompatible>true</IsAotCompatible>
+    <!-- Exclude CS1591 to prevent XML doc slop while keeping GenerateDocumentationFile enabled for IDE0005. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Mailien.Domain\Mailien.Domain.csproj" />

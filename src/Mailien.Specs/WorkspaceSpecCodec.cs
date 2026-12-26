@@ -9,17 +9,17 @@ namespace Mailien.Specs;
 
 public static class WorkspaceSpecCodec
 {
-    private static readonly IDeserializer YamlDeserializer = new DeserializerBuilder()
+    static readonly IDeserializer YamlDeserializer = new DeserializerBuilder()
         .WithNamingConvention(CamelCaseNamingConvention.Instance)
         .IgnoreUnmatchedProperties()
         .Build();
 
-    private static readonly ISerializer YamlSerializer = new SerializerBuilder()
+    static readonly ISerializer YamlSerializer = new SerializerBuilder()
         .WithNamingConvention(CamelCaseNamingConvention.Instance)
         .ConfigureDefaultValuesHandling(DefaultValuesHandling.OmitNull)
         .Build();
 
-    private static readonly JsonSerializerOptions JsonOptions = new()
+    static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -58,7 +58,7 @@ public static class WorkspaceSpecCodec
 
     public static string ComputeSha256Hex(string canonicalYaml)
     {
-        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonicalYaml));
+        byte[] hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonicalYaml));
         return Convert.ToHexStringLower(hash);
     }
 }

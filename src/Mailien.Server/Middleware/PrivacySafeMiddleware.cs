@@ -3,30 +3,24 @@ using Mailien.Server.Http;
 
 namespace Mailien.Server.Middleware;
 
-public sealed class PrivacySafeMiddleware
+public sealed class PrivacySafeMiddleware(RequestDelegate next, ILogger<PrivacySafeMiddleware> logger)
 {
-    private readonly RequestDelegate _next;
-    private readonly ILogger<PrivacySafeMiddleware> _logger;
-
-    public PrivacySafeMiddleware(RequestDelegate next, ILogger<PrivacySafeMiddleware> logger)
-    {
-        _next = next;
-        _logger = logger;
-    }
+    readonly RequestDelegate next = next;
+    readonly ILogger<PrivacySafeMiddleware> logger = logger;
 
     public async Task InvokeAsync(HttpContext ctx)
     {
-        var requestId = ctx.TraceIdentifier;
-        var started = Stopwatch.GetTimestamp();
+        string requestId = ctx.TraceIdentifier;
+        long started = Stopwatch.GetTimestamp();
 
         try
         {
-            await _next(ctx);
+            await this.next(ctx);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
             // Never log request bodies, query strings, or headers.
-            _logger.LogError(
+            this.logger.LogError(
                 "Unhandled exception (request_id={RequestId}, method={Method}, path={Path}, error_type={ErrorType})",
                 requestId, ctx.Request.Method, ctx.Request.Path.Value, ex.GetType().Name);
 
@@ -35,18 +29,21 @@ public sealed class PrivacySafeMiddleware
         }
         finally
         {
-            var elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            var status = ctx.Response.StatusCode;
-            var clientVer = ctx.Request.Headers["X-Mailien-Version"].ToString();
+            double elapsedMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+            int status = ctx.Response.StatusCode;
+            string clientVer = ctx.Request.Headers["X-Mailien-Version"].ToString();
             if (status >= 500)
             {
-                _logger.LogError(
-                    "HTTP {Method} {Path} -> {Status} in {ElapsedMs:F1}ms (request_id={RequestId}, client={ClientVersion})",
-                    ctx.Request.Method, ctx.Request.Path.Value, status, elapsedMs, requestId, clientVer);
+                if (this.logger.IsEnabled(LogLevel.Error))
+                {
+                    this.logger.LogError(
+                        "HTTP {Method} {Path} -> {Status} in {ElapsedMs:F1}ms (request_id={RequestId}, client={ClientVersion})",
+                        ctx.Request.Method, ctx.Request.Path.Value, status, elapsedMs, requestId, clientVer);
+                }
             }
-            else
+            else if (this.logger.IsEnabled(LogLevel.Information))
             {
-                _logger.LogInformation(
+                this.logger.LogInformation(
                     "HTTP {Method} {Path} -> {Status} in {ElapsedMs:F1}ms (request_id={RequestId}, client={ClientVersion})",
                     ctx.Request.Method, ctx.Request.Path.Value, status, elapsedMs, requestId, clientVer);
             }

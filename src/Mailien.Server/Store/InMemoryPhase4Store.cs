@@ -6,18 +6,18 @@ namespace Mailien.Server.Store;
 
 public sealed class InMemoryPhase4Store : IPhase4Store
 {
-    private readonly Lock _lock = new();
-    private readonly Dictionary<Guid, ServerAutomationRecord> _automations = [];
-    private readonly Dictionary<Guid, ScheduledJobRecord> _jobs = [];
-    private readonly Dictionary<Guid, McpTokenRecord> _tokens = [];
-    private readonly List<McpAuditEntry> _audit = [];
-    private long _nextAuditId;
+    readonly Lock syncLock = new();
+    readonly Dictionary<Guid, ServerAutomationRecord> automations = [];
+    readonly Dictionary<Guid, ScheduledJobRecord> jobs = [];
+    readonly Dictionary<Guid, McpTokenRecord> tokens = [];
+    readonly List<McpAuditEntry> audit = [];
+    long nextAuditId;
 
     public Task<ServerAutomationRecord?> GetServerAutomationAsync(Guid userId, CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
-            return Task.FromResult(_automations.GetValueOrDefault(userId));
+            return Task.FromResult(automations.GetValueOrDefault(userId));
         }
     }
 
@@ -28,22 +28,21 @@ public sealed class InMemoryPhase4Store : IPhase4Store
         DateTimeOffset now,
         CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
             var record = new ServerAutomationRecord(userId, specYaml, enabled, now);
-            _automations[userId] = record;
+            automations[userId] = record;
             return Task.FromResult(record);
         }
     }
 
     public Task<IReadOnlyList<ServerAutomationRecord>> ListEnabledServerAutomationsAsync(CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
-            IReadOnlyList<ServerAutomationRecord> list = _automations.Values
+            IReadOnlyList<ServerAutomationRecord> list = [.. automations.Values
                 .Where(a => a.Enabled)
-                .OrderBy(a => a.UpdatedAt)
-                .ToList();
+                .OrderBy(a => a.UpdatedAt)];
             return Task.FromResult(list);
         }
     }
@@ -56,7 +55,7 @@ public sealed class InMemoryPhase4Store : IPhase4Store
         DateTimeOffset now,
         CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
             var record = new ScheduledJobRecord(
                 Id: Guid.NewGuid(),
@@ -68,7 +67,7 @@ public sealed class InMemoryPhase4Store : IPhase4Store
                 LastError: null,
                 CreatedAt: now,
                 UpdatedAt: now);
-            _jobs[record.Id] = record;
+            jobs[record.Id] = record;
             return Task.FromResult(record);
         }
     }
@@ -78,40 +77,39 @@ public sealed class InMemoryPhase4Store : IPhase4Store
         string? status = null,
         CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
-            var query = _jobs.Values.Where(j => j.UserId == userId);
+            var query = jobs.Values.Where(j => j.UserId == userId);
             if (!string.IsNullOrWhiteSpace(status))
             {
-                var normalized = status.Trim();
+                string normalized = status.Trim();
                 query = query.Where(j => string.Equals(j.Status, normalized, StringComparison.OrdinalIgnoreCase));
             }
-            IReadOnlyList<ScheduledJobRecord> list = query
+            IReadOnlyList<ScheduledJobRecord> list = [.. query
                 .OrderBy(j => j.RunAt)
-                .ThenBy(j => j.CreatedAt)
-                .ToList();
+                .ThenBy(j => j.CreatedAt)];
             return Task.FromResult(list);
         }
     }
 
     public Task<ScheduledJobRecord?> GetJobByIdAsync(Guid jobId, CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
-            return Task.FromResult(_jobs.GetValueOrDefault(jobId));
+            return Task.FromResult(jobs.GetValueOrDefault(jobId));
         }
     }
 
     public Task DeleteJobAsync(Guid jobId, Guid requesterUserId, CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
-            if (!_jobs.TryGetValue(jobId, out var job))
+            if (!jobs.TryGetValue(jobId, out var job))
                 throw new StoreException(StoreErrorKind.NotFound, "Scheduled job not found.");
             if (job.UserId != requesterUserId)
                 throw new StoreException(StoreErrorKind.Forbidden, "Cannot delete another user's scheduled job.");
 
-            _jobs.Remove(jobId);
+            _ = jobs.Remove(jobId);
             return Task.CompletedTask;
         }
     }
@@ -121,12 +119,12 @@ public sealed class InMemoryPhase4Store : IPhase4Store
         int maxCount,
         CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
             if (maxCount <= 0)
                 return Task.FromResult<IReadOnlyList<ScheduledJobRecord>>([]);
 
-            var due = _jobs.Values
+            var due = jobs.Values
                 .Where(j => j.Status == "pending" && j.RunAt <= now)
                 .OrderBy(j => j.RunAt)
                 .ThenBy(j => j.CreatedAt)
@@ -137,7 +135,7 @@ public sealed class InMemoryPhase4Store : IPhase4Store
             foreach (var job in due)
             {
                 var updated = job with { Status = "running", UpdatedAt = now };
-                _jobs[job.Id] = updated;
+                jobs[job.Id] = updated;
                 claimed.Add(updated);
             }
             return Task.FromResult<IReadOnlyList<ScheduledJobRecord>>(claimed);
@@ -146,22 +144,22 @@ public sealed class InMemoryPhase4Store : IPhase4Store
 
     public Task CompleteJobAsync(Guid jobId, DateTimeOffset now, CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
-            if (_jobs.TryGetValue(jobId, out var job))
-                _jobs[jobId] = job with { Status = "completed", LastError = null, UpdatedAt = now };
+            if (jobs.TryGetValue(jobId, out var job))
+                jobs[jobId] = job with { Status = "completed", LastError = null, UpdatedAt = now };
             return Task.CompletedTask;
         }
     }
 
     public Task FailJobAsync(Guid jobId, string error, DateTimeOffset now, CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
-            if (_jobs.TryGetValue(jobId, out var job))
+            if (jobs.TryGetValue(jobId, out var job))
             {
-                var truncated = error.Length > 512 ? error[..512] : error;
-                _jobs[jobId] = job with { Status = "failed", LastError = truncated, UpdatedAt = now };
+                string truncated = error.Length > 512 ? error[..512] : error;
+                jobs[jobId] = job with { Status = "failed", LastError = truncated, UpdatedAt = now };
             }
             return Task.CompletedTask;
         }
@@ -175,9 +173,9 @@ public sealed class InMemoryPhase4Store : IPhase4Store
         DateTimeOffset now,
         CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
-            var exists = _jobs.Values.Any(j =>
+            bool exists = jobs.Values.Any(j =>
                 j.UserId == userId &&
                 j.Kind == ScheduledJobKinds.CronDigest &&
                 j.Status != "canceled" &&
@@ -197,7 +195,7 @@ public sealed class InMemoryPhase4Store : IPhase4Store
                 LastError: null,
                 CreatedAt: now,
                 UpdatedAt: now);
-            _jobs[record.Id] = record;
+            jobs[record.Id] = record;
             return Task.FromResult(true);
         }
     }
@@ -213,20 +211,20 @@ public sealed class InMemoryPhase4Store : IPhase4Store
         DateTimeOffset now,
         CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
             var record = new McpTokenRecord(
                 Id: Guid.NewGuid(),
                 UserId: userId,
                 Name: name,
                 TokenHash: (byte[])tokenHash.Clone(),
-                Scopes: scopes.ToArray(),
+                Scopes: [.. scopes],
                 AllowSend: allowSend,
                 AllowPermanentDelete: allowPermanentDelete,
                 ExpiresAt: expiresAt,
                 RevokedAt: null,
                 CreatedAt: now);
-            _tokens[record.Id] = record;
+            tokens[record.Id] = record;
             return Task.FromResult(CloneToken(record));
         }
     }
@@ -236,10 +234,10 @@ public sealed class InMemoryPhase4Store : IPhase4Store
         DateTimeOffset now,
         CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
             McpTokenRecord? matched = null;
-            foreach (var token in _tokens.Values)
+            foreach (var token in tokens.Values)
             {
                 if (CryptographicOperations.FixedTimeEquals(token.TokenHash, tokenHash))
                 {
@@ -249,22 +247,20 @@ public sealed class InMemoryPhase4Store : IPhase4Store
 
             if (matched is null || matched.RevokedAt is not null)
                 return Task.FromResult<McpTokenRecord?>(null);
-            if (matched.ExpiresAt is { } exp && now >= exp)
-                return Task.FromResult<McpTokenRecord?>(null);
-
-            return Task.FromResult<McpTokenRecord?>(CloneToken(matched));
+            return matched.ExpiresAt is { } exp && now >= exp
+                ? Task.FromResult<McpTokenRecord?>(null)
+                : Task.FromResult<McpTokenRecord?>(CloneToken(matched));
         }
     }
 
     public Task<IReadOnlyList<McpTokenRecord>> ListMcpTokensAsync(Guid userId, CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
-            IReadOnlyList<McpTokenRecord> list = _tokens.Values
+            IReadOnlyList<McpTokenRecord> list = [.. tokens.Values
                 .Where(t => t.UserId == userId)
                 .OrderByDescending(t => t.CreatedAt)
-                .Select(CloneToken)
-                .ToList();
+                .Select(CloneToken)];
             return Task.FromResult(list);
         }
     }
@@ -275,15 +271,15 @@ public sealed class InMemoryPhase4Store : IPhase4Store
         DateTimeOffset now,
         CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
-            if (!_tokens.TryGetValue(tokenId, out var token))
+            if (!tokens.TryGetValue(tokenId, out var token))
                 throw new StoreException(StoreErrorKind.NotFound, "MCP token not found.");
             if (token.UserId != requesterUserId)
                 throw new StoreException(StoreErrorKind.Forbidden, "Cannot revoke another user's MCP token.");
 
             if (token.RevokedAt is null)
-                _tokens[tokenId] = token with { RevokedAt = now };
+                tokens[tokenId] = token with { RevokedAt = now };
             return Task.CompletedTask;
         }
     }
@@ -296,16 +292,16 @@ public sealed class InMemoryPhase4Store : IPhase4Store
         DateTimeOffset executedAt,
         CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
             var entry = new McpAuditEntry(
-                Id: ++_nextAuditId,
+                Id: ++nextAuditId,
                 UserId: userId,
                 TokenId: tokenId,
                 ToolName: toolName,
                 Ok: ok,
                 ExecutedAt: executedAt);
-            _audit.Add(entry);
+            audit.Add(entry);
             return Task.FromResult(entry);
         }
     }
@@ -315,23 +311,22 @@ public sealed class InMemoryPhase4Store : IPhase4Store
         int limit = 100,
         CancellationToken ct = default)
     {
-        lock (_lock)
+        lock (syncLock)
         {
-            var take = Math.Clamp(limit, 1, 500);
-            IReadOnlyList<McpAuditEntry> list = _audit
+            int take = Math.Clamp(limit, 1, 500);
+            IReadOnlyList<McpAuditEntry> list = [.. audit
                 .Where(a => a.UserId == userId)
                 .OrderByDescending(a => a.ExecutedAt)
                 .ThenByDescending(a => a.Id)
-                .Take(take)
-                .ToList();
+                .Take(take)];
             return Task.FromResult(list);
         }
     }
 
-    private static McpTokenRecord CloneToken(McpTokenRecord t) =>
-        t with { TokenHash = (byte[])t.TokenHash.Clone(), Scopes = t.Scopes.ToArray() };
+    static McpTokenRecord CloneToken(McpTokenRecord t) =>
+        t with { TokenHash = (byte[])t.TokenHash.Clone(), Scopes = [.. t.Scopes] };
 
-    private static string? ExtractRuleId(string payloadJson)
+    static string? ExtractRuleId(string payloadJson)
     {
         try
         {

@@ -1,4 +1,3 @@
-using Mailien.Scripting;
 using Mailien.Scripting.Api;
 using Mailien.Specs;
 using Xunit;
@@ -7,9 +6,9 @@ namespace Mailien.Scripting.Tests;
 
 public sealed class RoslynSandboxTests
 {
-    private readonly RoslynScriptCompiler _compiler = new();
+    readonly RoslynScriptCompiler compiler = new();
 
-    private static RuleContext CreateRuleContext(
+    static RuleContext CreateRuleContext(
         string subject = "Critical OUTAGE on api-prod",
         string body = "Total: $14.99. Merged #412.",
         string fromEmail = "alerts@pagerduty.com",
@@ -53,7 +52,7 @@ public sealed class RoslynSandboxTests
     [Fact]
     public void CompileAndRun_ExpressionRule_Works()
     {
-        var res = _compiler.CompileRule("""Message.Subject.Contains("Critical") && Now.Hour < 7 && !Sender.InContacts""");
+        var res = compiler.CompileRule("""Message.Subject.Contains("Critical") && Now.Hour < 7 && !Sender.InContacts""");
         Assert.True(res.Success, string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         using var script = res.Script!;
 
@@ -66,13 +65,13 @@ public sealed class RoslynSandboxTests
     [Fact]
     public void CompileAndRun_StatementRule_InfersCapabilitiesAndRecordsActions()
     {
-        var code = """
+        string code = """
             if (Domain.AgeDays >= 0 && Domain.AgeDays < 14 && Message.Attachments.Any(a => a.Ext == ".zip"))
             {
                 Actions.AddScamScore(60, "New domain ZIP").EscalateToAi();
             }
             """;
-        var res = _compiler.CompileRule(code);
+        var res = compiler.CompileRule(code);
         Assert.True(res.Success, string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         using var script = res.Script!;
 
@@ -89,7 +88,7 @@ public sealed class RoslynSandboxTests
     [Fact]
     public void CompileAndRun_ExtractorScript_ExtractsStructuredValues()
     {
-        var res = _compiler.CompileExtractor("""
+        var res = compiler.CompileExtractor("""
             var pr = Regex.MatchGroup(Message.Subject, @"#(\d+)", 1);
             Extract.Set("prNumber", pr);
             Extract.Set("domainAge", Domain.AgeDays);
@@ -127,7 +126,7 @@ public sealed class RoslynSandboxTests
     [InlineData("""System.Text.RegularExpressions.Regex.IsMatch("aaa", "a+")""")]
     public void Sandbox_BlocksForbiddenApisAndSyntax(string maliciousScript)
     {
-        var res = _compiler.CompileRule(maliciousScript);
+        var res = compiler.CompileRule(maliciousScript);
         Assert.False(res.Success, $"Expected sandbox to reject: {maliciousScript}");
         Assert.Contains(res.Diagnostics, d => d.Code.StartsWith("MLNSEC", StringComparison.Ordinal));
     }
@@ -135,7 +134,7 @@ public sealed class RoslynSandboxTests
     [Fact]
     public void Sandbox_InfiniteLoop_AbortsWithBudgetExceeded()
     {
-        var res = _compiler.CompileRule("""
+        var res = compiler.CompileRule("""
             while (true)
             {
             }
@@ -143,33 +142,33 @@ public sealed class RoslynSandboxTests
         Assert.True(res.Success, string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         using var script = res.Script!;
 
-        Assert.Throws<ScriptBudgetExceededException>(() =>
+        _ = Assert.Throws<ScriptBudgetExceededException>(() =>
             script.Instance.Execute(CreateRuleContext(), new ScriptBudget(maxTicks: 200)));
     }
 
     [Fact]
     public void Sandbox_RecursiveLocalFunction_AbortsWithBudgetExceeded()
     {
-        var res = _compiler.CompileRule("""
+        var res = compiler.CompileRule("""
             int Recurse(int n) => Recurse(n + 1);
             Recurse(0);
             """);
         Assert.True(res.Success, string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         using var script = res.Script!;
 
-        Assert.Throws<ScriptBudgetExceededException>(() =>
+        _ = Assert.Throws<ScriptBudgetExceededException>(() =>
             script.Instance.Execute(CreateRuleContext(), new ScriptBudget(maxTicks: 100)));
     }
 
     [Fact]
     public void Sandbox_PathologicalRegex_TimesOutSafely()
     {
-        var res = _compiler.CompileRule("""Regex.IsMatch(Message.BodyText, "(a+)+$")""");
+        var res = compiler.CompileRule("""Regex.IsMatch(Message.BodyText, "(a+)+$")""");
         Assert.True(res.Success, string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         using var script = res.Script!;
 
         var ctx = CreateRuleContext(body: new string('a', 35) + "!");
-        Assert.Throws<System.Text.RegularExpressions.RegexMatchTimeoutException>(() =>
+        _ = Assert.Throws<System.Text.RegularExpressions.RegexMatchTimeoutException>(() =>
             script.Instance.Execute(ctx, new ScriptBudget()));
     }
 
@@ -193,7 +192,7 @@ public sealed class RoslynSandboxTests
             DeclaredCapabilities = ["read:mail"] // missing action:webhook!
         };
 
-        var analysis = _compiler.AnalyzeWorkspaceSpec(spec);
+        var analysis = compiler.AnalyzeWorkspaceSpec(spec);
         Assert.False(analysis.IsValid);
         Assert.Contains(analysis.Diagnostics, d => d.Code == "MLNSEC003" && d.Message.Contains("action:webhook", StringComparison.Ordinal));
     }
@@ -247,19 +246,100 @@ public sealed class RoslynSandboxTests
 
         var ctx = CreateRuleContext(subject: "Your Receipt", body: "Thank you! Total $12.50", inContacts: false,
             now: new DateTimeOffset(2026, 12, 20, 22, 15, 0, TimeSpan.Zero));
-        var sim = new InboxSimulator(_compiler);
+        var sim = new InboxSimulator(compiler);
         var report = sim.Simulate(
             spec,
             [new SimulationEmail(ctx.Message, ctx.Thread, ctx.Sender, ctx.Domain, ctx.Calendar, ctx.Me)],
             ctx.Now);
 
         Assert.Empty(report.RuntimeErrors);
-        Assert.Single(report.Results);
+        _ = Assert.Single(report.Results);
         var r = report.Results[0];
         Assert.Contains("night-mute", r.MatchedRules);
         Assert.Contains("small-receipt", r.MatchedRules);
         Assert.Contains(r.PlannedActions, a => a.Type == "suppress_notification");
         Assert.Contains(r.PlannedActions, a => a.Type == "archive");
         Assert.Equal(12.50m, r.ExtractedAnnotations["finance.receipt"]["amount"]);
+    }
+
+    [Theory]
+    [InlineData("unread:true", false, false, false, false, false, true)]
+    [InlineData("unread:true", true, false, false, false, false, false)]
+    [InlineData("unread:false", true, false, false, false, false, true)]
+    [InlineData("unread:false", false, false, false, false, false, false)]
+    [InlineData("has:attachment", false, false, true, false, false, true)]
+    [InlineData("has:attachment", false, false, false, false, false, false)]
+    [InlineData("has:unsubscribe", false, false, false, true, false, true)]
+    [InlineData("has:unsubscribe:true", false, false, false, false, false, false)]
+    [InlineData("-has:unsubscribe", false, false, false, false, false, true)]
+    [InlineData("has:unsubscribe:false", false, false, false, true, false, false)]
+    [InlineData("has:userlabels", false, false, false, false, false, false)]
+    [InlineData("-has:userlabels", false, false, false, false, false, true)]
+    [InlineData("sender.in_contacts:true", false, false, false, false, true, true)]
+    [InlineData("sender.in_contacts:true", false, false, false, false, false, false)]
+    [InlineData("sender.in_contacts:false", false, false, false, false, false, true)]
+    [InlineData("sender.in_contacts:false", false, false, false, false, true, false)]
+    [InlineData("in:all", true, false, false, false, false, true)]
+    [InlineData("in:starred", false, true, false, false, false, true)]
+    [InlineData("in:starred", false, false, false, false, false, false)]
+    [InlineData("in:unread", false, false, false, false, false, true)]
+    [InlineData("in:unread", true, false, false, false, false, false)]
+    [InlineData("in:inbox", false, false, false, false, false, true)]
+    [InlineData("in:archive", false, false, false, false, false, false)]
+    [InlineData("from:pagerduty", false, false, false, false, false, true)]
+    [InlineData("from:Alerts", false, false, false, false, false, true)]
+    [InlineData("from:nobody@nowhere.test", false, false, false, false, false, false)]
+    [InlineData("subject:OUTAGE", false, false, false, false, false, true)]
+    [InlineData("subject:missing", false, false, false, false, false, false)]
+    [InlineData("label:Inbox", false, false, false, false, false, true)]
+    [InlineData("label:Finance", false, false, false, false, false, false)]
+    [InlineData("unknown:value", false, false, false, false, false, true)]
+    [InlineData("OUTAGE", false, false, false, false, false, true)]
+    [InlineData("14.99", false, false, false, false, false, true)]
+    [InlineData("pagerduty.com", false, false, false, false, false, true)]
+    [InlineData("\"Critical OUTAGE\" unread:true from:alerts", false, false, false, false, false, true)]
+    [InlineData("\"Critical OUTAGE\" unread:false", false, false, false, false, false, false)]
+    public void DeclarativeRuleEvaluator_MatchesQueryTokensAndStaticFlags(
+        string query,
+        bool isRead,
+        bool isStarred,
+        bool hasAttachment,
+        bool hasUnsubscribe,
+        bool inContacts,
+        bool expected)
+    {
+        var baseCtx = CreateRuleContext(
+            attachmentName: hasAttachment ? "doc.pdf" : string.Empty,
+            inContacts: inContacts);
+        var msg = baseCtx.Message with
+        {
+            IsRead = isRead,
+            IsStarred = isStarred,
+            HasListUnsubscribe = hasUnsubscribe
+        };
+
+        bool actual = DeclarativeRuleEvaluator.EvaluateCondition(
+            new RuleConditionSpec { Query = query },
+            msg,
+            baseCtx.Sender,
+            baseCtx.Domain,
+            baseCtx.Now);
+
+        Assert.Equal(expected, actual);
+    }
+
+    [Fact]
+    public void DeclarativeRuleEvaluator_UserLabelsFlags_EvaluateCorrectly()
+    {
+        var baseCtx = CreateRuleContext();
+        var withUserLabel = baseCtx.Message with { Labels = ["Inbox", "Finance/Tax"] };
+        var systemOnly = baseCtx.Message with { Labels = ["Inbox", "Starred"] };
+
+        Assert.True(DeclarativeRuleEvaluator.EvaluateCondition(new RuleConditionSpec { Query = "has:userlabels" }, withUserLabel, baseCtx.Sender, baseCtx.Domain, baseCtx.Now));
+        Assert.True(DeclarativeRuleEvaluator.EvaluateCondition(new RuleConditionSpec { Query = "has:userlabels:true" }, withUserLabel, baseCtx.Sender, baseCtx.Domain, baseCtx.Now));
+        Assert.False(DeclarativeRuleEvaluator.EvaluateCondition(new RuleConditionSpec { Query = "has:userlabels" }, systemOnly, baseCtx.Sender, baseCtx.Domain, baseCtx.Now));
+        Assert.True(DeclarativeRuleEvaluator.EvaluateCondition(new RuleConditionSpec { Query = "-has:userlabels" }, systemOnly, baseCtx.Sender, baseCtx.Domain, baseCtx.Now));
+        Assert.True(DeclarativeRuleEvaluator.EvaluateCondition(new RuleConditionSpec { Query = "has:userlabels:false" }, systemOnly, baseCtx.Sender, baseCtx.Domain, baseCtx.Now));
+        Assert.False(DeclarativeRuleEvaluator.EvaluateCondition(new RuleConditionSpec { Query = "-has:userlabels" }, withUserLabel, baseCtx.Sender, baseCtx.Domain, baseCtx.Now));
     }
 }

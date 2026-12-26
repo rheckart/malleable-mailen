@@ -4,10 +4,10 @@ namespace Mailien.Desktop;
 
 public sealed class LinuxDesktopBridge : IAsyncDisposable
 {
-    private DBusConnection? _connection;
-    private bool _disposed;
+    DBusConnection? connection;
+    bool disposed;
 
-    public bool IsConnected => _connection is not null;
+    public bool IsConnected => connection is not null;
     public string? LastError { get; private set; }
     public string? LastTrayTooltip { get; private set; }
     public event Action<string>? MailtoRequested;
@@ -20,7 +20,7 @@ public sealed class LinuxDesktopBridge : IAsyncDisposable
             return false;
         }
 
-        var sessionAddress = DBusAddress.Session;
+        string? sessionAddress = DBusAddress.Session;
         if (string.IsNullOrWhiteSpace(sessionAddress))
         {
             LastError = "No D-Bus session bus address available.";
@@ -32,7 +32,7 @@ public sealed class LinuxDesktopBridge : IAsyncDisposable
             ct.ThrowIfCancellationRequested();
             var connection = new DBusConnection(sessionAddress);
             await connection.ConnectAsync().ConfigureAwait(false);
-            _connection = connection;
+            this.connection = connection;
             LastError = null;
             return true;
         }
@@ -49,13 +49,13 @@ public sealed class LinuxDesktopBridge : IAsyncDisposable
         int expireTimeoutMs = 5000,
         CancellationToken ct = default)
     {
-        if (_connection is null && !await TryConnectAsync(ct).ConfigureAwait(false))
+        if (connection is null && !await TryConnectAsync(ct).ConfigureAwait(false))
             return false;
 
         try
         {
             var message = BuildNotificationMessage(summary, body, expireTimeoutMs);
-            await _connection!.CallMethodAsync(message).ConfigureAwait(false);
+            await connection!.CallMethodAsync(message).ConfigureAwait(false);
             return true;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -78,9 +78,9 @@ public sealed class LinuxDesktopBridge : IAsyncDisposable
             MailtoRequested?.Invoke(uri);
     }
 
-    private MessageBuffer BuildNotificationMessage(string summary, string body, int expireTimeoutMs)
+    MessageBuffer BuildNotificationMessage(string summary, string body, int expireTimeoutMs)
     {
-        var writer = _connection!.GetMessageWriter();
+        var writer = connection!.GetMessageWriter();
         writer.WriteMethodCallHeader(
             destination: "org.freedesktop.Notifications",
             path: "/org/freedesktop/Notifications",
@@ -101,11 +101,11 @@ public sealed class LinuxDesktopBridge : IAsyncDisposable
 
     public ValueTask DisposeAsync()
     {
-        if (!_disposed)
+        if (!disposed)
         {
-            _disposed = true;
-            _connection?.Dispose();
-            _connection = null;
+            disposed = true;
+            connection?.Dispose();
+            connection = null;
         }
         return ValueTask.CompletedTask;
     }

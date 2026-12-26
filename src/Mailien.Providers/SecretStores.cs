@@ -7,23 +7,23 @@ namespace Mailien.Providers;
 
 public sealed class InMemorySecretStore : ISecretStore
 {
-    private readonly ConcurrentDictionary<string, string> _secrets = new(StringComparer.Ordinal);
+    readonly ConcurrentDictionary<string, string> secrets = new(StringComparer.Ordinal);
 
-    public int Count => _secrets.Count;
-    public IReadOnlyCollection<string> Keys => _secrets.Keys.ToList();
+    public int Count => secrets.Count;
+    public IReadOnlyCollection<string> Keys => [.. secrets.Keys];
 
     public Task<string?> GetAsync(string key, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ct.ThrowIfCancellationRequested();
-        return Task.FromResult(_secrets.TryGetValue(key, out var value) ? value : null);
+        return Task.FromResult(secrets.TryGetValue(key, out string? value) ? value : null);
     }
 
     public Task SetAsync(string key, string value, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ct.ThrowIfCancellationRequested();
-        _secrets[key] = value ?? string.Empty;
+        secrets[key] = value ?? string.Empty;
         return Task.CompletedTask;
     }
 
@@ -31,11 +31,11 @@ public sealed class InMemorySecretStore : ISecretStore
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         ct.ThrowIfCancellationRequested();
-        _secrets.TryRemove(key, out _);
+        _ = secrets.TryRemove(key, out _);
         return Task.CompletedTask;
     }
 
-    public void Clear() => _secrets.Clear();
+    public void Clear() => secrets.Clear();
 }
 
 /// <summary>
@@ -43,37 +43,31 @@ public sealed class InMemorySecretStore : ISecretStore
 /// Gracefully reports <see cref="IsAvailable"/> = false and falls back to an optional
 /// fallback <see cref="ISecretStore"/> when the session bus or Secret Service is unavailable.
 /// </summary>
-public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
+public sealed class LinuxSecretServiceStore(ISecretStore? fallback = null) : ISecretStore, IAsyncDisposable
 {
-    private const string ServiceBusName = "org.freedesktop.secrets";
-    private const string ServicePath = "/org/freedesktop/secrets";
-    private const string ServiceInterface = "org.freedesktop.Secret.Service";
-    private const string CollectionInterface = "org.freedesktop.Secret.Collection";
-    private const string ItemInterface = "org.freedesktop.Secret.Item";
-    private const string AppAttribute = "mailien";
-    private const string KeyAttribute = "key";
+    const string ServiceBusName = "org.freedesktop.secrets";
+    const string ServicePath = "/org/freedesktop/secrets";
+    const string ServiceInterface = "org.freedesktop.Secret.Service";
+    const string CollectionInterface = "org.freedesktop.Secret.Collection";
+    const string ItemInterface = "org.freedesktop.Secret.Item";
+    const string AppAttribute = "mailien";
+    const string KeyAttribute = "key";
 
-    private readonly ISecretStore? _fallback;
-    private readonly SemaphoreSlim _initLock = new(1, 1);
-    private DBusConnection? _connection;
-    private ObjectPath? _sessionPath;
-    private ObjectPath? _collectionPath;
-    private bool _initialized;
-    private bool _available;
+    readonly ISecretStore? fallback = fallback ?? new InMemorySecretStore();
+    readonly SemaphoreSlim initLock = new(1, 1);
+    DBusConnection? connection;
+    ObjectPath? sessionPath;
+    ObjectPath? collectionPath;
+    bool initialized;
 
-    public bool IsAvailable => _available;
+    public bool IsAvailable { get; private set; }
     public string? LastError { get; private set; }
-
-    public LinuxSecretServiceStore(ISecretStore? fallback = null)
-    {
-        _fallback = fallback ?? new InMemorySecretStore();
-    }
 
     public async Task<string?> GetAsync(string key, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         if (!await EnsureConnectedAsync(ct).ConfigureAwait(false))
-            return _fallback is not null ? await _fallback.GetAsync(key, ct).ConfigureAwait(false) : null;
+            return this.fallback is not null ? await this.fallback.GetAsync(key, ct).ConfigureAwait(false) : null;
 
         try
         {
@@ -87,7 +81,7 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
             if (targetPath is not null)
                 return await ReadItemSecretAsync(targetPath.Value).ConfigureAwait(false);
 
-            if (TryParseLegacyAccountKey(key, out var accountId, out var kind))
+            if (TryParseLegacyAccountKey(key, out string? accountId, out string? kind))
             {
                 var legacy = await SearchByAttributesAsync(new Dictionary<string, string>(StringComparer.Ordinal)
                 {
@@ -105,7 +99,7 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
         catch (Exception ex)
         {
             MarkUnavailable(ex);
-            return _fallback is not null ? await _fallback.GetAsync(key, ct).ConfigureAwait(false) : null;
+            return this.fallback is not null ? await this.fallback.GetAsync(key, ct).ConfigureAwait(false) : null;
         }
     }
 
@@ -114,8 +108,8 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         if (!await EnsureConnectedAsync(ct).ConfigureAwait(false))
         {
-            if (_fallback is not null)
-                await _fallback.SetAsync(key, value, ct).ConfigureAwait(false);
+            if (this.fallback is not null)
+                await this.fallback.SetAsync(key, value, ct).ConfigureAwait(false);
             return;
         }
 
@@ -126,8 +120,8 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
         catch (Exception ex)
         {
             MarkUnavailable(ex);
-            if (_fallback is not null)
-                await _fallback.SetAsync(key, value, ct).ConfigureAwait(false);
+            if (this.fallback is not null)
+                await this.fallback.SetAsync(key, value, ct).ConfigureAwait(false);
         }
     }
 
@@ -136,8 +130,8 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
         ArgumentException.ThrowIfNullOrWhiteSpace(key);
         if (!await EnsureConnectedAsync(ct).ConfigureAwait(false))
         {
-            if (_fallback is not null)
-                await _fallback.DeleteAsync(key, ct).ConfigureAwait(false);
+            if (this.fallback is not null)
+                await this.fallback.DeleteAsync(key, ct).ConfigureAwait(false);
             return;
         }
 
@@ -156,30 +150,30 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
         catch (Exception ex)
         {
             MarkUnavailable(ex);
-            if (_fallback is not null)
-                await _fallback.DeleteAsync(key, ct).ConfigureAwait(false);
+            if (this.fallback is not null)
+                await this.fallback.DeleteAsync(key, ct).ConfigureAwait(false);
         }
     }
 
-    private async Task<bool> EnsureConnectedAsync(CancellationToken ct)
+    async Task<bool> EnsureConnectedAsync(CancellationToken ct)
     {
-        if (_initialized)
-            return _available;
+        if (initialized)
+            return IsAvailable;
 
-        await _initLock.WaitAsync(ct).ConfigureAwait(false);
+        await initLock.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_initialized)
-                return _available;
+            if (initialized)
+                return IsAvailable;
 
-            _initialized = true;
-            var address = DBusAddress.Session;
+            initialized = true;
+            string? address = DBusAddress.Session;
             if (string.IsNullOrWhiteSpace(address))
             {
-                var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+                string? runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
                 if (!string.IsNullOrWhiteSpace(runtimeDir))
                 {
-                    var busPath = Path.Combine(runtimeDir, "bus");
+                    string busPath = Path.Combine(runtimeDir, "bus");
                     if (File.Exists(busPath))
                         address = $"unix:path={busPath}";
                 }
@@ -188,7 +182,7 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
             if (string.IsNullOrWhiteSpace(address))
             {
                 LastError = "DBUS_SESSION_BUS_ADDRESS is not set.";
-                _available = false;
+                IsAvailable = false;
                 return false;
             }
 
@@ -201,30 +195,30 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
             {
                 conn.Dispose();
                 LastError = "Secret Service default collection is not available.";
-                _available = false;
+                IsAvailable = false;
                 return false;
             }
 
-            _connection = conn;
-            _sessionPath = sessionPath;
-            _collectionPath = collectionPath;
-            _available = true;
+            connection = conn;
+            this.sessionPath = sessionPath;
+            this.collectionPath = collectionPath;
+            IsAvailable = true;
             LastError = null;
             return true;
         }
         catch (Exception ex)
         {
             LastError = ex.Message;
-            _available = false;
+            IsAvailable = false;
             return false;
         }
         finally
         {
-            _initLock.Release();
+            _ = initLock.Release();
         }
     }
 
-    private static Task<ObjectPath> OpenPlainSessionAsync(DBusConnection conn)
+    static Task<ObjectPath> OpenPlainSessionAsync(DBusConnection conn)
     {
         static MessageBuffer BuildRequest(DBusConnection c)
         {
@@ -242,7 +236,7 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
 
         return conn.CallMethodAsync(
             BuildRequest(conn),
-            static (Message message, object? _) =>
+            static (message, _) =>
             {
                 var reader = message.GetBodyReader();
                 _ = reader.ReadVariantValue();
@@ -251,7 +245,7 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
             null);
     }
 
-    private static Task<ObjectPath> ReadDefaultCollectionAsync(DBusConnection conn)
+    static Task<ObjectPath> ReadDefaultCollectionAsync(DBusConnection conn)
     {
         static MessageBuffer BuildRequest(DBusConnection c)
         {
@@ -268,7 +262,7 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
 
         return conn.CallMethodAsync(
             BuildRequest(conn),
-            static (Message message, object? _) =>
+            static (message, _) =>
             {
                 var reader = message.GetBodyReader();
                 return reader.ReadObjectPath();
@@ -283,11 +277,11 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
         if (string.IsNullOrWhiteSpace(key))
             return false;
 
-        var trimmed = key.Trim();
+        string trimmed = key.Trim();
         if (trimmed.StartsWith("account_secret:", StringComparison.Ordinal))
             trimmed = trimmed["account_secret:".Length..];
 
-        var sep = trimmed.LastIndexOf(':');
+        int sep = trimmed.LastIndexOf(':');
         if (sep <= 0 || sep >= trimmed.Length - 1)
             return false;
 
@@ -296,7 +290,7 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
         return !string.IsNullOrWhiteSpace(accountId) && !string.IsNullOrWhiteSpace(kind);
     }
 
-    private async Task<ObjectPath?> ResolveUnlockedItemAsync((List<ObjectPath> Unlocked, List<ObjectPath> Locked) found)
+    async Task<ObjectPath?> ResolveUnlockedItemAsync((List<ObjectPath> Unlocked, List<ObjectPath> Locked) found)
     {
         if (found.Unlocked.Count > 0)
             return found.Unlocked[0];
@@ -312,9 +306,9 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
         return null;
     }
 
-    private Task<(List<ObjectPath> Unlocked, List<ObjectPath> Locked)> SearchByAttributesAsync(IReadOnlyDictionary<string, string> attrs)
+    Task<(List<ObjectPath> Unlocked, List<ObjectPath> Locked)> SearchByAttributesAsync(IReadOnlyDictionary<string, string> attrs)
     {
-        var conn = _connection!;
+        var conn = connection!;
         static MessageBuffer BuildRequest(DBusConnection c, IReadOnlyDictionary<string, string> searchAttrs)
         {
             using var writer = c.GetMessageWriter();
@@ -337,7 +331,7 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
 
         return conn.CallMethodAsync(
             BuildRequest(conn, attrs),
-            static (Message message, object? _) =>
+            static (message, _) =>
             {
                 var reader = message.GetBodyReader();
                 var unlocked = reader.ReadArrayOfObjectPath();
@@ -347,9 +341,9 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
             null);
     }
 
-    private Task<List<ObjectPath>> UnlockItemsAsync(IReadOnlyList<ObjectPath> lockedPaths)
+    Task<List<ObjectPath>> UnlockItemsAsync(IReadOnlyList<ObjectPath> lockedPaths)
     {
-        var conn = _connection!;
+        var conn = connection!;
         static MessageBuffer BuildRequest(DBusConnection c, IReadOnlyList<ObjectPath> paths)
         {
             using var writer = c.GetMessageWriter();
@@ -368,7 +362,7 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
 
         return conn.CallMethodAsync(
             BuildRequest(conn, lockedPaths),
-            static (Message message, object? _) =>
+            static (message, _) =>
             {
                 var reader = message.GetBodyReader();
                 var unlocked = reader.ReadArrayOfObjectPath();
@@ -378,10 +372,10 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
             null);
     }
 
-    private Task<string> ReadItemSecretAsync(ObjectPath itemPath)
+    Task<string> ReadItemSecretAsync(ObjectPath itemPath)
     {
-        var conn = _connection!;
-        var sessionPath = _sessionPath!.Value;
+        var conn = connection!;
+        var sessionPath = this.sessionPath!.Value;
         static MessageBuffer BuildRequest(DBusConnection c, ObjectPath path, ObjectPath session)
         {
             using var writer = c.GetMessageWriter();
@@ -397,25 +391,25 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
 
         return conn.CallMethodAsync(
             BuildRequest(conn, itemPath, sessionPath),
-            static (Message message, object? _) =>
+            static (message, _) =>
             {
                 var reader = message.GetBodyReader();
                 reader.AlignStruct();
                 _ = reader.ReadObjectPath(); // session
                 _ = reader.ReadArrayOfByte(); // parameters
-                var secretBytes = reader.ReadArrayOfByte(); // value
+                byte[] secretBytes = reader.ReadArrayOfByte(); // value
                 _ = reader.ReadString(); // content_type
                 return Encoding.UTF8.GetString(secretBytes);
             },
             null);
     }
 
-    private Task CreateOrReplaceItemAsync(string key, string value)
+    Task CreateOrReplaceItemAsync(string key, string value)
     {
-        var conn = _connection!;
-        var collectionPath = _collectionPath!.Value;
-        var sessionPath = _sessionPath!.Value;
-        var secretBytes = Encoding.UTF8.GetBytes(value);
+        var conn = connection!;
+        var collectionPath = this.collectionPath!.Value;
+        var sessionPath = this.sessionPath!.Value;
+        byte[] secretBytes = Encoding.UTF8.GetBytes(value);
 
         static MessageBuffer BuildRequest(DBusConnection c, ObjectPath collection, ObjectPath session, string itemKey, byte[] bytes)
         {
@@ -454,9 +448,9 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
         return conn.CallMethodAsync(BuildRequest(conn, collectionPath, sessionPath, key, secretBytes));
     }
 
-    private Task DeleteItemAsync(ObjectPath itemPath)
+    Task DeleteItemAsync(ObjectPath itemPath)
     {
-        var conn = _connection!;
+        var conn = connection!;
         static MessageBuffer BuildRequest(DBusConnection c, ObjectPath path)
         {
             using var writer = c.GetMessageWriter();
@@ -471,17 +465,17 @@ public sealed class LinuxSecretServiceStore : ISecretStore, IAsyncDisposable
         return conn.CallMethodAsync(BuildRequest(conn, itemPath));
     }
 
-    private void MarkUnavailable(Exception ex)
+    void MarkUnavailable(Exception ex)
     {
         LastError = ex.Message;
-        _available = false;
+        IsAvailable = false;
     }
 
     public ValueTask DisposeAsync()
     {
-        _connection?.Dispose();
-        _connection = null;
-        _initLock.Dispose();
+        connection?.Dispose();
+        connection = null;
+        initLock.Dispose();
         return ValueTask.CompletedTask;
     }
 }

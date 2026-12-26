@@ -2,21 +2,14 @@ using Mailien.Specs;
 
 namespace Mailien.UI.Services;
 
-public sealed class KeymapService
+public sealed class KeymapService(WorkspaceStateService state, IMailienUiDataAdapter data)
 {
-    private readonly WorkspaceStateService _state;
-    private readonly IMailienUiDataAdapter _data;
-    private string? _pendingChordPrefix;
+    readonly WorkspaceStateService state = state ?? throw new ArgumentNullException(nameof(state));
+    readonly IMailienUiDataAdapter data = data ?? throw new ArgumentNullException(nameof(data));
 
-    public KeymapService(WorkspaceStateService state, IMailienUiDataAdapter data)
-    {
-        _state = state ?? throw new ArgumentNullException(nameof(state));
-        _data = data ?? throw new ArgumentNullException(nameof(data));
-    }
+    public string? PendingChordPrefix { get; private set; }
 
-    public string? PendingChordPrefix => _pendingChordPrefix;
-
-    public void ClearPendingChord() => _pendingChordPrefix = null;
+    public void ClearPendingChord() => PendingChordPrefix = null;
 
     public static string NormalizeKeyChord(string key, bool ctrl = false, bool shift = false, bool alt = false, bool meta = false)
     {
@@ -28,11 +21,11 @@ public sealed class KeymapService
         if (alt) parts.Add("Alt");
         if (meta) parts.Add("Meta");
 
-        var isSingleSymbol = key.Length == 1 && !char.IsLetterOrDigit(key[0]);
+        bool isSingleSymbol = key.Length == 1 && !char.IsLetterOrDigit(key[0]);
         if (shift && !isSingleSymbol)
             parts.Add("Shift");
 
-        var normalizedKey = key.Length == 1
+        string normalizedKey = key.Length == 1
             ? (ctrl || alt || meta ? key.ToUpperInvariant() : key)
             : key.Trim();
         parts.Add(normalizedKey);
@@ -44,23 +37,23 @@ public sealed class KeymapService
         if (string.IsNullOrWhiteSpace(rawKeyChord))
             return false;
 
-        var effectiveContext = string.IsNullOrWhiteSpace(context) ? _state.ActivePerspectiveId : context;
-        var candidate = rawKeyChord.Trim();
+        string effectiveContext = string.IsNullOrWhiteSpace(context) ? this.state.ActivePerspectiveId : context;
+        string candidate = rawKeyChord.Trim();
 
         // 1. Check multi-key chord completion against WorkspaceSpec.Keymaps first.
-        if (_pendingChordPrefix is not null)
+        if (PendingChordPrefix is not null)
         {
-            var combined = $"{_pendingChordPrefix} {candidate}";
-            _pendingChordPrefix = null;
+            string combined = $"{PendingChordPrefix} {candidate}";
+            PendingChordPrefix = null;
             var chordMatch = FindKeymap(combined, effectiveContext);
             if (chordMatch is not null)
                 return await ExecuteActionsAsync(chordMatch.Actions, ct);
         }
 
         // 2. Check if this key starts a declared multi-key chord.
-        if (_state.ActiveSpec.Keymaps.Any(k => MatchesContext(k, effectiveContext) && IsChordPrefix(k.Keys, candidate)))
+        if (this.state.ActiveSpec.Keymaps.Any(k => MatchesContext(k, effectiveContext) && IsChordPrefix(k.Keys, candidate)))
         {
-            _pendingChordPrefix = candidate;
+            PendingChordPrefix = candidate;
             return true;
         }
 
@@ -70,12 +63,12 @@ public sealed class KeymapService
             return await ExecuteActionsAsync(matched.Actions, ct);
 
         // 4. Perspective shortcut matching (e.g. Ctrl+1..Ctrl+9).
-        foreach (var perspective in _state.ActiveSpec.Perspectives)
+        foreach (var perspective in this.state.ActiveSpec.Perspectives)
         {
             if (!string.IsNullOrWhiteSpace(perspective.Shortcut) &&
                 ChordsEqual(perspective.Shortcut, candidate))
             {
-                _state.SetPerspective(perspective.Id);
+                this.state.SetPerspective(perspective.Id);
                 return true;
             }
         }
@@ -83,22 +76,22 @@ public sealed class KeymapService
         if (candidate.Length == 6 && candidate.StartsWith("Ctrl+", StringComparison.OrdinalIgnoreCase) &&
             char.IsDigit(candidate[5]) && candidate[5] is >= '1' and <= '9')
         {
-            return _state.SelectPerspectiveByIndex(candidate[5] - '0');
+            return this.state.SelectPerspectiveByIndex(candidate[5] - '0');
         }
 
         // 5. Built-in Spec Time-Machine, Sculptor, and Settings shortcuts.
         if (ChordsEqual(candidate, "Ctrl+Z"))
-            return _state.Undo();
+            return this.state.Undo();
         if (ChordsEqual(candidate, "Ctrl+Shift+Z") || ChordsEqual(candidate, "Ctrl+Y"))
-            return _state.Redo();
+            return this.state.Redo();
         if (ChordsEqual(candidate, "Ctrl+K"))
         {
-            _state.ToggleSculptor();
+            this.state.ToggleSculptor();
             return true;
         }
         if (ChordsEqual(candidate, "Ctrl+,"))
         {
-            _state.OpenSettings();
+            this.state.OpenSettings();
             return true;
         }
 
@@ -110,46 +103,46 @@ public sealed class KeymapService
         if (actions.Count == 0)
             return false;
 
-        var executedAny = false;
-        foreach (var action in actions)
+        bool executedAny = false;
+        foreach (string action in actions)
         {
             if (string.IsNullOrWhiteSpace(action))
                 continue;
 
-            var trimmed = action.Trim();
+            string trimmed = action.Trim();
             executedAny |= await ExecuteSingleActionAsync(trimmed, ct);
         }
         return executedAny;
     }
 
-    private async Task<bool> ExecuteSingleActionAsync(string action, CancellationToken ct)
+    async Task<bool> ExecuteSingleActionAsync(string action, CancellationToken ct)
     {
         if (action.StartsWith("switch_perspective:", StringComparison.OrdinalIgnoreCase))
         {
-            var id = action["switch_perspective:".Length..].Trim();
-            _state.SetPerspective(id);
+            string id = action["switch_perspective:".Length..].Trim();
+            this.state.SetPerspective(id);
             return true;
         }
 
         if (action.StartsWith("search:", StringComparison.OrdinalIgnoreCase))
         {
-            _state.SetSearchQuery(action["search:".Length..].Trim());
+            this.state.SetSearchQuery(action["search:".Length..].Trim());
             return true;
         }
 
-        if (action.StartsWith("label:", StringComparison.OrdinalIgnoreCase) && _state.SelectedThreadId is { } lblThread)
+        if (action.StartsWith("label:", StringComparison.OrdinalIgnoreCase) && this.state.SelectedThreadId is { } lblThread)
         {
-            await _data.ApplyThreadActionAsync(lblThread, "label", action["label:".Length..].Trim(), ct);
-            _state.RaiseDataChanged();
+            await this.data.ApplyThreadActionAsync(lblThread, "label", action["label:".Length..].Trim(), ct);
+            this.state.RaiseDataChanged();
             return true;
         }
 
-        if (action.StartsWith("snooze:", StringComparison.OrdinalIgnoreCase) && _state.SelectedThreadId is { } snzThread)
+        if (action.StartsWith("snooze:", StringComparison.OrdinalIgnoreCase) && this.state.SelectedThreadId is { } snzThread)
         {
-            var hours = action["snooze:".Length..].Trim();
-            await _data.ApplyThreadActionAsync(snzThread, "snooze", string.IsNullOrEmpty(hours) ? "16" : hours, ct);
-            _state.Notify($"Snoozed thread for {(string.IsNullOrEmpty(hours) ? "16" : hours)}h.");
-            _state.RaiseDataChanged();
+            string hours = action["snooze:".Length..].Trim();
+            await this.data.ApplyThreadActionAsync(snzThread, "snooze", string.IsNullOrEmpty(hours) ? "16" : hours, ct);
+            this.state.Notify($"Snoozed thread for {(string.IsNullOrEmpty(hours) ? "16" : hours)}h.");
+            this.state.RaiseDataChanged();
             return true;
         }
 
@@ -171,44 +164,44 @@ public sealed class KeymapService
             case "mark_read":
             case "mark_unread":
             case "scam_check":
-                if (_state.SelectedThreadId is { } threadId)
+                if (this.state.SelectedThreadId is { } threadId)
                 {
-                    await _data.ApplyThreadActionAsync(threadId, action.ToLowerInvariant(), ct: ct);
-                    _state.Notify($"Applied '{action}' to thread.");
-                    _state.RaiseDataChanged();
+                    await this.data.ApplyThreadActionAsync(threadId, action.ToLowerInvariant(), ct: ct);
+                    this.state.Notify($"Applied '{action}' to thread.");
+                    this.state.RaiseDataChanged();
                     return true;
                 }
                 return false;
             case "snooze":
-                if (_state.SelectedThreadId is { } snoozeThreadId)
+                if (this.state.SelectedThreadId is { } snoozeThreadId)
                 {
-                    await _data.ApplyThreadActionAsync(snoozeThreadId, "snooze", "16", ct);
-                    _state.Notify("Snoozed thread until tomorrow.");
-                    _state.RaiseDataChanged();
+                    await this.data.ApplyThreadActionAsync(snoozeThreadId, "snooze", "16", ct);
+                    this.state.Notify("Snoozed thread until tomorrow.");
+                    this.state.RaiseDataChanged();
                     return true;
                 }
                 return false;
             case "open_dossier":
-                if (_state.ActiveSpec.Perspectives.FirstOrDefault(p => LayoutContainsComponent(p.Layout, "CorrespondentDossier")) is { } dossierPerspective)
+                if (this.state.ActiveSpec.Perspectives.FirstOrDefault(p => LayoutContainsComponent(p.Layout, "CorrespondentDossier")) is { } dossierPerspective)
                 {
-                    _state.SetPerspective(dossierPerspective.Id);
+                    this.state.SetPerspective(dossierPerspective.Id);
                     return true;
                 }
-                _state.Notify("Showing sender details for selected thread.");
+                this.state.Notify("Showing sender details for selected thread.");
                 return true;
             case "open_compose":
-                _state.ToggleCompose(true);
+                this.state.ToggleCompose(true);
                 return true;
             case "reply":
             case "reply_all":
             case "forward":
-                if (_state.SelectedThreadId is { } rfThreadId)
+                if (this.state.SelectedThreadId is { } rfThreadId)
                 {
-                    var msgs = await _data.GetThreadMessagesAsync(rfThreadId, ct: ct);
-                    var latest = msgs.LastOrDefault();
+                    var msgs = await this.data.GetThreadMessagesAsync(rfThreadId, ct: ct);
+                    var latest = msgs.Count > 0 ? msgs[^1] : null;
                     if (latest is null)
                         return false;
-                    var lower = action.ToLowerInvariant();
+                    string lower = action.ToLowerInvariant();
                     UiComposeRequest req;
                     if (lower == "forward")
                     {
@@ -216,34 +209,34 @@ public sealed class KeymapService
                     }
                     else
                     {
-                        var identities = await _data.GetSendIdentitiesAsync(ct);
-                        var selfEmail = identities.FirstOrDefault(i => i.IsDefault)?.Email ?? identities.FirstOrDefault()?.Email;
+                        var identities = await this.data.GetSendIdentitiesAsync(ct);
+                        string? selfEmail = identities.FirstOrDefault(i => i.IsDefault)?.Email ?? (identities.Count > 0 ? identities[0].Email : null);
                         req = ComposeHtmlHelper.BuildReplyRequest(latest, lower == "reply_all", selfEmail);
                     }
-                    _state.OpenCompose(req);
+                    this.state.OpenCompose(req);
                     return true;
                 }
                 return false;
             case "open_sculptor":
-                _state.ToggleSculptor(true);
+                this.state.ToggleSculptor(true);
                 return true;
             case "open_pack_picker":
-                _state.TogglePackPicker(true);
+                this.state.TogglePackPicker(true);
                 return true;
             case "open_settings":
-                _state.OpenSettings();
+                this.state.OpenSettings();
                 return true;
             case "undo_spec":
-                return _state.Undo();
+                return this.state.Undo();
             case "redo_spec":
-                return _state.Redo();
+                return this.state.Redo();
             default:
-                _state.Notify($"Action '{action}' queued.");
+                this.state.Notify($"Action '{action}' queued.");
                 return true;
         }
     }
 
-    private static bool LayoutContainsComponent(LayoutNode node, string component)
+    static bool LayoutContainsComponent(LayoutNode node, string component)
     {
         if (string.Equals(node.Component, component, StringComparison.OrdinalIgnoreCase))
             return true;
@@ -255,19 +248,19 @@ public sealed class KeymapService
         return false;
     }
 
-    private async Task MoveSelectionAsync(int delta, CancellationToken ct)
+    async Task MoveSelectionAsync(int delta, CancellationToken ct)
     {
-        var query = string.IsNullOrWhiteSpace(_state.SearchQuery) ? "in:inbox" : _state.SearchQuery;
-        var threads = await _data.QueryThreadsAsync(query, ct: ct);
+        string query = string.IsNullOrWhiteSpace(this.state.SearchQuery) ? "in:inbox" : this.state.SearchQuery;
+        var threads = await this.data.QueryThreadsAsync(query, ct: ct);
         if (threads.Count == 0)
             return;
 
-        var currentIndex = -1;
-        if (_state.SelectedThreadId is not null)
+        int currentIndex = -1;
+        if (this.state.SelectedThreadId is not null)
         {
             for (int i = 0; i < threads.Count; i++)
             {
-                if (string.Equals(threads[i].Id, _state.SelectedThreadId, StringComparison.Ordinal))
+                if (string.Equals(threads[i].Id, this.state.SelectedThreadId, StringComparison.Ordinal))
                 {
                     currentIndex = i;
                     break;
@@ -275,16 +268,16 @@ public sealed class KeymapService
             }
         }
 
-        var nextIndex = currentIndex < 0
+        int nextIndex = currentIndex < 0
             ? 0
             : Math.Clamp(currentIndex + delta, 0, threads.Count - 1);
-        _state.SelectThread(threads[nextIndex].Id);
+        this.state.SelectThread(threads[nextIndex].Id);
     }
 
-    private KeymapSpec? FindKeymap(string chord, string? context)
+    KeymapSpec? FindKeymap(string chord, string? context)
     {
         KeymapSpec? fallback = null;
-        foreach (var km in _state.ActiveSpec.Keymaps)
+        foreach (var km in this.state.ActiveSpec.Keymaps)
         {
             if (!ChordsEqual(km.Keys, chord))
                 continue;
@@ -294,34 +287,34 @@ public sealed class KeymapService
                 if (string.Equals(km.Context, context, StringComparison.OrdinalIgnoreCase))
                     return km;
             }
-            else if (fallback is null)
+            else
             {
-                fallback = km;
+                fallback ??= km;
             }
         }
         return fallback;
     }
 
-    private static bool MatchesContext(KeymapSpec km, string? context) =>
+    static bool MatchesContext(KeymapSpec km, string? context) =>
         string.IsNullOrWhiteSpace(km.Context) || string.Equals(km.Context, context, StringComparison.OrdinalIgnoreCase);
 
-    private static bool IsChordPrefix(string declaredKeys, string prefix)
+    static bool IsChordPrefix(string declaredKeys, string prefix)
     {
-        var parts = declaredKeys.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string[] parts = declaredKeys.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         return parts.Length > 1 && ChordsEqual(parts[0], prefix);
     }
 
-    private static bool ChordsEqual(string a, string b)
+    static bool ChordsEqual(string a, string b)
     {
-        var partsA = a.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        var partsB = b.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string[] partsA = a.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string[] partsB = b.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         if (partsA.Length != partsB.Length)
             return false;
 
         for (int i = 0; i < partsA.Length; i++)
         {
-            var tokenA = partsA[i];
-            var tokenB = partsB[i];
+            string tokenA = partsA[i];
+            string tokenB = partsB[i];
             if (tokenA.Length == 1 && tokenB.Length == 1)
             {
                 // Preserve case distinction for single un-modified keys (e.g. 'j' vs 'J').

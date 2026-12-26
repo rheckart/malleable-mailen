@@ -4,54 +4,57 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Mailien.Scripting;
 
-internal sealed class SandboxSemanticAnalyzer
+sealed class SandboxSemanticAnalyzer
 {
-    private static readonly Dictionary<string, HashSet<string>> AllowedTypes = new(StringComparer.Ordinal)
+    static readonly Dictionary<string, HashSet<string>> AllowedTypes = new(StringComparer.Ordinal)
     {
-        ["System"] = new(StringComparer.Ordinal)
-        {
+        ["System"] =
+        [
+            with(StringComparer.Ordinal),
             "Boolean", "Byte", "SByte", "Int16", "UInt16", "Int32", "UInt32", "Int64", "UInt64",
             "Single", "Double", "Decimal", "Char", "String", "StringComparison", "StringSplitOptions",
             "DateTime", "DateTimeOffset", "TimeSpan", "DayOfWeek", "Guid", "Math", "Nullable",
             "Index", "Range", "Object", "ValueTuple", "Func", "Action", "Predicate", "Comparison",
             "Array", "Convert", "Enum", "IComparable", "IEquatable", "Void", "IDisposable"
-        },
-        ["System.Collections.Generic"] = new(StringComparer.Ordinal)
-        {
+        ],
+        ["System.Collections.Generic"] =
+        [
+            with(StringComparer.Ordinal),
             "IEnumerable", "IEnumerator", "IReadOnlyList", "IReadOnlyCollection", "IReadOnlyDictionary",
             "IList", "ICollection", "IDictionary", "List", "Dictionary", "HashSet",
             "KeyValuePair", "StringComparer", "EqualityComparer"
-        },
-        ["System.Linq"] = new(StringComparer.Ordinal)
-        {
-            "Enumerable", "IOrderedEnumerable", "IGrouping"
-        },
-        ["System.Text.RegularExpressions"] = new(StringComparer.Ordinal)
-        {
+        ],
+        ["System.Linq"] =
+        [
+with(StringComparer.Ordinal),             "Enumerable", "IOrderedEnumerable", "IGrouping"
+        ],
+        ["System.Text.RegularExpressions"] =
+        [
+            with(StringComparer.Ordinal),
             "RegexOptions", "Match", "MatchCollection", "Group", "GroupCollection",
             "Capture", "CaptureCollection", "RegexMatchTimeoutException"
-        }
+        ]
     };
 
-    private static readonly HashSet<string> AllowedObjectMethods = new(StringComparer.Ordinal)
-    {
-        "Equals", "ReferenceEquals", "ToString", "GetHashCode"
-    };
+    static readonly HashSet<string> AllowedObjectMethods =
+    [
+with(StringComparer.Ordinal),         "Equals", "ReferenceEquals", "ToString", "GetHashCode"
+    ];
 
-    private static readonly HashSet<string> MailStateActionMethods = new(StringComparer.Ordinal)
-    {
-        "AddLabel", "RemoveLabel", "ClassifyLabels", "Archive", "Trash", "Star", "MarkRead", "MarkUnread", "Snooze"
-    };
+    static readonly HashSet<string> MailStateActionMethods =
+    [
+with(StringComparer.Ordinal),         "AddLabel", "RemoveLabel", "ClassifyLabels", "Archive", "Trash", "Star", "MarkRead", "MarkUnread", "Snooze"
+    ];
 
-    private static readonly HashSet<string> ScamActionMethods = new(StringComparer.Ordinal)
-    {
-        "AddScamScore", "EscalateToAi"
-    };
+    static readonly HashSet<string> ScamActionMethods =
+    [
+with(StringComparer.Ordinal),         "AddScamScore", "EscalateToAi"
+    ];
 
-    private static readonly HashSet<string> NotifyActionMethods = new(StringComparer.Ordinal)
-    {
-        "Notify", "NotifyUrgent", "SuppressNotification"
-    };
+    static readonly HashSet<string> NotifyActionMethods =
+    [
+with(StringComparer.Ordinal),         "Notify", "NotifyUrgent", "SuppressNotification"
+    ];
 
     public (IReadOnlyList<ScriptDiagnostic> Diagnostics, IReadOnlySet<string> Capabilities) Analyze(
         SemanticModel model,
@@ -68,7 +71,7 @@ internal sealed class SandboxSemanticAnalyzer
                 return;
 
             var pos = node.GetLocation().GetLineSpan().StartLinePosition;
-            var line = Math.Max(1, pos.Line + 1 - lineOffset);
+            int line = Math.Max(1, pos.Line + 1 - lineOffset);
             diagnostics.Add(new("MLNSEC002", $"Type or member '{symbolText}' is not allowed in Mailien sandbox scripts.", line, pos.Character + 1));
         }
 
@@ -90,7 +93,7 @@ internal sealed class SandboxSemanticAnalyzer
                 }
 
                 // Also verify expression result type isn't a forbidden type (e.g. from chained calls or var inference).
-                if (node is ExpressionSyntax expr && node is not TypeSyntax)
+                if (node is ExpressionSyntax expr and not TypeSyntax)
                 {
                     var typeInfo = model.GetTypeInfo(expr);
                     if (typeInfo.Type is not null && !IsTypeAllowed(typeInfo.Type))
@@ -104,7 +107,7 @@ internal sealed class SandboxSemanticAnalyzer
         return (diagnostics, capabilities);
     }
 
-    private static void CheckSymbol(
+    static void CheckSymbol(
         SyntaxNode node,
         ISymbol symbol,
         Action<SyntaxNode, string> report,
@@ -120,7 +123,7 @@ internal sealed class SandboxSemanticAnalyzer
                 return;
 
             case INamespaceSymbol ns:
-                var nsName = ns.ToDisplayString();
+                string nsName = ns.ToDisplayString();
                 if (!ns.IsGlobalNamespace &&
                     nsName is not ("System" or "System.Collections" or "System.Collections.Generic"
                         or "System.Linq" or "System.Text" or "System.Text.RegularExpressions"
@@ -216,7 +219,7 @@ internal sealed class SandboxSemanticAnalyzer
         }
     }
 
-    private static bool IsTypeAllowed(ITypeSymbol type)
+    static bool IsTypeAllowed(ITypeSymbol type)
     {
         if (type is IErrorTypeSymbol)
             return true; // Reported by C# compiler diagnostics
@@ -243,14 +246,12 @@ internal sealed class SandboxSemanticAnalyzer
             if (named.IsTupleType)
                 return named.TupleElements.All(e => IsTypeAllowed(e.Type));
 
-            var ns = named.ContainingNamespace?.ToDisplayString() ?? string.Empty;
-            var name = named.Name;
+            string ns = named.ContainingNamespace?.ToDisplayString() ?? string.Empty;
+            string name = named.Name;
 
             if (ns == "Mailien.Scripting.Api")
             {
-                if (name is "ScriptBudget" or "ScriptBudgetExceededException" or "IMailienCompiledRule" or "IMailienCompiledExtractor")
-                    return false;
-                return true;
+                return name is not "ScriptBudget" and not "ScriptBudgetExceededException" and not "IMailienCompiledRule" and not "IMailienCompiledExtractor";
             }
 
             if (AllowedTypes.TryGetValue(ns, out var allowedNames) && allowedNames.Contains(name))
@@ -269,9 +270,9 @@ internal sealed class SandboxSemanticAnalyzer
         return false;
     }
 
-    private static void RecordPropertyCapability(IPropertySymbol prop, HashSet<string> capabilities)
+    static void RecordPropertyCapability(IPropertySymbol prop, HashSet<string> capabilities)
     {
-        var ns = prop.ContainingType.ContainingNamespace?.ToDisplayString();
+        string? ns = prop.ContainingType.ContainingNamespace?.ToDisplayString();
         if (ns != "Mailien.Scripting.Api")
             return;
 
@@ -281,59 +282,63 @@ internal sealed class SandboxSemanticAnalyzer
             {
                 case "Message":
                 case "Thread":
-                    capabilities.Add("read:mail");
+                    _ = capabilities.Add("read:mail");
                     break;
                 case "Sender":
-                    capabilities.Add("read:contacts");
+                    _ = capabilities.Add("read:contacts");
                     break;
                 case "Domain":
-                    capabilities.Add("read:domain_intel");
+                    _ = capabilities.Add("read:domain_intel");
                     break;
                 case "Calendar":
-                    capabilities.Add("read:calendar");
+                    _ = capabilities.Add("read:calendar");
+                    break;
+                default:
                     break;
             }
         }
         else if (prop.ContainingType.Name is "MessageView" or "ThreadView" or "AttachmentView")
         {
-            capabilities.Add("read:mail");
+            _ = capabilities.Add("read:mail");
         }
         else if (prop.ContainingType.Name is "SenderView")
         {
-            capabilities.Add("read:contacts");
+            _ = capabilities.Add("read:contacts");
         }
         else if (prop.ContainingType.Name is "DomainIntelView")
         {
-            capabilities.Add("read:domain_intel");
+            _ = capabilities.Add("read:domain_intel");
         }
     }
 
-    private static void RecordMethodCapability(IMethodSymbol method, HashSet<string> capabilities)
+    static void RecordMethodCapability(IMethodSymbol method, HashSet<string> capabilities)
     {
-        var ns = method.ContainingType.ContainingNamespace?.ToDisplayString();
+        string? ns = method.ContainingType.ContainingNamespace?.ToDisplayString();
         if (ns != "Mailien.Scripting.Api")
             return;
 
         switch (method.ContainingType.Name)
         {
             case "CalendarView":
-                capabilities.Add("read:calendar");
+                _ = capabilities.Add("read:calendar");
                 break;
             case "SenderView":
-                capabilities.Add("read:contacts");
+                _ = capabilities.Add("read:contacts");
                 break;
             case "ExtractBuilder" when method.Name == "Set":
-                capabilities.Add("write:annotations");
+                _ = capabilities.Add("write:annotations");
                 break;
             case "ActionBuilder":
                 if (MailStateActionMethods.Contains(method.Name))
-                    capabilities.Add("write:mail_state");
+                    _ = capabilities.Add("write:mail_state");
                 else if (ScamActionMethods.Contains(method.Name))
-                    capabilities.Add("write:scam_shield");
+                    _ = capabilities.Add("write:scam_shield");
                 else if (NotifyActionMethods.Contains(method.Name))
-                    capabilities.Add("action:notify");
+                    _ = capabilities.Add("action:notify");
                 else if (method.Name == "EmitWebhook")
-                    capabilities.Add("action:webhook");
+                    _ = capabilities.Add("action:webhook");
+                break;
+            default:
                 break;
         }
     }

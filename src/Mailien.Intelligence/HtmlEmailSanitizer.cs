@@ -19,7 +19,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
             return new SanitizedHtmlResult(string.Empty, false, [], []);
 
         // Pre-normalize protocol-relative URLs (//host/...) so AngleSharp resolves them as https://.
-        var normalized = ProtocolRelativeAttrRegex().Replace(html, "$1$2https://");
+        string normalized = ProtocolRelativeAttrRegex().Replace(html, "$1$2https://");
         normalized = ProtocolRelativeCssRegex().Replace(normalized, "$1https://");
         if (normalized.Contains("<style", StringComparison.OrdinalIgnoreCase))
             normalized = InlineStaticStyleRules(normalized);
@@ -31,39 +31,39 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
 
         void RecordBlocked(string url)
         {
-            var trimmed = url.Trim();
+            string trimmed = url.Trim();
             if (!string.IsNullOrEmpty(trimmed) && blockedSet.Add(trimmed))
                 blockedUrls.Add(trimmed);
         }
 
         var sanitizer = new HtmlSanitizer();
         // Enforce strict allowlist: explicitly remove dangerous tags even if defaults ever change.
-        foreach (var tag in new[] { "script", "iframe", "object", "embed", "applet", "base", "meta", "noscript", "form", "input", "button", "textarea", "select", "link" })
-            sanitizer.AllowedTags.Remove(tag);
+        foreach (string? tag in new[] { "script", "iframe", "object", "embed", "applet", "base", "meta", "noscript", "form", "input", "button", "textarea", "select", "link" })
+            _ = sanitizer.AllowedTags.Remove(tag);
 
         // Allow safe email layout/formatting tags and data-blocked-src marker.
-        sanitizer.AllowedAttributes.Add("data-blocked-src");
-        sanitizer.AllowedAttributes.Add("background");
-        sanitizer.AllowedAttributes.Add("bgcolor");
-        sanitizer.AllowedAttributes.Add("cellpadding");
-        sanitizer.AllowedAttributes.Add("cellspacing");
-        sanitizer.AllowedAttributes.Add("border");
-        sanitizer.AllowedAttributes.Add("align");
-        sanitizer.AllowedAttributes.Add("valign");
-        sanitizer.AllowedAttributes.Add("width");
-        sanitizer.AllowedAttributes.Add("height");
-        sanitizer.AllowedAttributes.Add("alt");
-        sanitizer.AllowedAttributes.Add("title");
+        _ = sanitizer.AllowedAttributes.Add("data-blocked-src");
+        _ = sanitizer.AllowedAttributes.Add("background");
+        _ = sanitizer.AllowedAttributes.Add("bgcolor");
+        _ = sanitizer.AllowedAttributes.Add("cellpadding");
+        _ = sanitizer.AllowedAttributes.Add("cellspacing");
+        _ = sanitizer.AllowedAttributes.Add("border");
+        _ = sanitizer.AllowedAttributes.Add("align");
+        _ = sanitizer.AllowedAttributes.Add("valign");
+        _ = sanitizer.AllowedAttributes.Add("width");
+        _ = sanitizer.AllowedAttributes.Add("height");
+        _ = sanitizer.AllowedAttributes.Add("alt");
+        _ = sanitizer.AllowedAttributes.Add("title");
 
-        foreach (var cssProp in SafeInlinedCssProperties)
-            sanitizer.AllowedCssProperties.Add(cssProp);
+        foreach (string cssProp in SafeInlinedCssProperties)
+            _ = sanitizer.AllowedCssProperties.Add(cssProp);
 
         sanitizer.AllowedSchemes.Clear();
-        sanitizer.AllowedSchemes.Add("http");
-        sanitizer.AllowedSchemes.Add("https");
-        sanitizer.AllowedSchemes.Add("mailto");
-        sanitizer.AllowedSchemes.Add("cid");
-        sanitizer.AllowedSchemes.Add("data"); // restricted below to image/* only!
+        _ = sanitizer.AllowedSchemes.Add("http");
+        _ = sanitizer.AllowedSchemes.Add("https");
+        _ = sanitizer.AllowedSchemes.Add("mailto");
+        _ = sanitizer.AllowedSchemes.Add("cid");
+        _ = sanitizer.AllowedSchemes.Add("data"); // restricted below to image/* only!
 
         sanitizer.AllowDataAttributes = false;
         sanitizer.KeepChildNodes = false;
@@ -71,11 +71,11 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         // Filter out javascript:, vbscript:, and non-image data: URIs (such as data:text/html).
         sanitizer.FilterUrl += (_, args) =>
         {
-            var url = (args.OriginalUrl ?? string.Empty).Trim();
+            string url = (args.OriginalUrl ?? string.Empty).Trim();
             if (url.Length == 0)
                 return;
 
-            var compact = Regex.Replace(url, @"\s+", string.Empty);
+            string compact = WhitespaceRegex().Replace(url, string.Empty);
             if (compact.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)
                 || compact.StartsWith("vbscript:", StringComparison.OrdinalIgnoreCase)
                 || (compact.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
@@ -97,7 +97,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                 && (linkUri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase)
                     || linkUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
             {
-                var host = linkUri.Host.ToLowerInvariant();
+                string host = linkUri.Host.ToLowerInvariant();
                 if (!string.IsNullOrEmpty(host) && linkHostSet.Add(host))
                     linkHosts.Add(host);
             }
@@ -116,19 +116,19 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                     if (attr.Name.StartsWith("on", StringComparison.OrdinalIgnoreCase))
                         toRemove.Add(attr.Name);
                 }
-                foreach (var name in toRemove)
-                    el.RemoveAttribute(name);
+                foreach (string name in toRemove)
+                    _ = el.RemoveAttribute(name);
 
                 // Extract link hosts and enforce safe target attributes.
                 if (el.NodeName.Equals("A", StringComparison.OrdinalIgnoreCase))
                 {
-                    var href = el.GetAttribute("href")?.Trim();
+                    string? href = el.GetAttribute("href")?.Trim();
                     if (!string.IsNullOrEmpty(href)
                         && Uri.TryCreate(href, UriKind.Absolute, out var uri)
                         && (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase)
                             || uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
                     {
-                        var host = uri.Host.ToLowerInvariant();
+                        string host = uri.Host.ToLowerInvariant();
                         if (!string.IsNullOrEmpty(host) && linkHostSet.Add(host))
                             linkHosts.Add(host);
                         el.SetAttribute("rel", "noopener noreferrer nofollow");
@@ -139,47 +139,47 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                 // Detect and optionally block external <img> src/srcset.
                 if (el.NodeName.Equals("IMG", StringComparison.OrdinalIgnoreCase))
                 {
-                    var src = el.GetAttribute("src")?.Trim();
+                    string? src = el.GetAttribute("src")?.Trim();
                     if (IsRemoteHttpUrl(src))
                     {
                         if (!allowRemoteImages)
                         {
                             RecordBlocked(src!);
-                            el.RemoveAttribute("src");
+                            _ = el.RemoveAttribute("src");
                             el.SetAttribute("data-blocked-src", src!);
                         }
                     }
 
-                    var srcset = el.GetAttribute("srcset")?.Trim();
+                    string? srcset = el.GetAttribute("srcset")?.Trim();
                     if (!string.IsNullOrEmpty(srcset) && ContainsRemoteHttpUrl(srcset))
                     {
                         if (!allowRemoteImages)
                         {
                             foreach (Match m in RemoteUrlInTextRegex().Matches(srcset))
                                 RecordBlocked(m.Value);
-                            el.RemoveAttribute("srcset");
+                            _ = el.RemoveAttribute("srcset");
                         }
                     }
                 }
 
                 // Block remote background/poster attributes.
-                foreach (var mediaAttr in new[] { "background", "poster" })
+                foreach (string? mediaAttr in new[] { "background", "poster" })
                 {
-                    var val = el.GetAttribute(mediaAttr)?.Trim();
+                    string? val = el.GetAttribute(mediaAttr)?.Trim();
                     if (IsRemoteHttpUrl(val) && !allowRemoteImages)
                     {
                         RecordBlocked(val!);
-                        el.RemoveAttribute(mediaAttr);
+                        _ = el.RemoveAttribute(mediaAttr);
                     }
                 }
 
                 // Block remote CSS url(https://...) inside inline style attributes.
-                var style = el.GetAttribute("style");
+                string? style = el.GetAttribute("style");
                 if (!string.IsNullOrEmpty(style) && CssRemoteUrlRegex().IsMatch(style) && !allowRemoteImages)
                 {
                     foreach (Match m in CssRemoteUrlRegex().Matches(style))
                     {
-                        var url = m.Groups[1].Value.Trim().Trim('"', '\'');
+                        string url = m.Groups[1].Value.Trim().Trim('"', '\'');
                         if (IsRemoteHttpUrl(url))
                             RecordBlocked(url);
                     }
@@ -188,7 +188,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
             }
         };
 
-        var sanitized = sanitizer.Sanitize(normalized);
+        string sanitized = sanitizer.Sanitize(normalized);
         return new SanitizedHtmlResult(
             Html: sanitized,
             HasBlockedRemoteImages: blockedUrls.Count > 0,
@@ -205,18 +205,18 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(store);
-        var allow = defaultAllowRemoteImages;
+        bool allow = defaultAllowRemoteImages;
 
         if (!allow && !string.IsNullOrWhiteSpace(senderEmail))
         {
-            var normalized = senderEmail.Trim().ToLowerInvariant();
+            string normalized = senderEmail.Trim().ToLowerInvariant();
             allow = await store.IsRemoteImageAllowedAsync("sender", normalized, ct).ConfigureAwait(false);
             if (!allow)
             {
-                var at = normalized.LastIndexOf('@');
+                int at = normalized.LastIndexOf('@');
                 if (at >= 0 && at < normalized.Length - 1)
                 {
-                    var domain = normalized[(at + 1)..];
+                    string domain = normalized[(at + 1)..];
                     allow = await store.IsRemoteImageAllowedAsync("domain", domain, ct).ConfigureAwait(false);
                 }
             }
@@ -239,7 +239,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         if (string.IsNullOrWhiteSpace(html))
             return new SanitizedHtmlResult(string.Empty, false, [], []);
 
-        var normalized = ProtocolRelativeAttrRegex().Replace(html, "$1$2https://");
+        string normalized = ProtocolRelativeAttrRegex().Replace(html, "$1$2https://");
         normalized = ProtocolRelativeCssRegex().Replace(normalized, "$1https://");
 
         var blockedUrls = new List<string>();
@@ -249,7 +249,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
 
         void RecordBlocked(string url)
         {
-            var trimmed = url.Trim();
+            string trimmed = url.Trim();
             if (!string.IsNullOrEmpty(trimmed) && blockedSet.Add(trimmed))
                 blockedUrls.Add(trimmed);
         }
@@ -260,7 +260,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                 && (uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase)
                     || uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
             {
-                var host = uri.Host.ToLowerInvariant();
+                string host = uri.Host.ToLowerInvariant();
                 if (!string.IsNullOrEmpty(host) && linkHostSet.Add(host))
                     linkHosts.Add(host);
             }
@@ -287,7 +287,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
 
             if (el.TagName.Equals("META", StringComparison.OrdinalIgnoreCase))
             {
-                var equiv = el.GetAttribute("http-equiv")?.Trim();
+                string? equiv = el.GetAttribute("http-equiv")?.Trim();
                 if (string.Equals(equiv, "refresh", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(equiv, "content-security-policy", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(equiv, "content-security-policy-report-only", StringComparison.OrdinalIgnoreCase))
@@ -311,19 +311,19 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                     attrsToRemove.Add(attr.Name);
                 }
             }
-            foreach (var name in attrsToRemove)
-                el.RemoveAttribute(name);
+            foreach (string name in attrsToRemove)
+                _ = el.RemoveAttribute(name);
 
-            foreach (var navAttr in new[] { "href", "action", "formaction" })
+            foreach (string? navAttr in new[] { "href", "action", "formaction" })
             {
-                var val = el.GetAttribute(navAttr)?.Trim();
+                string? val = el.GetAttribute(navAttr)?.Trim();
                 if (string.IsNullOrEmpty(val))
                     continue;
 
                 if (val.StartsWith('#'))
                     continue;
 
-                var compact = Regex.Replace(val, @"\s+", string.Empty);
+                string compact = WhitespaceRegex().Replace(val, string.Empty);
                 if (compact.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)
                     || compact.StartsWith("vbscript:", StringComparison.OrdinalIgnoreCase)
                     || compact.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
@@ -333,7 +333,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                         && !navUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)
                         && !navUri.Scheme.Equals("mailto", StringComparison.OrdinalIgnoreCase)))
                 {
-                    el.RemoveAttribute(navAttr);
+                    _ = el.RemoveAttribute(navAttr);
                 }
                 else
                 {
@@ -343,10 +343,10 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
 
             if (el.TagName.Equals("IMG", StringComparison.OrdinalIgnoreCase))
             {
-                var src = el.GetAttribute("src")?.Trim();
+                string? src = el.GetAttribute("src")?.Trim();
                 if (!string.IsNullOrEmpty(src))
                 {
-                    var compact = Regex.Replace(src, @"\s+", string.Empty);
+                    string compact = WhitespaceRegex().Replace(src, string.Empty);
                     if (compact.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)
                         || compact.StartsWith("vbscript:", StringComparison.OrdinalIgnoreCase)
                         || compact.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
@@ -354,41 +354,41 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                         || (compact.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
                             && !compact.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)))
                     {
-                        el.RemoveAttribute("src");
+                        _ = el.RemoveAttribute("src");
                     }
                     else if (IsRemoteHttpUrl(src) && !allowRemoteImages)
                     {
                         RecordBlocked(src);
-                        el.RemoveAttribute("src");
+                        _ = el.RemoveAttribute("src");
                         el.SetAttribute("data-blocked-src", src);
                     }
                 }
 
-                var srcset = el.GetAttribute("srcset")?.Trim();
+                string? srcset = el.GetAttribute("srcset")?.Trim();
                 if (!string.IsNullOrEmpty(srcset))
                 {
                     if (!allowRemoteImages && ContainsRemoteHttpUrl(srcset))
                     {
                         foreach (Match m in RemoteUrlInTextRegex().Matches(srcset))
                             RecordBlocked(m.Value);
-                        el.RemoveAttribute("srcset");
+                        _ = el.RemoveAttribute("srcset");
                     }
                     else if (srcset.Contains("javascript:", StringComparison.OrdinalIgnoreCase)
                              || srcset.Contains("data:image/svg", StringComparison.OrdinalIgnoreCase)
                              || srcset.Contains("file:", StringComparison.OrdinalIgnoreCase))
                     {
-                        el.RemoveAttribute("srcset");
+                        _ = el.RemoveAttribute("srcset");
                     }
                 }
             }
 
-            foreach (var mediaAttr in new[] { "background", "poster" })
+            foreach (string? mediaAttr in new[] { "background", "poster" })
             {
-                var val = el.GetAttribute(mediaAttr)?.Trim();
+                string? val = el.GetAttribute(mediaAttr)?.Trim();
                 if (string.IsNullOrEmpty(val))
                     continue;
 
-                var compact = Regex.Replace(val, @"\s+", string.Empty);
+                string compact = WhitespaceRegex().Replace(val, string.Empty);
                 if (compact.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)
                     || compact.StartsWith("vbscript:", StringComparison.OrdinalIgnoreCase)
                     || compact.StartsWith("file:", StringComparison.OrdinalIgnoreCase)
@@ -396,21 +396,21 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                     || (compact.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
                         && !compact.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)))
                 {
-                    el.RemoveAttribute(mediaAttr);
+                    _ = el.RemoveAttribute(mediaAttr);
                 }
                 else if (IsRemoteHttpUrl(val) && !allowRemoteImages)
                 {
                     RecordBlocked(val);
-                    el.RemoveAttribute(mediaAttr);
+                    _ = el.RemoveAttribute(mediaAttr);
                 }
             }
 
-            var styleAttr = el.GetAttribute("style");
+            string? styleAttr = el.GetAttribute("style");
             if (!string.IsNullOrEmpty(styleAttr))
             {
-                var cleanedStyle = SanitizeCssText(styleAttr, allowRemoteImages, RecordBlocked);
+                string cleanedStyle = SanitizeCssText(styleAttr, allowRemoteImages, RecordBlocked);
                 if (cleanedStyle.Length == 0)
-                    el.RemoveAttribute("style");
+                    _ = el.RemoveAttribute("style");
                 else if (!string.Equals(cleanedStyle, styleAttr, StringComparison.Ordinal))
                     el.SetAttribute("style", cleanedStyle);
             }
@@ -418,7 +418,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
 
         foreach (var styleEl in doc.QuerySelectorAll("style"))
         {
-            var css = styleEl.TextContent ?? string.Empty;
+            string css = styleEl.TextContent ?? string.Empty;
             styleEl.TextContent = SanitizeCssText(css, allowRemoteImages, RecordBlocked);
         }
 
@@ -427,7 +427,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         {
             head = doc.CreateElement("head");
             if (doc.DocumentElement is not null)
-                doc.DocumentElement.InsertBefore(head, doc.DocumentElement.FirstChild);
+                _ = doc.DocumentElement.InsertBefore(head, doc.DocumentElement.FirstChild);
         }
 
         var baseStyle = doc.CreateElement("style");
@@ -451,9 +451,9 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         charsetMeta.SetAttribute("charset", "utf-8");
 
         var firstChild = head.FirstChild;
-        head.InsertBefore(charsetMeta, firstChild);
-        head.InsertBefore(cspMeta, firstChild);
-        head.InsertBefore(baseStyle, firstChild);
+        _ = head.InsertBefore(charsetMeta, firstChild);
+        _ = head.InsertBefore(cspMeta, firstChild);
+        _ = head.InsertBefore(baseStyle, firstChild);
 
         return new SanitizedHtmlResult(
             Html: doc.DocumentElement?.OuterHtml ?? string.Empty,
@@ -462,17 +462,17 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
             LinkHosts: linkHosts);
     }
 
-    private static string SanitizeCssText(string css, bool allowRemoteImages, Action<string> recordBlocked)
+    static string SanitizeCssText(string css, bool allowRemoteImages, Action<string> recordBlocked)
     {
         if (string.IsNullOrWhiteSpace(css))
             return string.Empty;
 
-        var cleaned = CssImportRegex().Replace(css, string.Empty);
+        string cleaned = CssImportRegex().Replace(css, string.Empty);
         cleaned = CssUnsafeExprRegex().Replace(cleaned, string.Empty);
         cleaned = CssRemoteUrlRegex().Replace(cleaned, match =>
         {
-            var inner = match.Groups[1].Value.Trim().Trim('"', '\'');
-            var compact = Regex.Replace(inner, @"\s+", string.Empty);
+            string inner = match.Groups[1].Value.Trim().Trim('"', '\'');
+            string compact = WhitespaceRegex().Replace(inner, string.Empty);
             if (IsRemoteHttpUrl(inner))
             {
                 if (!allowRemoteImages)
@@ -483,13 +483,10 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                 return match.Value;
             }
 
-            if (compact.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)
-                && !compact.StartsWith("data:image/svg", StringComparison.OrdinalIgnoreCase))
-            {
-                return match.Value;
-            }
-
-            return "none";
+            return compact.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)
+                && !compact.StartsWith("data:image/svg", StringComparison.OrdinalIgnoreCase)
+                ? match.Value
+                : "none";
         });
 
         return cleaned;
@@ -501,12 +498,12 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
     [GeneratedRegex(@"(?:expression\s*\([^)]*\)|behavior\s*:[^;}]*|-moz-binding\s*:[^;}]*|javascript\s*:[^;}]*)", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex CssUnsafeExprRegex();
 
-    private static bool IsRemoteHttpUrl(string? url) =>
+    static bool IsRemoteHttpUrl(string? url) =>
         !string.IsNullOrWhiteSpace(url)
         && (url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
             || url.StartsWith("https://", StringComparison.OrdinalIgnoreCase));
 
-    private static bool ContainsRemoteHttpUrl(string text) =>
+    static bool ContainsRemoteHttpUrl(string text) =>
         text.Contains("http://", StringComparison.OrdinalIgnoreCase)
         || text.Contains("https://", StringComparison.OrdinalIgnoreCase);
 
@@ -516,8 +513,9 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
     [GeneratedRegex(@"(url\(\s*[""']?)\s*//", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex ProtocolRelativeCssRegex();
 
-    private static readonly HashSet<string> SafeInlinedCssProperties = new(StringComparer.OrdinalIgnoreCase)
-    {
+    static readonly HashSet<string> SafeInlinedCssProperties =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "display",
         "visibility",
         "opacity",
@@ -547,9 +545,9 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         "width",
         "max-width",
         "height"
-    };
+    ];
 
-    private static string InlineStaticStyleRules(string html)
+    static string InlineStaticStyleRules(string html)
     {
         var parser = new HtmlParser();
         using var doc = parser.ParseDocument(html);
@@ -557,23 +555,23 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
             return html;
 
         var rules = new List<(string Selector, (int Ids, int Classes, int Tags) Specificity, int Order, List<(string Prop, string Value, bool Important)> Declarations)>();
-        var order = 0;
+        int order = 0;
         foreach (var styleEl in doc.QuerySelectorAll("style"))
         {
-            var css = styleEl.TextContent;
+            string css = styleEl.TextContent;
             if (string.IsNullOrWhiteSpace(css))
                 continue;
 
-            var stripped = StripCssCommentsAndAtBlocks(css);
+            string stripped = StripCssCommentsAndAtBlocks(css);
             foreach (Match ruleMatch in CssRuleBlockRegex().Matches(stripped))
             {
-                var selectorList = ruleMatch.Groups[1].Value;
-                var rawDecls = ruleMatch.Groups[2].Value;
+                string selectorList = ruleMatch.Groups[1].Value;
+                string rawDecls = ruleMatch.Groups[2].Value;
                 var safeDecls = ParseSafeStaticDeclarations(rawDecls);
                 if (safeDecls.Count == 0)
                     continue;
 
-                foreach (var rawSelector in selectorList.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                foreach (string rawSelector in selectorList.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                 {
                     if (rawSelector.Length == 0 || rawSelector.Contains(':', StringComparison.Ordinal))
                         continue;
@@ -588,13 +586,12 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         // Sort in ascending CSS cascade order: lowest specificity first, document order for ties.
         rules.Sort((a, b) =>
         {
-            var cmp = a.Specificity.Ids.CompareTo(b.Specificity.Ids);
+            int cmp = a.Specificity.Ids.CompareTo(b.Specificity.Ids);
             if (cmp != 0) return cmp;
             cmp = a.Specificity.Classes.CompareTo(b.Specificity.Classes);
             if (cmp != 0) return cmp;
             cmp = a.Specificity.Tags.CompareTo(b.Specificity.Tags);
-            if (cmp != 0) return cmp;
-            return a.Order.CompareTo(b.Order);
+            return cmp != 0 ? cmp : a.Order.CompareTo(b.Order);
         });
 
         var appliedByElement = new Dictionary<IElement, Dictionary<string, (string Value, bool Important)>>();
@@ -614,7 +611,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
             {
                 if (!appliedByElement.TryGetValue(el, out var map))
                 {
-                    map = new Dictionary<string, (string Value, bool Important)>(StringComparer.OrdinalIgnoreCase);
+                    map = [with(StringComparer.OrdinalIgnoreCase)];
                     appliedByElement[el] = map;
                 }
 
@@ -629,11 +626,11 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         if (appliedByElement.Count == 0)
             return html;
 
-        var changed = false;
+        bool changed = false;
         foreach (var (el, map) in appliedByElement)
         {
-            var inlineStyle = el.GetAttribute("style") ?? string.Empty;
-            var hasNonNoneDisplay = HasNonNoneInlineDisplay(inlineStyle);
+            string inlineStyle = el.GetAttribute("style") ?? string.Empty;
+            bool hasNonNoneDisplay = HasNonNoneInlineDisplay(inlineStyle);
 
             var normalSb = new System.Text.StringBuilder();
             var importantSb = new System.Text.StringBuilder();
@@ -647,9 +644,9 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                 }
 
                 if (important && !HasImportantInlineProperty(inlineStyle, prop))
-                    importantSb.Append(prop).Append(':').Append(val).Append(';');
+                    _ = importantSb.Append(prop).Append(':').Append(val).Append(';');
                 else
-                    normalSb.Append(prop).Append(':').Append(val).Append(';');
+                    _ = normalSb.Append(prop).Append(':').Append(val).Append(';');
             }
 
             if (normalSb.Length == 0 && importantSb.Length == 0)
@@ -657,7 +654,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
 
             // Normal <style> declarations precede inline style="...", while !important <style> rules
             // follow non-important inline styles to match standard CSS cascade behavior.
-            var merged = string.IsNullOrWhiteSpace(inlineStyle)
+            string merged = string.IsNullOrWhiteSpace(inlineStyle)
                 ? $"{normalSb}{importantSb}"
                 : $"{normalSb}{inlineStyle.TrimEnd(';')};{importantSb}";
             el.SetAttribute("style", merged);
@@ -667,15 +664,15 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         return changed ? doc.Body.InnerHtml : html;
     }
 
-    private static (int Ids, int Classes, int Tags) ComputeSelectorSpecificity(string selector)
+    static (int Ids, int Classes, int Tags) ComputeSelectorSpecificity(string selector)
     {
-        var ids = 0;
-        var classes = 0;
-        var tags = 0;
-        var i = 0;
+        int ids = 0;
+        int classes = 0;
+        int tags = 0;
+        int i = 0;
         while (i < selector.Length)
         {
-            var ch = selector[i];
+            char ch = selector[i];
             if (ch == '#')
             {
                 ids++;
@@ -691,7 +688,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
             else if (ch == '[')
             {
                 classes++;
-                var close = selector.IndexOf(']', i + 1);
+                int close = selector.IndexOf(']', i + 1);
                 i = close >= 0 ? close + 1 : selector.Length;
             }
             else if (char.IsLetter(ch))
@@ -707,20 +704,20 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         return (ids, classes, tags);
     }
 
-    private static bool IsIdentChar(char ch) => char.IsLetterOrDigit(ch) || ch is '-' or '_';
+    static bool IsIdentChar(char ch) => char.IsLetterOrDigit(ch) || ch is '-' or '_';
 
-    private static bool HasImportantInlineProperty(string inlineStyle, string property)
+    static bool HasImportantInlineProperty(string inlineStyle, string property)
     {
         if (string.IsNullOrWhiteSpace(inlineStyle))
             return false;
 
-        foreach (var decl in inlineStyle.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        foreach (string decl in inlineStyle.Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
-            var colon = decl.IndexOf(':');
+            int colon = decl.IndexOf(':');
             if (colon <= 0)
                 continue;
 
-            var prop = decl[..colon].Trim();
+            string prop = decl[..colon].Trim();
             if (prop.Equals(property, StringComparison.OrdinalIgnoreCase)
                 && decl[(colon + 1)..].Contains("!important", StringComparison.OrdinalIgnoreCase))
             {
@@ -731,20 +728,20 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         return false;
     }
 
-    private static List<(string Prop, string Value, bool Important)> ParseSafeStaticDeclarations(string rawDecls)
+    static List<(string Prop, string Value, bool Important)> ParseSafeStaticDeclarations(string rawDecls)
     {
         var list = new List<(string Prop, string Value, bool Important)>();
-        foreach (var decl in rawDecls.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        foreach (string decl in rawDecls.Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
-            var colon = decl.IndexOf(':');
+            int colon = decl.IndexOf(':');
             if (colon <= 0)
                 continue;
 
-            var prop = decl[..colon].Trim().ToLowerInvariant();
+            string prop = decl[..colon].Trim().ToLowerInvariant();
             if (!SafeInlinedCssProperties.Contains(prop))
                 continue;
 
-            var rawVal = decl[(colon + 1)..].Trim();
+            string rawVal = decl[(colon + 1)..].Trim();
             if (rawVal.Length == 0
                 || rawVal.Contains("url(", StringComparison.OrdinalIgnoreCase)
                 || rawVal.Contains("expression(", StringComparison.OrdinalIgnoreCase)
@@ -753,8 +750,8 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                 continue;
             }
 
-            var important = rawVal.Contains("!important", StringComparison.OrdinalIgnoreCase);
-            var cleanVal = important
+            bool important = rawVal.Contains("!important", StringComparison.OrdinalIgnoreCase);
+            string cleanVal = important
                 ? rawVal.Replace("!important", string.Empty, StringComparison.OrdinalIgnoreCase).Trim()
                 : rawVal;
             if (cleanVal.Length == 0)
@@ -769,11 +766,11 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         return list;
     }
 
-    private static string StripCssCommentsAndAtBlocks(string css)
+    static string StripCssCommentsAndAtBlocks(string css)
     {
-        var noComments = CssCommentRegex().Replace(css, string.Empty);
+        string noComments = CssCommentRegex().Replace(css, string.Empty);
         var sb = new System.Text.StringBuilder(noComments.Length);
-        var i = 0;
+        int i = 0;
 
         while (i < noComments.Length)
         {
@@ -790,11 +787,13 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                     continue;
                 }
 
-                var depth = 0;
+                int depth = 0;
                 while (i < noComments.Length)
                 {
                     if (noComments[i] == '{')
+                    {
                         depth++;
+                    }
                     else if (noComments[i] == '}')
                     {
                         depth--;
@@ -809,29 +808,29 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                 continue;
             }
 
-            sb.Append(noComments[i]);
+            _ = sb.Append(noComments[i]);
             i++;
         }
 
         return sb.ToString();
     }
 
-    private static bool HasNonNoneInlineDisplay(string inlineStyle)
+    static bool HasNonNoneInlineDisplay(string inlineStyle)
     {
         if (string.IsNullOrWhiteSpace(inlineStyle))
             return false;
 
-        foreach (var decl in inlineStyle.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        foreach (string decl in inlineStyle.Split(';', StringSplitOptions.RemoveEmptyEntries))
         {
-            var colon = decl.IndexOf(':');
+            int colon = decl.IndexOf(':');
             if (colon <= 0)
                 continue;
 
-            var prop = decl[..colon].Trim();
+            string prop = decl[..colon].Trim();
             if (!prop.Equals("display", StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            var val = decl[(colon + 1)..].Replace("!important", string.Empty, StringComparison.OrdinalIgnoreCase).Trim();
+            string val = decl[(colon + 1)..].Replace("!important", string.Empty, StringComparison.OrdinalIgnoreCase).Trim();
             if (!val.Equals("none", StringComparison.OrdinalIgnoreCase))
                 return true;
         }
@@ -850,4 +849,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
 
     [GeneratedRegex(@"https?://[^\s,]+", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex RemoteUrlInTextRegex();
+
+    [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
+    private static partial Regex WhitespaceRegex();
 }

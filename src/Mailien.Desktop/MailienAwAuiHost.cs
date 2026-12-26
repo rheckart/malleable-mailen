@@ -13,45 +13,28 @@ using Starling.Engine;
 
 namespace Mailien.Desktop;
 
-public sealed class MailienAwAuiHost
+public sealed class MailienAwAuiHost(IServiceProvider services, DesktopLaunchOptions options)
 {
-    public IServiceProvider Services { get; }
-    public WorkspaceStateService State { get; }
-    public KeymapService Keymaps { get; }
-    public IMailienUiDataAdapter Data { get; }
-    public ISettingsService Settings { get; }
-    public SyncEngine? SyncEngine { get; }
-    public ConfigurableChatClient? ConfigurableAi { get; }
-    public IChatClient? ChatClient { get; }
-    public OmarchyThemeWatcher? ThemeWatcher { get; }
-    public LinuxDesktopBridge? DesktopBridge { get; }
-    public DesktopLaunchOptions Options { get; }
-    public EmailImageLoader ImageLoader { get; }
-    public StarlingEmailRenderer StarlingRenderer { get; }
+    public IServiceProvider Services { get; } = services ?? throw new ArgumentNullException(nameof(services));
+    public WorkspaceStateService State { get; } = services.GetRequiredService<WorkspaceStateService>();
+    public KeymapService Keymaps { get; } = services.GetRequiredService<KeymapService>();
+    public IMailienUiDataAdapter Data { get; } = services.GetRequiredService<IMailienUiDataAdapter>();
+    public ISettingsService Settings { get; } = services.GetRequiredService<ISettingsService>();
+    public SyncEngine? SyncEngine { get; } = services.GetService<SyncEngine>();
+    public ConfigurableChatClient? ConfigurableAi { get; } = services.GetService<ConfigurableChatClient>();
+    public IChatClient? ChatClient { get; } = services.GetService<IChatClient>();
+    public OmarchyThemeWatcher? ThemeWatcher { get; } = services.GetService<OmarchyThemeWatcher>();
+    public LinuxDesktopBridge? DesktopBridge { get; } = services.GetService<LinuxDesktopBridge>();
+    public DesktopLaunchOptions Options { get; } = options ?? throw new ArgumentNullException(nameof(options));
+    public EmailImageLoader ImageLoader { get; } = services.GetService<EmailImageLoader>() ?? new EmailImageLoader();
+    public StarlingEmailRenderer StarlingRenderer { get; } = services.GetService<StarlingEmailRenderer>() ?? new StarlingEmailRenderer(services.GetService<StarlingEngine>());
     public ToastStore Toasts { get; } = new();
-    private int _startupSyncClaimed;
+    int startupSyncClaimed;
 
     public event Action<UiThreadSummary>? LabelPromptRequested;
 
     public bool TryClaimStartupSync() =>
-        System.Threading.Interlocked.Exchange(ref _startupSyncClaimed, 1) == 0;
-
-    public MailienAwAuiHost(IServiceProvider services, DesktopLaunchOptions options)
-    {
-        Services = services ?? throw new ArgumentNullException(nameof(services));
-        Options = options ?? throw new ArgumentNullException(nameof(options));
-        State = services.GetRequiredService<WorkspaceStateService>();
-        Keymaps = services.GetRequiredService<KeymapService>();
-        Data = services.GetRequiredService<IMailienUiDataAdapter>();
-        Settings = services.GetRequiredService<ISettingsService>();
-        SyncEngine = services.GetService<SyncEngine>();
-        ConfigurableAi = services.GetService<ConfigurableChatClient>();
-        ChatClient = services.GetService<IChatClient>();
-        ThemeWatcher = services.GetService<OmarchyThemeWatcher>();
-        DesktopBridge = services.GetService<LinuxDesktopBridge>();
-        ImageLoader = services.GetService<EmailImageLoader>() ?? new EmailImageLoader();
-        StarlingRenderer = services.GetService<StarlingEmailRenderer>() ?? new StarlingEmailRenderer(services.GetService<StarlingEngine>());
-    }
+        System.Threading.Interlocked.Exchange(ref startupSyncClaimed, 1) == 0;
 
     public void RequestLabelPrompt(UiThreadSummary thread) => LabelPromptRequested?.Invoke(thread);
 
@@ -63,9 +46,7 @@ public sealed class MailienAwAuiHost
         Action? onAction = null,
         int durationMs = 3200,
         Node? content = null,
-        bool closeButton = false)
-    {
-        Toasts.Show(new ToastOptions
+        bool closeButton = false) => _ = Toasts.Show(new ToastOptions
         {
             Title = title,
             Description = description,
@@ -76,30 +57,29 @@ public sealed class MailienAwAuiHost
             Content = content,
             CloseButton = closeButton
         });
-    }
 
     public void ShowErrorToastWithLogsAction(string title, string? description = null)
     {
-        var id = $"err-{Guid.NewGuid():N}";
+        string id = $"err-{Guid.NewGuid():N}";
         void OpenLogs()
         {
-            Toasts.Dismiss(id);
+            _ = Toasts.Dismiss(id);
             State.OpenSettings("logs");
         }
 
-        var children = new List<Node> { new AwAUI.UI.Text(title) { Class = "mln-aw-toast-title" } };
+        var children = new List<Node> { new Text(title) { Class = "mln-aw-toast-title" } };
         if (!string.IsNullOrWhiteSpace(description))
-            children.Add(new AwAUI.UI.Text(description) { Class = "mln-aw-toast-desc" });
-        children.Add(new AwAUI.UI.Text("Click to open Settings → Logs") { Class = "mln-aw-toast-hint" });
+            children.Add(new Text(description) { Class = "mln-aw-toast-desc" });
+        children.Add(new Text("Click to open Settings → Logs") { Class = "mln-aw-toast-hint" });
 
         var clickable = new Div
         {
             Class = "mln-aw-toast-click",
             OnClick = _ => OpenLogs(),
-            Children = new NodeList(children)
+            Children = [.. children]
         };
 
-        Toasts.Show(new ToastOptions
+        _ = Toasts.Show(new ToastOptions
         {
             Id = id,
             Title = title,

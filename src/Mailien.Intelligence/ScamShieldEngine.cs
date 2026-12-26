@@ -34,44 +34,34 @@ public sealed record ScamShieldOptions(
     bool EnableDomainIntel = true,
     string AutoLabelName = "Scam Check");
 
-public sealed partial class ScamShieldEngine : IScamShieldEngine
+public sealed partial class ScamShieldEngine(
+    ILocalStore store,
+    IDomainIntelChecker? domainIntel = null,
+    ScamShieldAiAnalyzer? aiAnalyzer = null,
+    ScamShieldOptions? options = null,
+    IEnumerable<string>? ownAddresses = null,
+    TimeProvider? timeProvider = null) : IScamShieldEngine
 {
-    private static readonly HashSet<string> BulkOutreachEsps = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "mailgun", "sendgrid", "amazonses", "sparkpost", "mailchimp", "postmark"
-    };
+    static readonly HashSet<string> BulkOutreachEsps =
+    [
+with(StringComparer.OrdinalIgnoreCase),         "mailgun", "sendgrid", "amazonses", "sparkpost", "mailchimp", "postmark"
+    ];
 
-    private readonly ILocalStore _store;
-    private readonly IDomainIntelChecker? _domainIntel;
-    private readonly ScamShieldAiAnalyzer? _aiAnalyzer;
-    private readonly ScamShieldOptions _options;
-    private readonly HashSet<string> _ownAddresses;
-    private readonly TimeProvider _time;
-
-    public ScamShieldEngine(
-        ILocalStore store,
-        IDomainIntelChecker? domainIntel = null,
-        ScamShieldAiAnalyzer? aiAnalyzer = null,
-        ScamShieldOptions? options = null,
-        IEnumerable<string>? ownAddresses = null,
-        TimeProvider? timeProvider = null)
-    {
-        _store = store ?? throw new ArgumentNullException(nameof(store));
-        _domainIntel = domainIntel;
-        _aiAnalyzer = aiAnalyzer;
-        _options = options ?? new ScamShieldOptions();
-        _ownAddresses = new HashSet<string>(
+    readonly ILocalStore store = store ?? throw new ArgumentNullException(nameof(store));
+    readonly IDomainIntelChecker? domainIntel = domainIntel;
+    readonly ScamShieldAiAnalyzer? aiAnalyzer = aiAnalyzer;
+    readonly ScamShieldOptions options = options ?? new ScamShieldOptions();
+    readonly HashSet<string> ownAddresses = new(
             (ownAddresses ?? []).Where(s => !string.IsNullOrWhiteSpace(s)).Select(s => s.Trim().ToLowerInvariant()),
             StringComparer.OrdinalIgnoreCase);
-        _time = timeProvider ?? TimeProvider.System;
-    }
+    readonly TimeProvider time = timeProvider ?? TimeProvider.System;
 
     public static AuthResultsSummary ParseAuthenticationResults(string? authResults)
     {
         if (string.IsNullOrWhiteSpace(authResults))
             return new AuthResultsSummary(null, null, null);
 
-        var lower = authResults.ToLowerInvariant();
+        string lower = authResults.ToLowerInvariant();
         string? Extract(Regex re)
         {
             var m = re.Match(lower);
@@ -85,23 +75,21 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
 
     public static bool IsLookalikeEmail(string incomingEmail, string knownEmail)
     {
-        var inc = incomingEmail.Trim().ToLowerInvariant();
-        var known = knownEmail.Trim().ToLowerInvariant();
+        string inc = incomingEmail.Trim().ToLowerInvariant();
+        string known = knownEmail.Trim().ToLowerInvariant();
         if (inc.Length == 0 || known.Length == 0 || inc == known)
             return false;
 
-        var incLocal = NormalizeAlphaNum(EmailLocalPart(inc));
-        var knownLocal = NormalizeAlphaNum(EmailLocalPart(known));
+        string incLocal = NormalizeAlphaNum(EmailLocalPart(inc));
+        string knownLocal = NormalizeAlphaNum(EmailLocalPart(known));
         if (incLocal.Length < 4 || knownLocal.Length < 4)
             return false;
 
-        if (incLocal == knownLocal)
-            return true;
-
-        return incLocal.Length >= 5
-               && knownLocal.Length >= 5
-               && Math.Abs(incLocal.Length - knownLocal.Length) <= 2
-               && LevenshteinDistance(incLocal, knownLocal) <= 1;
+        return incLocal == knownLocal
+            || (incLocal.Length >= 5
+                && knownLocal.Length >= 5
+                && Math.Abs(incLocal.Length - knownLocal.Length) <= 2
+                && LevenshteinDistance(incLocal, knownLocal) <= 1);
     }
 
     public static IReadOnlyList<string> DetectDeceptiveLinks(string? html)
@@ -112,14 +100,16 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
 
         foreach (Match m in AnchorRegex().Matches(html))
         {
-            var href = m.Groups[1].Value.Trim();
+            string href = m.Groups[1].Value.Trim();
             if (!Uri.TryCreate(href, UriKind.Absolute, out var uri)
                 || (!uri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase)
                     && !uri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
+            {
                 continue;
+            }
 
-            var hrefHost = uri.Host.ToLowerInvariant();
-            var visible = HtmlTagRegex().Replace(m.Groups[2].Value, string.Empty).Trim();
+            string hrefHost = uri.Host.ToLowerInvariant();
+            string visible = HtmlTagRegex().Replace(m.Groups[2].Value, string.Empty).Trim();
             if (visible.Contains("http://", StringComparison.OrdinalIgnoreCase)
                 || visible.Contains("https://", StringComparison.OrdinalIgnoreCase)
                 || visible.Contains("www.", StringComparison.OrdinalIgnoreCase))
@@ -127,7 +117,7 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
                 var vm = HostInTextRegex().Match(visible);
                 if (vm.Success)
                 {
-                    var visHost = vm.Groups[1].Value.ToLowerInvariant();
+                    string visHost = vm.Groups[1].Value.ToLowerInvariant();
                     if (DomainIntelChecker.RegistrableDomain(visHost) != DomainIntelChecker.RegistrableDomain(hrefHost))
                     {
                         warnings.Add($"Deceptive link: text shows '{visHost}' but links to '{hrefHost}'.");
@@ -147,25 +137,25 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
         string? replyTo = null,
         string? dkimDomain = null)
     {
-        var fromDom = DomainIntelChecker.RegistrableDomain(msg.From.Email);
-        var returnDom = DomainIntelChecker.RegistrableDomain(returnPath);
-        var replyDom = DomainIntelChecker.RegistrableDomain(replyTo);
-        var dkimDom = DomainIntelChecker.RegistrableDomain(dkimDomain);
+        string fromDom = DomainIntelChecker.RegistrableDomain(msg.From.Email);
+        string returnDom = DomainIntelChecker.RegistrableDomain(returnPath);
+        string replyDom = DomainIntelChecker.RegistrableDomain(replyTo);
+        string dkimDom = DomainIntelChecker.RegistrableDomain(dkimDomain);
 
         var linkHosts = new List<string>();
         var linkDomains = new List<string>();
         var trackerHosts = new List<string>();
         var trackerDomains = new List<string>();
-        var hasHiddenPixel = false;
+        bool hasHiddenPixel = false;
 
         void AddUnique(List<string> list, string value)
         {
-            var norm = value.Trim().ToLowerInvariant();
+            string norm = value.Trim().ToLowerInvariant();
             if (norm.Length > 0 && !list.Contains(norm, StringComparer.OrdinalIgnoreCase))
                 list.Add(norm);
         }
 
-        foreach (var h in msg.LinkHosts)
+        foreach (string h in msg.LinkHosts)
         {
             AddUnique(linkHosts, h);
             AddUnique(linkDomains, DomainIntelChecker.RegistrableDomain(h));
@@ -175,7 +165,7 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
         {
             foreach (Match m in HostInTextRegex().Matches(msg.BodyText))
             {
-                var h = m.Groups[1].Value;
+                string h = m.Groups[1].Value;
                 if (m.Value.StartsWith("http", StringComparison.OrdinalIgnoreCase))
                 {
                     AddUnique(linkHosts, h);
@@ -188,21 +178,23 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
         {
             foreach (Match m in ImgTagRegex().Matches(bodyHtml))
             {
-                var attrs = m.Groups[1].Value;
+                string attrs = m.Groups[1].Value;
                 var srcM = ImgSrcRegex().Match(attrs);
                 if (!srcM.Success)
                     continue;
                 if (!Uri.TryCreate(srcM.Groups[1].Value.Trim(), UriKind.Absolute, out var srcUri)
                     || (!srcUri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase)
                         && !srcUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
+                {
                     continue;
+                }
 
-                var host = srcUri.Host.ToLowerInvariant();
+                string host = srcUri.Host.ToLowerInvariant();
                 AddUnique(trackerHosts, host);
                 AddUnique(trackerDomains, DomainIntelChecker.RegistrableDomain(host));
 
-                var path = srcUri.AbsolutePath.ToLowerInvariant();
-                var pixelCue = path.Contains("/o/", StringComparison.Ordinal)
+                string path = srcUri.AbsolutePath.ToLowerInvariant();
+                bool pixelCue = path.Contains("/o/", StringComparison.Ordinal)
                                || path.Contains("/open/", StringComparison.Ordinal)
                                || path.Contains("/track/", StringComparison.Ordinal)
                                || path.Contains("/pixel", StringComparison.Ordinal)
@@ -212,7 +204,7 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
             }
         }
 
-        var espHint = DomainIntelChecker.InferEspHint([], null, $"{returnPath} {msg.AuthResults} {string.Join(' ', trackerHosts)}");
+        string espHint = DomainIntelChecker.InferEspHint([], null, $"{returnPath} {msg.AuthResults} {string.Join(' ', trackerHosts)}");
 
         // Build connected-component sibling/burner domain cluster
         var candidates = new List<string>();
@@ -227,8 +219,8 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
         AddCandidate(returnDom);
         AddCandidate(replyDom);
         AddCandidate(dkimDom);
-        foreach (var d in trackerDomains) AddCandidate(d);
-        foreach (var d in linkDomains) AddCandidate(d);
+        foreach (string d in trackerDomains) AddCandidate(d);
+        foreach (string d in linkDomains) AddCandidate(d);
 
         var cluster = FindLargestOrFromCluster(candidates, fromDom);
 
@@ -245,9 +237,9 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
         CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(message);
-        var now = _time.GetUtcNow();
-        var fromEmail = message.From.Email.Trim().ToLowerInvariant();
-        var fromName = message.From.Name.Trim();
+        var now = time.GetUtcNow();
+        string fromEmail = message.From.Email.Trim().ToLowerInvariant();
+        string fromName = message.From.Name.Trim();
 
         if (string.IsNullOrEmpty(fromEmail) || await IsOwnAddressAsync(fromEmail, ct).ConfigureAwait(false))
             return new ScamAssessmentRecord(message.Id, message.ThreadId, message.AccountId, 0, [], null, null, now);
@@ -255,13 +247,13 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
         if (await IsSenderTrustedAsync(fromEmail, ct).ConfigureAwait(false))
             return new ScamAssessmentRecord(message.Id, message.ThreadId, message.AccountId, 0, [], null, "safe", now);
 
-        var existing = await _store.GetScamAssessmentAsync(message.Id, ct).ConfigureAwait(false);
+        var existing = await this.store.GetScamAssessmentAsync(message.Id, ct).ConfigureAwait(false);
         if (string.Equals(existing?.UserVerdict, "safe", StringComparison.OrdinalIgnoreCase))
             return existing!;
 
         // 0. Persistent blocklist check (From, Reply-To, Return-Path)
-        var replyTo = context?.ReplyTo ?? string.Empty;
-        var returnPath = context?.ReturnPath ?? string.Empty;
+        string replyTo = context?.ReplyTo ?? string.Empty;
+        string returnPath = context?.ReturnPath ?? string.Empty;
         if (await IsBlockedAsync(fromEmail, ct).ConfigureAwait(false)
             || (!string.IsNullOrWhiteSpace(replyTo) && await IsBlockedAsync(replyTo, ct).ConfigureAwait(false))
             || (!string.IsNullOrWhiteSpace(returnPath) && await IsBlockedAsync(returnPath, ct).ConfigureAwait(false)))
@@ -273,30 +265,30 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
                 AiVerdict: null,
                 UserVerdict: "scam",
                 CheckedAt: now);
-            await _store.UpsertScamAssessmentAsync(blocked, ct).ConfigureAwait(false);
+            await this.store.UpsertScamAssessmentAsync(blocked, ct).ConfigureAwait(false);
             return blocked;
         }
 
-        var score = 0;
+        int score = 0;
         var flags = new List<string>();
-        var fromDom = EmailDomain(fromEmail);
-        var established = context?.IsEstablishedCorrespondent ?? false;
+        string fromDom = EmailDomain(fromEmail);
+        bool established = context?.IsEstablishedCorrespondent ?? false;
 
         // 1. Display-name contact & lookalike impersonation check
         var knownForName = new List<string>();
         if (context?.KnownContactEmailsForDisplayName is { Count: > 0 })
             knownForName.AddRange(context.KnownContactEmailsForDisplayName);
 
-        var contacts = await _store.GetContactsAsync(limit: 500, ct: ct).ConfigureAwait(false);
+        var contacts = await this.store.GetContactsAsync(limit: 500, ct: ct).ConfigureAwait(false);
         if (fromName.Length >= 3)
         {
             foreach (var c in contacts)
             {
                 if (string.Equals(c.DisplayName.Trim(), fromName, StringComparison.OrdinalIgnoreCase))
                 {
-                    foreach (var em in c.Emails)
+                    foreach (string em in c.Emails)
                     {
-                        var norm = em.Trim().ToLowerInvariant();
+                        string norm = em.Trim().ToLowerInvariant();
                         if (!string.IsNullOrEmpty(norm) && !knownForName.Contains(norm, StringComparer.OrdinalIgnoreCase))
                             knownForName.Add(norm);
                     }
@@ -304,11 +296,11 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
             }
         }
 
-        var impersonationDetected = false;
+        bool impersonationDetected = false;
         if (knownForName.Count > 0 && !knownForName.Contains(fromEmail, StringComparer.OrdinalIgnoreCase))
         {
             impersonationDetected = true;
-            var lookalikeMatch = knownForName.FirstOrDefault(ke => IsLookalikeEmail(fromEmail, ke));
+            string? lookalikeMatch = knownForName.FirstOrDefault(ke => IsLookalikeEmail(fromEmail, ke));
             if (lookalikeMatch is not null)
             {
                 score += 70;
@@ -325,7 +317,7 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
         {
             foreach (var c in contacts)
             {
-                var match = c.Emails.FirstOrDefault(ke => IsLookalikeEmail(fromEmail, ke));
+                string? match = c.Emails.FirstOrDefault(ke => IsLookalikeEmail(fromEmail, ke));
                 if (match is not null)
                 {
                     impersonationDetected = true;
@@ -354,10 +346,10 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
             flags.Add("Failed DKIM cryptographic signature check.");
         }
 
-        var normReplyTo = replyTo.Trim().ToLowerInvariant();
+        string normReplyTo = replyTo.Trim().ToLowerInvariant();
         if (normReplyTo.Length > 0 && normReplyTo != fromEmail)
         {
-            var replyDom = EmailDomain(normReplyTo);
+            string replyDom = EmailDomain(normReplyTo);
             if (DomainIntelChecker.RegistrableDomain(replyDom) != DomainIntelChecker.RegistrableDomain(fromDom))
             {
                 if (DomainIntelChecker.IsFreeWebmailDomain(replyDom) && !DomainIntelChecker.IsFreeWebmailDomain(fromDom))
@@ -380,8 +372,8 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
         }
 
         // 3. Content & social-engineering signals
-        var bodyForScan = QuoteStripRegex().Split(message.BodyText ?? string.Empty)[0];
-        var combined = $"{message.Subject}\n{bodyForScan}".ToLowerInvariant();
+        string bodyForScan = QuoteStripRegex().Split(message.BodyText ?? string.Empty)[0];
+        string combined = $"{message.Subject}\n{bodyForScan}".ToLowerInvariant();
 
         if (GiftCardRegex().IsMatch(combined))
         {
@@ -395,7 +387,7 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
         }
         if (UrgencySecrecyRegex().IsMatch(combined))
         {
-            var pts = (established && !impersonationDetected) ? 8 : 20;
+            int pts = (established && !impersonationDetected) ? 8 : 20;
             score += pts;
             if (pts >= 15)
                 flags.Add("Uses social-engineering urgency or secrecy phrasing.");
@@ -424,9 +416,9 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
                 flags.Add($"Uses multi-domain lookalike cluster: {string.Join(", ", doms.SiblingClusterDomains)}.");
             }
 
-            if (_options.EnableDomainIntel && _domainIntel is not null && !string.IsNullOrEmpty(doms.FromDomain))
+            if (this.options.EnableDomainIntel && this.domainIntel is not null && !string.IsNullOrEmpty(doms.FromDomain))
             {
-                fromIntel = await _domainIntel.CheckDomainAsync(doms.FromDomain, ct).ConfigureAwait(false);
+                fromIntel = await this.domainIntel.CheckDomainAsync(doms.FromDomain, ct).ConfigureAwait(false);
                 if (fromIntel.AgeDays is >= 0 and < 30)
                 {
                     score += 25;
@@ -447,7 +439,7 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
                     flags.Add($"Sender domain '{doms.FromDomain}' has no web DNS record while linking to: {string.Join(", ", otherLinks)}.");
                 }
 
-                var esp = !string.IsNullOrEmpty(doms.EspHint) ? doms.EspHint : fromIntel.EspHint;
+                string esp = !string.IsNullOrEmpty(doms.EspHint) ? doms.EspHint : fromIntel.EspHint;
                 if (fromIntel.AgeDays is >= 0 and < 90 && BulkOutreachEsps.Contains(esp))
                 {
                     score += 10;
@@ -460,7 +452,7 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
 
         // 5. Optional AI escalation when score >= threshold
         AiVerdict? aiVerdict = null;
-        if (allowRemoteAi && _aiAnalyzer is not null && score >= _options.AiEscalationThreshold)
+        if (allowRemoteAi && this.aiAnalyzer is not null && score >= this.options.AiEscalationThreshold)
         {
             var aiCtx = new ScamContext
             {
@@ -479,7 +471,7 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
             };
             try
             {
-                var result = await _aiAnalyzer.AnalyzeAsync(aiCtx, ct).ConfigureAwait(false);
+                var result = await this.aiAnalyzer.AnalyzeAsync(aiCtx, ct).ConfigureAwait(false);
                 aiVerdict = result.Verdict;
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
@@ -500,23 +492,23 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
             DomainIntel: fromIntel,
             UserVerdictAt: existing?.UserVerdictAt);
 
-        await _store.UpsertScamAssessmentAsync(record, ct).ConfigureAwait(false);
+        await this.store.UpsertScamAssessmentAsync(record, ct).ConfigureAwait(false);
         return record;
     }
 
     public async Task SetUserVerdictAsync(string messageId, string verdict, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(messageId);
-        var norm = verdict.Trim().ToLowerInvariant();
-        var now = _time.GetUtcNow();
-        var existing = await _store.GetScamAssessmentAsync(messageId, ct).ConfigureAwait(false);
+        string norm = verdict.Trim().ToLowerInvariant();
+        var now = time.GetUtcNow();
+        var existing = await this.store.GetScamAssessmentAsync(messageId, ct).ConfigureAwait(false);
         if (existing is not null)
         {
-            await _store.UpsertScamAssessmentAsync(existing with { UserVerdict = norm, UserVerdictAt = now }, ct).ConfigureAwait(false);
+            await this.store.UpsertScamAssessmentAsync(existing with { UserVerdict = norm, UserVerdictAt = now }, ct).ConfigureAwait(false);
             return;
         }
-        var msg = await _store.GetMessageAsync(messageId, ct).ConfigureAwait(false);
-        await _store.UpsertScamAssessmentAsync(new ScamAssessmentRecord(
+        var msg = await this.store.GetMessageAsync(messageId, ct).ConfigureAwait(false);
+        await this.store.UpsertScamAssessmentAsync(new ScamAssessmentRecord(
             MessageId: messageId,
             ThreadId: msg?.ThreadId ?? string.Empty,
             AccountId: msg?.AccountId ?? string.Empty,
@@ -532,8 +524,8 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
     {
         if (string.IsNullOrWhiteSpace(senderEmail))
             return false;
-        var norm = senderEmail.Trim().ToLowerInvariant();
-        var trusted = await _store.GetTrustedSendersAsync(ct).ConfigureAwait(false);
+        string norm = senderEmail.Trim().ToLowerInvariant();
+        var trusted = await this.store.GetTrustedSendersAsync(ct).ConfigureAwait(false);
         return trusted.Any(t => string.Equals(t.SenderEmail, norm, StringComparison.OrdinalIgnoreCase));
     }
 
@@ -541,39 +533,41 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
     {
         if (string.IsNullOrWhiteSpace(senderEmail))
             return false;
-        var norm = senderEmail.Trim().ToLowerInvariant();
-        var domain = EmailDomain(norm);
-        var entries = await _store.GetBlockedEntriesAsync(ct).ConfigureAwait(false);
+        string norm = senderEmail.Trim().ToLowerInvariant();
+        string domain = EmailDomain(norm);
+        var entries = await this.store.GetBlockedEntriesAsync(ct).ConfigureAwait(false);
         foreach (var entry in entries)
         {
-            var val = entry.Value.Trim().ToLowerInvariant();
+            string val = entry.Value.Trim().ToLowerInvariant();
             if (string.IsNullOrEmpty(val))
                 continue;
             if (string.Equals(entry.Kind, "sender", StringComparison.OrdinalIgnoreCase) && norm == val)
                 return true;
             if (string.Equals(entry.Kind, "domain", StringComparison.OrdinalIgnoreCase)
                 && (domain == val || domain.EndsWith("." + val, StringComparison.OrdinalIgnoreCase)))
+            {
                 return true;
+            }
         }
         return false;
     }
 
-    private async Task<bool> IsOwnAddressAsync(string email, CancellationToken ct)
+    async Task<bool> IsOwnAddressAsync(string email, CancellationToken ct)
     {
-        if (_ownAddresses.Contains(email))
+        if (this.ownAddresses.Contains(email))
             return true;
-        var accounts = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
+        var accounts = await this.store.GetAccountsAsync(ct).ConfigureAwait(false);
         return accounts.Any(a => string.Equals(a.Email, email, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static List<string> FindLargestOrFromCluster(List<string> candidates, string fromDomain)
+    static List<string> FindLargestOrFromCluster(List<string> candidates, string fromDomain)
     {
         if (candidates.Count < 2)
             return [];
 
         var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var components = new List<List<string>>();
-        foreach (var seed in candidates)
+        foreach (string seed in candidates)
         {
             if (!visited.Add(seed))
                 continue;
@@ -582,19 +576,19 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
             q.Enqueue(seed);
             while (q.Count > 0)
             {
-                var cur = q.Dequeue();
+                string cur = q.Dequeue();
                 comp.Add(cur);
-                foreach (var other in candidates)
+                foreach (string other in candidates)
                 {
                     if (!visited.Contains(other) && DomainsRelated(cur, other))
                     {
-                        visited.Add(other);
+                        _ = visited.Add(other);
                         q.Enqueue(other);
                     }
                 }
             }
             if (comp.Count >= 2)
-                components.Add(candidates.Where(c => comp.Contains(c, StringComparer.OrdinalIgnoreCase)).ToList());
+                components.Add([.. candidates.Where(c => comp.Contains(c, StringComparer.OrdinalIgnoreCase))]);
         }
 
         if (components.Count == 0)
@@ -603,48 +597,48 @@ public sealed partial class ScamShieldEngine : IScamShieldEngine
         return withFrom ?? components.OrderByDescending(c => c.Count).First();
     }
 
-    private static bool DomainsRelated(string a, string b)
+    static bool DomainsRelated(string a, string b)
     {
         if (a.Length == 0 || b.Length == 0 || string.Equals(a, b, StringComparison.OrdinalIgnoreCase))
             return false;
-        var stemA = DomainIntelChecker.BrandStem(a);
-        var stemB = DomainIntelChecker.BrandStem(b);
+        string stemA = DomainIntelChecker.BrandStem(a);
+        string stemB = DomainIntelChecker.BrandStem(b);
         if (stemA.Length > 0 && string.Equals(stemA, stemB, StringComparison.OrdinalIgnoreCase))
             return true;
         if (stemA.Length >= 6 && stemB.Length >= 6 && (stemA.Contains(stemB, StringComparison.OrdinalIgnoreCase) || stemB.Contains(stemA, StringComparison.OrdinalIgnoreCase)))
             return true;
 
-        var sldA = a.Split('.')[0].Replace("-", string.Empty, StringComparison.Ordinal);
-        var sldB = b.Split('.')[0].Replace("-", string.Empty, StringComparison.Ordinal);
+        string sldA = a.Split('.')[0].Replace("-", string.Empty, StringComparison.Ordinal);
+        string sldB = b.Split('.')[0].Replace("-", string.Empty, StringComparison.Ordinal);
         return sldA.Length >= 6 && sldB.Length >= 6 && (sldA.Contains(sldB, StringComparison.OrdinalIgnoreCase) || sldB.Contains(sldA, StringComparison.OrdinalIgnoreCase));
     }
 
-    private static string EmailDomain(string email)
+    static string EmailDomain(string email)
     {
-        var at = email.LastIndexOf('@');
+        int at = email.LastIndexOf('@');
         return at >= 0 && at < email.Length - 1 ? email[(at + 1)..].Trim().ToLowerInvariant() : string.Empty;
     }
 
-    private static string EmailLocalPart(string email)
+    static string EmailLocalPart(string email)
     {
-        var at = email.LastIndexOf('@');
+        int at = email.LastIndexOf('@');
         return at >= 0 ? email[..at].Trim().ToLowerInvariant() : email.Trim().ToLowerInvariant();
     }
 
-    private static string NormalizeAlphaNum(string s) =>
-        new(s.ToLowerInvariant().Where(char.IsLetterOrDigit).ToArray());
+    static string NormalizeAlphaNum(string s) =>
+        new([.. s.ToLowerInvariant().Where(char.IsLetterOrDigit)]);
 
-    private static int LevenshteinDistance(string a, string b)
+    static int LevenshteinDistance(string a, string b)
     {
-        var prev = new int[b.Length + 1];
-        var cur = new int[b.Length + 1];
-        for (var j = 0; j <= b.Length; j++) prev[j] = j;
-        for (var i = 1; i <= a.Length; i++)
+        int[] prev = new int[b.Length + 1];
+        int[] cur = new int[b.Length + 1];
+        for (int j = 0; j <= b.Length; j++) prev[j] = j;
+        for (int i = 1; i <= a.Length; i++)
         {
             cur[0] = i;
-            for (var j = 1; j <= b.Length; j++)
+            for (int j = 1; j <= b.Length; j++)
             {
-                var cost = a[i - 1] == b[j - 1] ? 0 : 1;
+                int cost = a[i - 1] == b[j - 1] ? 0 : 1;
                 cur[j] = Math.Min(Math.Min(prev[j] + 1, cur[j - 1] + 1), prev[j - 1] + cost);
             }
             (prev, cur) = (cur, prev);

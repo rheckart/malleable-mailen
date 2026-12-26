@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Mailien.AI;
 using Mailien.Domain;
@@ -10,15 +11,15 @@ namespace Mailien.Mcp;
 
 public sealed partial class MailienMcpServer
 {
-    private async Task<WorkspaceSpec?> LoadActiveWorkspaceSpecAsync(CancellationToken ct)
+    async Task<WorkspaceSpec?> LoadActiveWorkspaceSpecAsync(CancellationToken ct)
     {
-        if (_options.ActiveWorkspaceSpecAsyncProvider is not null)
-            return await _options.ActiveWorkspaceSpecAsyncProvider(ct).ConfigureAwait(false);
+        if (options.ActiveWorkspaceSpecAsyncProvider is not null)
+            return await options.ActiveWorkspaceSpecAsyncProvider(ct).ConfigureAwait(false);
 
-        if (_options.ActiveWorkspaceSpecProvider is not null)
-            return _options.ActiveWorkspaceSpecProvider();
+        if (options.ActiveWorkspaceSpecProvider is not null)
+            return options.ActiveWorkspaceSpecProvider();
 
-        var rev = await _options.LocalStore.GetActiveSpecRevisionAsync(ct).ConfigureAwait(false);
+        var rev = await options.LocalStore.GetActiveSpecRevisionAsync(ct).ConfigureAwait(false);
         if (rev is null || string.IsNullOrWhiteSpace(rev.SpecYaml))
             return null;
 
@@ -32,7 +33,7 @@ public sealed partial class MailienMcpServer
         }
     }
 
-    private static void AppendDynamicTools(JsonArray tools, WorkspaceSpec spec)
+    static void AppendDynamicTools(JsonArray tools, WorkspaceSpec spec)
     {
         var seen = new HashSet<string>(McpToolCatalog.CoreAndSculptingToolNames, StringComparer.Ordinal);
         foreach (var export in spec.McpExports)
@@ -61,7 +62,7 @@ public sealed partial class MailienMcpServer
         }
     }
 
-    private static void AppendDynamicResources(JsonArray resources, WorkspaceSpec spec)
+    static void AppendDynamicResources(JsonArray resources, WorkspaceSpec spec)
     {
         foreach (var export in spec.McpExports)
         {
@@ -80,7 +81,7 @@ public sealed partial class MailienMcpServer
         }
     }
 
-    private static void AppendDynamicPrompts(JsonArray prompts, WorkspaceSpec spec)
+    static void AppendDynamicPrompts(JsonArray prompts, WorkspaceSpec spec)
     {
         var seen = new HashSet<string>(McpToolCatalog.BuiltInPromptNames, StringComparer.Ordinal);
         foreach (var export in spec.McpExports)
@@ -105,7 +106,7 @@ public sealed partial class MailienMcpServer
         }
     }
 
-    private async Task<(JsonObject, bool)> DispatchDynamicToolAsync(string name, JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> DispatchDynamicToolAsync(string name, JsonObject args, CancellationToken ct)
     {
         var spec = await LoadActiveWorkspaceSpecAsync(ct).ConfigureAwait(false);
         var export = spec?.McpExports.FirstOrDefault(e =>
@@ -118,13 +119,13 @@ public sealed partial class MailienMcpServer
         if (!export.ReadOnly)
             return (MakeToolErrorPayload($"Dynamic MCP export tool '{name}' is not permitted to perform mutating actions."), true);
 
-        var extraQuery = GetString(args, "query").Trim();
-        var limit = Math.Clamp(GetInt(args, "limit", 50), 1, 200);
-        var offset = Math.Max(0, GetInt(args, "offset", 0));
+        string extraQuery = GetString(args, "query").Trim();
+        int limit = Math.Clamp(GetInt(args, "limit", 50), 1, 200);
+        int offset = Math.Max(0, GetInt(args, "offset", 0));
         return await ExecuteDynamicReadExportAsync(export, extraQuery, limit, offset, ct).ConfigureAwait(false);
     }
 
-    private async Task<(JsonObject? Result, int ErrorCode, string ErrorMessage)> ReadDynamicResourceAsync(
+    async Task<(JsonObject? Result, int ErrorCode, string ErrorMessage)> ReadDynamicResourceAsync(
         string exportId,
         CancellationToken ct)
     {
@@ -142,22 +143,22 @@ public sealed partial class MailienMcpServer
         return (payload, 0, string.Empty);
     }
 
-    private async Task<(JsonObject, bool)> ExecuteDynamicReadExportAsync(
+    async Task<(JsonObject, bool)> ExecuteDynamicReadExportAsync(
         McpExportSpec export,
         string? extraQuery,
         int limit,
         int offset,
         CancellationToken ct)
     {
-        var combinedQuery = string.Join(' ',
+        string combinedQuery = string.Join(' ',
             new[] { export.Query?.Trim(), extraQuery?.Trim() }.Where(s => !string.IsNullOrEmpty(s)));
 
         if (!string.IsNullOrWhiteSpace(export.AnnotationNamespace))
         {
-            if (_options.QueryEngine is null)
+            if (options.QueryEngine is null)
                 return (MakeToolErrorPayload($"QueryEngine is required to read annotation namespace '{export.AnnotationNamespace}'."), true);
 
-            var annotations = await _options.QueryEngine.QueryAnnotationsAsync(
+            var annotations = await options.QueryEngine.QueryAnnotationsAsync(
                 export.AnnotationNamespace,
                 string.IsNullOrEmpty(combinedQuery) ? null : combinedQuery,
                 limit,
@@ -180,20 +181,19 @@ public sealed partial class MailienMcpServer
         }
 
         IReadOnlyList<ThreadRecord> threads;
-        if (_options.QueryEngine is not null)
+        if (options.QueryEngine is not null)
         {
-            threads = await _options.QueryEngine.QueryThreadsAsync(combinedQuery, limit, offset, ct).ConfigureAwait(false);
+            threads = await options.QueryEngine.QueryThreadsAsync(combinedQuery, limit, offset, ct).ConfigureAwait(false);
         }
         else
         {
-            threads = await _options.LocalStore.ListThreadsAsync(limit: limit, offset: offset, ct: ct).ConfigureAwait(false);
+            threads = await options.LocalStore.ListThreadsAsync(limit: limit, offset: offset, ct: ct).ConfigureAwait(false);
             if (!string.IsNullOrEmpty(combinedQuery))
             {
-                threads = threads
+                threads = [.. threads
                     .Where(t =>
                         t.Subject.Contains(combinedQuery, StringComparison.OrdinalIgnoreCase) ||
-                        t.Snippet.Contains(combinedQuery, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
+                        t.Snippet.Contains(combinedQuery, StringComparison.OrdinalIgnoreCase))];
             }
         }
 
@@ -213,7 +213,7 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject? Result, int ErrorCode, string ErrorMessage)> GetDynamicPromptAsync(
+    async Task<(JsonObject? Result, int ErrorCode, string ErrorMessage)> GetDynamicPromptAsync(
         string name,
         JsonObject args,
         CancellationToken ct)
@@ -226,18 +226,18 @@ public sealed partial class MailienMcpServer
         if (export is null)
             return (null, -32602, $"Unknown prompt: {name}");
 
-        var extraQuery = GetString(args, "query").Trim();
+        string extraQuery = GetString(args, "query").Trim();
         var promptText = new System.Text.StringBuilder();
-        promptText.AppendLine(string.IsNullOrWhiteSpace(export.Description)
+        _ = promptText.AppendLine(string.IsNullOrWhiteSpace(export.Description)
             ? $"Run workspace workflow '{export.Name}'."
             : export.Description);
 
         if (!string.IsNullOrWhiteSpace(export.AnnotationNamespace))
-            promptText.AppendLine($"Target annotation namespace: {export.AnnotationNamespace}");
+            _ = promptText.AppendLine(CultureInfo.InvariantCulture, $"Target annotation namespace: {export.AnnotationNamespace}");
         if (!string.IsNullOrWhiteSpace(export.Query))
-            promptText.AppendLine($"Base query: {export.Query}");
+            _ = promptText.AppendLine(CultureInfo.InvariantCulture, $"Base query: {export.Query}");
         if (!string.IsNullOrWhiteSpace(extraQuery))
-            promptText.AppendLine($"Additional filter: {extraQuery}");
+            _ = promptText.AppendLine(CultureInfo.InvariantCulture, $"Additional filter: {extraQuery}");
 
         return (new JsonObject
         {
@@ -254,7 +254,7 @@ public sealed partial class MailienMcpServer
         }, 0, string.Empty);
     }
 
-    private static (JsonObject, bool) ToolListComponents()
+    static (JsonObject, bool) ToolListComponents()
     {
         var components = new JsonArray();
         foreach (var descriptor in ComponentRegistry.Components.Values.OrderBy(c => c.Name, StringComparer.Ordinal))
@@ -285,9 +285,9 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private (JsonObject, bool) ToolValidateWorkspaceSpec(JsonObject args)
+    (JsonObject, bool) ToolValidateWorkspaceSpec(JsonObject args)
     {
-        var yaml = GetString(args, "spec_yaml");
+        string yaml = GetString(args, "spec_yaml");
         if (string.IsNullOrWhiteSpace(yaml))
             return (MakeToolErrorPayload("Missing required 'spec_yaml' parameter."), true);
 
@@ -314,7 +314,7 @@ public sealed partial class MailienMcpServer
         }
 
         var validation = WorkspaceSpecValidator.Validate(spec);
-        var security = _compiler.AnalyzeWorkspaceSpec(spec);
+        var security = compiler.AnalyzeWorkspaceSpec(spec);
 
         var errorsArr = new JsonArray();
         foreach (var e in validation.Errors)
@@ -348,7 +348,7 @@ public sealed partial class MailienMcpServer
             });
         }
 
-        var valid = validation.IsValid && security.Diagnostics.Count == 0;
+        bool valid = validation.IsValid && security.Diagnostics.Count == 0;
         return (new JsonObject
         {
             ["ok"] = true,
@@ -361,13 +361,13 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolSimulateWorkspaceSpecAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolSimulateWorkspaceSpecAsync(JsonObject args, CancellationToken ct)
     {
-        var yaml = GetString(args, "spec_yaml");
+        string yaml = GetString(args, "spec_yaml");
         if (string.IsNullOrWhiteSpace(yaml))
             return (MakeToolErrorPayload("Missing required 'spec_yaml' parameter."), true);
 
-        var limit = Math.Clamp(GetInt(args, "limit", 50), 1, 200);
+        int limit = Math.Clamp(GetInt(args, "limit", 50), 1, 200);
         WorkspaceSpec spec;
         try
         {
@@ -378,11 +378,11 @@ public sealed partial class MailienMcpServer
             return (MakeToolErrorPayload($"Invalid WorkspaceSpec YAML: {ex.Message}"), true);
         }
 
-        IReadOnlyList<SimulationEmail> emails = _options.SimulationEmailsProvider is not null
-            ? _options.SimulationEmailsProvider()
+        var emails = options.SimulationEmailsProvider is not null
+            ? options.SimulationEmailsProvider()
             : await BuildSimulationEmailsFromStoreAsync(limit, ct).ConfigureAwait(false);
 
-        var report = _simulator.Simulate(spec, emails, DateTimeOffset.UtcNow);
+        var report = simulator.Simulate(spec, emails, DateTimeOffset.UtcNow);
         var resultsArr = new JsonArray();
         foreach (var r in report.Results)
         {
@@ -439,17 +439,17 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<IReadOnlyList<SimulationEmail>> BuildSimulationEmailsFromStoreAsync(int limit, CancellationToken ct)
+    async Task<IReadOnlyList<SimulationEmail>> BuildSimulationEmailsFromStoreAsync(int limit, CancellationToken ct)
     {
-        var threads = await _options.LocalStore.ListThreadsAsync(limit: limit, ct: ct).ConfigureAwait(false);
-        var contacts = await _options.LocalStore.GetContactsAsync(limit: 500, ct: ct).ConfigureAwait(false);
-        var accounts = await _options.LocalStore.GetAccountsAsync(ct).ConfigureAwait(false);
-        var me = accounts.FirstOrDefault() is { } acc
-            ? new UserView(acc.Email, acc.DisplayName)
+        var threads = await options.LocalStore.ListThreadsAsync(limit: limit, ct: ct).ConfigureAwait(false);
+        var contacts = await options.LocalStore.GetContactsAsync(limit: 500, ct: ct).ConfigureAwait(false);
+        var accounts = await options.LocalStore.GetAccountsAsync(ct).ConfigureAwait(false);
+        var me = accounts.Count > 0
+            ? new UserView(accounts[0].Email, accounts[0].DisplayName)
             : new UserView("me@example.com", "Me");
 
         var now = DateTimeOffset.UtcNow;
-        var events = await _options.LocalStore.GetCalendarEventsAsync(now, now.AddDays(14), ct: ct).ConfigureAwait(false);
+        var events = await options.LocalStore.GetCalendarEventsAsync(now, now.AddDays(14), ct: ct).ConfigureAwait(false);
         var meetingTuples = events
             .SelectMany(ev => ev.AttendeeEmails.Select(email => (email, ev.Start, ev.End)))
             .ToList();
@@ -461,27 +461,27 @@ public sealed partial class MailienMcpServer
             if (emails.Count >= limit)
                 break;
 
-            var msgs = await _options.LocalStore.GetMessagesByThreadAsync(t.Id, ct).ConfigureAwait(false);
+            var msgs = await options.LocalStore.GetMessagesByThreadAsync(t.Id, ct).ConfigureAwait(false);
             var msg = msgs.OrderByDescending(m => m.Date).FirstOrDefault();
             if (msg is null)
                 continue;
 
             var contact = contacts.FirstOrDefault(c =>
                 c.Emails.Any(e => string.Equals(e, msg.From.Email, StringComparison.OrdinalIgnoreCase)));
-            var domainName = ExtractDomain(msg.From.Email);
+            string domainName = ExtractDomain(msg.From.Email);
             var intel = string.IsNullOrEmpty(domainName)
                 ? null
-                : await _options.LocalStore.GetDomainIntelAsync(domainName, ct).ConfigureAwait(false);
+                : await options.LocalStore.GetDomainIntelAsync(domainName, ct).ConfigureAwait(false);
 
             emails.Add(new SimulationEmail(
                 new MessageView(
                     msg.Id, msg.ThreadId, msg.Subject, msg.BodyText, msg.Snippet,
                     new EmailAddressView(msg.From.Name, msg.From.Email),
-                    msg.To.Select(r => new EmailAddressView(r.Name, r.Email)).ToList(),
-                    msg.Cc.Select(r => new EmailAddressView(r.Name, r.Email)).ToList(),
+                    [.. msg.To.Select(r => new EmailAddressView(r.Name, r.Email))],
+                    [.. msg.Cc.Select(r => new EmailAddressView(r.Name, r.Email))],
                     msg.Date, msg.IsRead, msg.IsStarred, msg.HasListUnsubscribe,
                     msg.AuthResults, msg.Labels,
-                    msg.Attachments.Select(a => new AttachmentView(a.Filename, a.MimeType, a.SizeBytes)).ToList(),
+                    [.. msg.Attachments.Select(a => new AttachmentView(a.Filename, a.MimeType, a.SizeBytes))],
                     msg.LinkHosts, msg.LocalScamScore),
                 new ThreadView(t.Id, t.Subject, t.MessageCount, t.UnreadCount, t.IsStarred, t.Labels),
                 new SenderView(
@@ -500,19 +500,19 @@ public sealed partial class MailienMcpServer
         return emails;
     }
 
-    private async Task<(JsonObject, bool)> ToolProposeWorkspaceChangeAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolProposeWorkspaceChangeAsync(JsonObject args, CancellationToken ct)
     {
-        var prompt = GetString(args, "prompt").Trim();
+        string prompt = GetString(args, "prompt").Trim();
         if (string.IsNullOrEmpty(prompt))
             return (MakeToolErrorPayload("Missing required 'prompt' parameter."), true);
 
-        if (_sculptor is null)
+        if (sculptor is null)
             return (MakeToolErrorPayload("WorkspaceSculptorService is unavailable (no IChatClient configured)."), true);
 
-        var currentSpecYaml = GetString(args, "current_spec_yaml");
+        string currentSpecYaml = GetString(args, "current_spec_yaml");
         if (string.IsNullOrWhiteSpace(currentSpecYaml))
         {
-            var activeRev = await _options.LocalStore.GetActiveSpecRevisionAsync(ct).ConfigureAwait(false);
+            var activeRev = await options.LocalStore.GetActiveSpecRevisionAsync(ct).ConfigureAwait(false);
             if (activeRev is not null && !string.IsNullOrWhiteSpace(activeRev.SpecYaml))
             {
                 currentSpecYaml = activeRev.SpecYaml;
@@ -525,10 +525,10 @@ public sealed partial class MailienMcpServer
             }
         }
 
-        var maxAttempts = Math.Clamp(GetInt(args, "max_attempts", WorkspaceSculptorService.DefaultMaxAttempts), 1, 5);
+        int maxAttempts = Math.Clamp(GetInt(args, "max_attempts", WorkspaceSculptorService.DefaultMaxAttempts), 1, 5);
         var hints = GetStringList(args, "roslyn_diagnostics_hint");
 
-        var res = await _sculptor.SculptAsync(
+        var res = await sculptor.SculptAsync(
             new SculptRequest(currentSpecYaml, prompt, hints.Count > 0 ? hints : null),
             maxAttempts,
             ct).ConfigureAwait(false);
@@ -549,7 +549,7 @@ public sealed partial class MailienMcpServer
             ["success"] = res.Success,
             ["proposed_spec_yaml"] = res.ProposedSpecYaml,
             ["diff_summary"] = res.DiffSummary,
-            ["capabilities"] = res.Capabilities is not null ? StringListToJson(res.Capabilities.AllCapabilities()) : new JsonArray(),
+            ["capabilities"] = res.Capabilities is not null ? StringListToJson(res.Capabilities.AllCapabilities()) : [],
             ["warnings"] = StringListToJson(res.Warnings),
             ["diagnostics"] = diagnostics,
             ["model"] = res.Model,

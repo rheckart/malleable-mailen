@@ -9,14 +9,14 @@ public sealed class StdioMcpTransport
 {
     public const int DefaultMaxLineLength = 8 * 1024 * 1024;
 
-    private readonly MailienMcpServer _server;
-    private readonly int _maxLineLength;
+    readonly MailienMcpServer server;
+    readonly int maxLineLength;
 
     public StdioMcpTransport(MailienMcpServer server, int maxLineLength = DefaultMaxLineLength)
     {
-        _server = server ?? throw new ArgumentNullException(nameof(server));
+        this.server = server ?? throw new ArgumentNullException(nameof(server));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxLineLength);
-        _maxLineLength = maxLineLength;
+        this.maxLineLength = maxLineLength;
     }
 
     public Task RunAsync(CancellationToken ct = default) =>
@@ -29,14 +29,16 @@ public sealed class StdioMcpTransport
 
         while (!ct.IsCancellationRequested)
         {
-            var (eof, line, tooLong) = await ReadBoundedLineAsync(input, _maxLineLength, ct).ConfigureAwait(false);
+            var (eof, line, tooLong) = await ReadBoundedLineAsync(input, maxLineLength, ct).ConfigureAwait(false);
             if (eof)
                 break;
 
             if (tooLong)
             {
                 await output.WriteLineAsync(
-                    """{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request line exceeds maximum allowed size."}}""")
+                    /*lang=json,strict*/
+                                         """{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request line exceeds maximum allowed size."}}""".AsMemory(),
+                    ct)
                     .ConfigureAwait(false);
                 await output.FlushAsync(ct).ConfigureAwait(false);
                 continue;
@@ -45,10 +47,10 @@ public sealed class StdioMcpTransport
             if (string.IsNullOrWhiteSpace(line))
                 continue;
 
-            var response = await _server.HandlePayloadAsync(line, ct).ConfigureAwait(false);
+            string? response = await server.HandlePayloadAsync(line, ct).ConfigureAwait(false);
             if (response is not null)
             {
-                var singleLine = response.Replace("\r", string.Empty, StringComparison.Ordinal)
+                string singleLine = response.Replace("\r", string.Empty, StringComparison.Ordinal)
                                          .Replace("\n", string.Empty, StringComparison.Ordinal);
                 await output.WriteLineAsync(singleLine.AsMemory(), ct).ConfigureAwait(false);
                 await output.FlushAsync(ct).ConfigureAwait(false);
@@ -62,18 +64,18 @@ public sealed class StdioMcpTransport
         CancellationToken ct)
     {
         var sb = new StringBuilder();
-        var buf = new char[1];
-        var readAny = false;
-        var tooLong = false;
+        char[] buf = new char[1];
+        bool readAny = false;
+        bool tooLong = false;
 
         while (true)
         {
-            var n = await reader.ReadAsync(buf.AsMemory(0, 1), ct).ConfigureAwait(false);
+            int n = await reader.ReadAsync(buf.AsMemory(0, 1), ct).ConfigureAwait(false);
             if (n == 0)
                 return (!readAny, sb.ToString(), tooLong);
 
             readAny = true;
-            var ch = buf[0];
+            char ch = buf[0];
             if (ch == '\n')
                 return (false, sb.ToString(), tooLong);
             if (ch == '\r')
@@ -82,7 +84,7 @@ public sealed class StdioMcpTransport
             if (!tooLong)
             {
                 if (sb.Length < maxLineLength)
-                    sb.Append(ch);
+                    _ = sb.Append(ch);
                 else
                     tooLong = true;
             }

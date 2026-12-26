@@ -1,40 +1,32 @@
-using System.Text.RegularExpressions;
 using Mailien.UI.Services;
 
 namespace Mailien.Desktop;
 
-public sealed partial class OmarchyThemeWatcher : IDisposable
+public sealed partial class OmarchyThemeWatcher(string? themeDirectory = null) : IDisposable
 {
     public const string DefaultThemeDirectory = ".local/state/omarchy/current/theme";
-
-    private readonly string _themeDirectory;
-    private FileSystemWatcher? _watcher;
-    private readonly object _gate = new();
-    private DateTimeOffset _lastReload = DateTimeOffset.MinValue;
+    FileSystemWatcher? watcher;
+    readonly Lock gate = new();
+    DateTimeOffset lastReload = DateTimeOffset.MinValue;
 
     public event Action<ThemePalette, IReadOnlyDictionary<string, string>>? ThemeChanged;
 
-    public OmarchyThemeWatcher(string? themeDirectory = null)
-    {
-        _themeDirectory = string.IsNullOrWhiteSpace(themeDirectory)
+    public string ThemeDirectory { get; } = string.IsNullOrWhiteSpace(themeDirectory)
             ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), DefaultThemeDirectory)
             : themeDirectory;
-    }
-
-    public string ThemeDirectory => _themeDirectory;
 
     public (ThemePalette Palette, IReadOnlyDictionary<string, string> ExtraTokens)? ReadCurrentTheme()
     {
-        var colorsPath = Path.Combine(_themeDirectory, "colors.toml");
+        string colorsPath = Path.Combine(ThemeDirectory, "colors.toml");
         if (!File.Exists(colorsPath))
             return null;
 
         try
         {
-            var colorsToml = File.ReadAllText(colorsPath);
+            string colorsToml = File.ReadAllText(colorsPath);
             var palette = ParseColorsToml(colorsToml);
             var extra = new Dictionary<string, string>(StringComparer.Ordinal);
-            var shellPath = Path.Combine(_themeDirectory, "shell.toml");
+            string shellPath = Path.Combine(ThemeDirectory, "shell.toml");
             if (File.Exists(shellPath))
             {
                 foreach (var (k, v) in ParseShellToml(File.ReadAllText(shellPath)))
@@ -60,38 +52,38 @@ public sealed partial class OmarchyThemeWatcher : IDisposable
 
     public void Start()
     {
-        lock (_gate)
+        lock (gate)
         {
-            if (_watcher is not null || !Directory.Exists(_themeDirectory))
+            if (watcher is not null || !Directory.Exists(ThemeDirectory))
                 return;
 
-            _watcher = new FileSystemWatcher(_themeDirectory)
+            watcher = new FileSystemWatcher(ThemeDirectory)
             {
                 NotifyFilter = NotifyFilters.LastWrite | NotifyFilters.FileName | NotifyFilters.CreationTime | NotifyFilters.Size,
                 IncludeSubdirectories = false,
                 EnableRaisingEvents = true
             };
-            _watcher.Changed += OnFileEvent;
-            _watcher.Created += OnFileEvent;
-            _watcher.Renamed += OnFileEvent;
+            watcher.Changed += OnFileEvent;
+            watcher.Created += OnFileEvent;
+            watcher.Renamed += OnFileEvent;
         }
     }
 
-    private void OnFileEvent(object sender, FileSystemEventArgs e)
+    void OnFileEvent(object sender, FileSystemEventArgs e)
     {
-        var name = Path.GetFileName(e.FullPath);
+        string name = Path.GetFileName(e.FullPath);
         if (!string.Equals(name, "colors.toml", StringComparison.OrdinalIgnoreCase) &&
             !string.Equals(name, "shell.toml", StringComparison.OrdinalIgnoreCase))
         {
             return;
         }
 
-        lock (_gate)
+        lock (gate)
         {
             var now = DateTimeOffset.UtcNow;
-            if (now - _lastReload < TimeSpan.FromMilliseconds(100))
+            if (now - lastReload < TimeSpan.FromMilliseconds(100))
                 return;
-            _lastReload = now;
+            lastReload = now;
         }
 
         if (ReadCurrentTheme() is { } theme)
@@ -104,25 +96,25 @@ public sealed partial class OmarchyThemeWatcher : IDisposable
             return ThemePalette.DefaultDark;
 
         var kv = ParseTomlSectionlessKeyValues(toml);
-        var mode = kv.TryGetValue("mode", out var rawMode) && string.Equals(rawMode, "light", StringComparison.OrdinalIgnoreCase)
+        string mode = kv.TryGetValue("mode", out string? rawMode) && string.Equals(rawMode, "light", StringComparison.OrdinalIgnoreCase)
             ? "light"
             : "dark";
         var basePalette = mode == "light" ? ThemePalette.DefaultLight : ThemePalette.DefaultDark;
 
         string Pick(string key, string fallback) =>
-            kv.TryGetValue(key, out var val) && !string.IsNullOrWhiteSpace(val) ? val : fallback;
+            kv.TryGetValue(key, out string? val) && !string.IsNullOrWhiteSpace(val) ? val : fallback;
 
-        var background = Pick("background", basePalette.Background);
-        var backgroundDark = Pick("dark_background", Pick("darker_background", basePalette.BackgroundDark));
-        var surface = Pick("lighter_background", Pick("dark_background", basePalette.Surface));
-        var surfaceHover = Pick("selection", Pick("lighter_background", basePalette.SurfaceHover));
-        var foreground = Pick("foreground", basePalette.Foreground);
-        var foregroundMuted = Pick("dark_foreground", Pick("muted", basePalette.ForegroundMuted));
-        var accent = Pick("accent", basePalette.Accent);
-        var border = Pick("selection", Pick("muted", basePalette.Border));
-        var danger = Pick("red", basePalette.Danger);
-        var warning = Pick("yellow", Pick("orange", basePalette.Warning));
-        var success = Pick("green", accent);
+        string background = Pick("background", basePalette.Background);
+        string backgroundDark = Pick("dark_background", Pick("darker_background", basePalette.BackgroundDark));
+        string surface = Pick("lighter_background", Pick("dark_background", basePalette.Surface));
+        string surfaceHover = Pick("selection", Pick("lighter_background", basePalette.SurfaceHover));
+        string foreground = Pick("foreground", basePalette.Foreground);
+        string foregroundMuted = Pick("dark_foreground", Pick("muted", basePalette.ForegroundMuted));
+        string accent = Pick("accent", basePalette.Accent);
+        string border = Pick("selection", Pick("muted", basePalette.Border));
+        string danger = Pick("red", basePalette.Danger);
+        string warning = Pick("yellow", Pick("orange", basePalette.Warning));
+        string success = Pick("green", accent);
 
         return new ThemePalette(
             Mode: mode,
@@ -146,9 +138,9 @@ public sealed partial class OmarchyThemeWatcher : IDisposable
             return result;
 
         string section = string.Empty;
-        foreach (var rawLine in toml.Split('\n'))
+        foreach (string rawLine in toml.Split('\n'))
         {
-            var line = StripTomlComment(rawLine).Trim();
+            string line = StripTomlComment(rawLine).Trim();
             if (line.Length == 0)
                 continue;
 
@@ -158,7 +150,7 @@ public sealed partial class OmarchyThemeWatcher : IDisposable
                 continue;
             }
 
-            if (!TrySplitKeyValue(line, out var key, out var value))
+            if (!TrySplitKeyValue(line, out string? key, out string? value))
                 continue;
 
             if (section == "hyprland" && key == "active-border")
@@ -173,27 +165,27 @@ public sealed partial class OmarchyThemeWatcher : IDisposable
         return result;
     }
 
-    private static Dictionary<string, string> ParseTomlSectionlessKeyValues(string toml)
+    static Dictionary<string, string> ParseTomlSectionlessKeyValues(string toml)
     {
         var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var rawLine in toml.Split('\n'))
+        foreach (string rawLine in toml.Split('\n'))
         {
-            var line = StripTomlComment(rawLine).Trim();
+            string line = StripTomlComment(rawLine).Trim();
             if (line.Length == 0 || line.StartsWith('['))
                 continue;
 
-            if (TrySplitKeyValue(line, out var key, out var value))
+            if (TrySplitKeyValue(line, out string? key, out string? value))
                 map[key] = value;
         }
         return map;
     }
 
-    private static string StripTomlComment(string line)
+    static string StripTomlComment(string line)
     {
         bool inQuotes = false;
         for (int i = 0; i < line.Length; i++)
         {
-            var ch = line[i];
+            char ch = line[i];
             if (ch == '"' && (i == 0 || line[i - 1] != '\\'))
                 inQuotes = !inQuotes;
             else if (ch == '#' && !inQuotes)
@@ -202,9 +194,9 @@ public sealed partial class OmarchyThemeWatcher : IDisposable
         return line;
     }
 
-    private static bool TrySplitKeyValue(string line, out string key, out string value)
+    static bool TrySplitKeyValue(string line, out string key, out string value)
     {
-        var eq = line.IndexOf('=');
+        int eq = line.IndexOf('=');
         if (eq <= 0)
         {
             key = string.Empty;
@@ -213,7 +205,7 @@ public sealed partial class OmarchyThemeWatcher : IDisposable
         }
 
         key = line[..eq].Trim();
-        var rawValue = line[(eq + 1)..].Trim();
+        string rawValue = line[(eq + 1)..].Trim();
         if (rawValue.Length >= 2 &&
             ((rawValue[0] == '"' && rawValue[^1] == '"') || (rawValue[0] == '\'' && rawValue[^1] == '\'')))
         {
@@ -225,16 +217,16 @@ public sealed partial class OmarchyThemeWatcher : IDisposable
 
     public void Dispose()
     {
-        lock (_gate)
+        lock (gate)
         {
-            if (_watcher is not null)
+            if (watcher is not null)
             {
-                _watcher.EnableRaisingEvents = false;
-                _watcher.Changed -= OnFileEvent;
-                _watcher.Created -= OnFileEvent;
-                _watcher.Renamed -= OnFileEvent;
-                _watcher.Dispose();
-                _watcher = null;
+                watcher.EnableRaisingEvents = false;
+                watcher.Changed -= OnFileEvent;
+                watcher.Created -= OnFileEvent;
+                watcher.Renamed -= OnFileEvent;
+                watcher.Dispose();
+                watcher = null;
             }
         }
     }

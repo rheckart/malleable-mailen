@@ -1,17 +1,16 @@
 using Mailien.Scripting;
-using Mailien.Specs;
 using Xunit;
 
 namespace Mailien.Specs.Tests;
 
 public sealed class WorkspaceSpecTests
 {
-    private static string FindPacksDirectory()
+    static string FindPacksDirectory()
     {
         var dir = new DirectoryInfo(AppContext.BaseDirectory);
         while (dir is not null)
         {
-            var candidate = Path.Combine(dir.FullName, "packs");
+            string candidate = Path.Combine(dir.FullName, "packs");
             if (Directory.Exists(candidate))
                 return candidate;
             dir = dir.Parent;
@@ -76,7 +75,7 @@ public sealed class WorkspaceSpecTests
             DeclaredCapabilities = ["read:contacts", "read:mail", "action:notify"]
         };
 
-        var yaml = WorkspaceSpecCodec.SerializeYaml(original);
+        string yaml = WorkspaceSpecCodec.SerializeYaml(original);
         var fromYaml = WorkspaceSpecCodec.DeserializeYaml(yaml);
         Assert.True(WorkspaceSpecValidator.Validate(fromYaml).IsValid);
         Assert.Equal("test-workspace", fromYaml.Metadata.Slug);
@@ -84,7 +83,7 @@ public sealed class WorkspaceSpecTests
         Assert.Equal(2, fromYaml.Perspectives[0].Layout.Children.Count);
         Assert.Equal("21:00", fromYaml.Rules[0].When?.After);
 
-        var json = WorkspaceSpecCodec.SerializeJson(fromYaml);
+        string json = WorkspaceSpecCodec.SerializeJson(fromYaml);
         var fromJson = WorkspaceSpecCodec.DeserializeJson(json);
         Assert.True(WorkspaceSpecValidator.Validate(fromJson).IsValid);
         Assert.Equal("Main", fromJson.Perspectives[0].Title);
@@ -114,7 +113,7 @@ public sealed class WorkspaceSpecTests
             MacroSteps = ["mark_read", "label:VIP", "archive"]
         });
 
-        var yaml = WorkspaceSpecCodec.SerializeYaml(spec);
+        string yaml = WorkspaceSpecCodec.SerializeYaml(spec);
         var parsed = WorkspaceSpecCodec.DeserializeYaml(yaml);
         var valid = WorkspaceSpecValidator.Validate(parsed);
         Assert.True(valid.IsValid, string.Join("\n", valid.Errors.Select(e => $"{e.Code}: {e.Message}")));
@@ -226,10 +225,10 @@ public sealed class WorkspaceSpecTests
     [InlineData("finance-receipts.mailien.yaml", false)]
     public void StarterPacks_DeserializeValidateAndPassRoslynSecurity(string fileName, bool expectAotSafe)
     {
-        var path = Path.Combine(FindPacksDirectory(), fileName);
+        string path = Path.Combine(FindPacksDirectory(), fileName);
         Assert.True(File.Exists(path), $"Starter pack missing: {path}");
 
-        var yaml = File.ReadAllText(path);
+        string yaml = File.ReadAllText(path);
         var spec = WorkspaceSpecCodec.DeserializeYaml(yaml);
         var validation = WorkspaceSpecValidator.Validate(spec);
         Assert.True(validation.IsValid, string.Join("\n", validation.Errors.Select(e => $"{e.Code} {e.Path}: {e.Message}")));
@@ -243,7 +242,7 @@ public sealed class WorkspaceSpecTests
     [Fact]
     public void WorkspaceSpecComposer_MergesOverlayRulesLensesAndCapabilities_PreservingBaseLayout()
     {
-        var packsDir = FindPacksDirectory();
+        string packsDir = FindPacksDirectory();
         var classic = WorkspaceSpecCodec.DeserializeYaml(File.ReadAllText(Path.Combine(packsDir, "classic-omamail.mailien.yaml")));
         var autoLabel = WorkspaceSpecCodec.DeserializeYaml(File.ReadAllText(Path.Combine(packsDir, "auto-label-inbox.mailien.yaml")));
         var finance = WorkspaceSpecCodec.DeserializeYaml(File.ReadAllText(Path.Combine(packsDir, "finance-receipts.mailien.yaml")));

@@ -16,20 +16,14 @@ public interface IDnsLookupClient
     Task<DnsProbeResult> ProbeAsync(string domain, CancellationToken ct = default);
 }
 
-public sealed class SystemDnsLookupClient : IDnsLookupClient
+public sealed class SystemDnsLookupClient(HttpClient? dohHttpClient = null, string dohEndpoint = "https://dns.google/resolve") : IDnsLookupClient
 {
-    private readonly HttpClient? _dohHttp;
-    private readonly string _dohEndpoint;
-
-    public SystemDnsLookupClient(HttpClient? dohHttpClient = null, string dohEndpoint = "https://dns.google/resolve")
-    {
-        _dohHttp = dohHttpClient;
-        _dohEndpoint = dohEndpoint;
-    }
+    readonly HttpClient? dohHttp = dohHttpClient;
+    readonly string dohEndpoint = dohEndpoint;
 
     public async Task<DnsProbeResult> ProbeAsync(string domain, CancellationToken ct = default)
     {
-        var hasWeb = false;
+        bool hasWeb = false;
         try
         {
             var addrs = await Dns.GetHostAddressesAsync(domain, ct).ConfigureAwait(false);
@@ -40,12 +34,12 @@ public sealed class SystemDnsLookupClient : IDnsLookupClient
             hasWeb = false;
         }
 
-        if (_dohHttp is null)
+        if (dohHttp is null)
             return new DnsProbeResult(HasMxRecord: false, HasWebRecord: hasWeb, MxHosts: [], SpfRecord: string.Empty);
 
         var mxHosts = await QueryDohRecordsAsync(domain, "MX", ct).ConfigureAwait(false);
         var txtRecords = await QueryDohRecordsAsync(domain, "TXT", ct).ConfigureAwait(false);
-        var spf = txtRecords.FirstOrDefault(t => t.Contains("v=spf1", StringComparison.OrdinalIgnoreCase)) ?? string.Empty;
+        string spf = txtRecords.FirstOrDefault(t => t.Contains("v=spf1", StringComparison.OrdinalIgnoreCase)) ?? string.Empty;
 
         return new DnsProbeResult(
             HasMxRecord: mxHosts.Count > 0,
@@ -54,16 +48,16 @@ public sealed class SystemDnsLookupClient : IDnsLookupClient
             SpfRecord: spf);
     }
 
-    private async Task<List<string>> QueryDohRecordsAsync(string domain, string type, CancellationToken ct)
+    async Task<List<string>> QueryDohRecordsAsync(string domain, string type, CancellationToken ct)
     {
         var results = new List<string>();
         try
         {
-            using var resp = await _dohHttp!.GetAsync($"{_dohEndpoint}?name={Uri.EscapeDataString(domain)}&type={type}", ct).ConfigureAwait(false);
+            using var resp = await dohHttp!.GetAsync($"{this.dohEndpoint}?name={Uri.EscapeDataString(domain)}&type={type}", ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return results;
 
-            var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);
             if (doc.RootElement.TryGetProperty("Answer", out var ans) && ans.ValueKind == JsonValueKind.Array)
             {
@@ -82,31 +76,40 @@ public sealed class SystemDnsLookupClient : IDnsLookupClient
     }
 }
 
-public sealed class DomainIntelChecker : IDomainIntelChecker
+public sealed class DomainIntelChecker(
+    ILocalStore store,
+    HttpClient httpClient,
+    IDnsLookupClient? dnsClient = null,
+    string bootstrapUrl = DomainIntelChecker.DefaultBootstrapUrl,
+    bool allowReservedDomains = false,
+    TimeProvider? timeProvider = null) : IDomainIntelChecker
 {
     public const string DefaultBootstrapUrl = "https://data.iana.org/rdap/dns.json";
 
-    private static readonly HashSet<string> MultiPartSuffixes = new(StringComparer.OrdinalIgnoreCase)
-    {
+    static readonly HashSet<string> MultiPartSuffixes =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "co.uk", "org.uk", "ac.uk", "gov.uk",
         "com.au", "net.au", "org.au", "edu.au", "gov.au",
         "co.nz", "co.jp", "ne.jp", "or.jp",
         "com.br", "com.mx", "co.in", "co.za",
         "com.sg", "com.hk", "co.kr", "com.tr", "com.tw", "com.ar"
-    };
+    ];
 
-    private static readonly HashSet<string> FreeWebmailDomains = new(StringComparer.OrdinalIgnoreCase)
-    {
+    static readonly HashSet<string> FreeWebmailDomains =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "gmail.com", "googlemail.com", "yahoo.com", "ymail.com",
         "hotmail.com", "outlook.com", "live.com", "msn.com",
         "aol.com", "icloud.com", "me.com", "proton.me",
         "protonmail.com", "fastmail.com", "fastmail.fm",
         "gmx.com", "mail.com", "zoho.com", "hey.com",
         "pm.me", "tuta.com", "tutanota.com"
-    };
+    ];
 
-    private static readonly HashSet<string> KnownPlatforms = new(StringComparer.OrdinalIgnoreCase)
-    {
+    static readonly HashSet<string> KnownPlatforms =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "google.com", "googleapis.com", "gstatic.com",
         "apple.com", "microsoft.com", "office.com",
         "github.com", "gitlab.com", "linkedin.com",
@@ -119,49 +122,33 @@ public sealed class DomainIntelChecker : IDomainIntelChecker
         "zendesk.com", "salesforce.com", "slack.com",
         "notion.so", "figma.com", "atlassian.com",
         "dropbox.com", "docusign.com", "w3.org", "schema.org"
-    };
+    ];
 
-    private static readonly HashSet<string> ReservedDomains = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "example.com", "example.org", "example.net", "localhost"
-    };
+    static readonly HashSet<string> ReservedDomains =
+    [
+with(StringComparer.OrdinalIgnoreCase),         "example.com", "example.org", "example.net", "localhost"
+    ];
 
-    private static readonly HashSet<string> ReservedTlds = new(StringComparer.OrdinalIgnoreCase)
-    {
-        "example", "test", "invalid", "localhost", "local", "internal", "arpa"
-    };
+    static readonly HashSet<string> ReservedTlds =
+    [
+with(StringComparer.OrdinalIgnoreCase),         "example", "test", "invalid", "localhost", "local", "internal", "arpa"
+    ];
 
-    private readonly ILocalStore _store;
-    private readonly HttpClient _http;
-    private readonly IDnsLookupClient _dns;
-    private readonly string _bootstrapUrl;
-    private readonly bool _allowReservedDomains;
-    private readonly TimeProvider _time;
-    private Dictionary<string, string>? _tldRdapMap;
-
-    public DomainIntelChecker(
-        ILocalStore store,
-        HttpClient httpClient,
-        IDnsLookupClient? dnsClient = null,
-        string bootstrapUrl = DefaultBootstrapUrl,
-        bool allowReservedDomains = false,
-        TimeProvider? timeProvider = null)
-    {
-        _store = store ?? throw new ArgumentNullException(nameof(store));
-        _http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _dns = dnsClient ?? new SystemDnsLookupClient(httpClient);
-        _bootstrapUrl = bootstrapUrl;
-        _allowReservedDomains = allowReservedDomains;
-        _time = timeProvider ?? TimeProvider.System;
-    }
+    readonly ILocalStore store = store ?? throw new ArgumentNullException(nameof(store));
+    readonly HttpClient http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+    readonly IDnsLookupClient dns = dnsClient ?? new SystemDnsLookupClient(httpClient);
+    readonly string bootstrapUrl = bootstrapUrl;
+    readonly bool allowReservedDomains = allowReservedDomains;
+    readonly TimeProvider time = timeProvider ?? TimeProvider.System;
+    Dictionary<string, string>? tldRdapMap;
 
     public static string RegistrableDomain(string? hostOrEmail)
     {
         if (string.IsNullOrWhiteSpace(hostOrEmail))
             return string.Empty;
 
-        var host = hostOrEmail.Trim().ToLowerInvariant();
-        var at = host.LastIndexOf('@');
+        string host = hostOrEmail.Trim().ToLowerInvariant();
+        int at = host.LastIndexOf('@');
         if (at >= 0)
             host = host[(at + 1)..].Trim();
         host = host.TrimEnd('.');
@@ -170,28 +157,26 @@ public sealed class DomainIntelChecker : IDomainIntelChecker
         if (IPAddress.TryParse(host, out _))
             return host;
 
-        var parts = host.Split('.', StringSplitOptions.RemoveEmptyEntries);
+        string[] parts = host.Split('.', StringSplitOptions.RemoveEmptyEntries);
         if (parts.Length < 2)
             return host;
 
-        var lastTwo = $"{parts[^2]}.{parts[^1]}";
-        if (parts.Length >= 3 && MultiPartSuffixes.Contains(lastTwo))
-            return $"{parts[^3]}.{lastTwo}";
-        return lastTwo;
+        string lastTwo = $"{parts[^2]}.{parts[^1]}";
+        return parts.Length >= 3 && MultiPartSuffixes.Contains(lastTwo) ? $"{parts[^3]}.{lastTwo}" : lastTwo;
     }
 
     public static string BrandStem(string domain)
     {
-        var norm = RegistrableDomain(domain);
+        string norm = RegistrableDomain(domain);
         if (norm.Length == 0)
             return string.Empty;
 
-        var dot = norm.IndexOf('.');
-        var sld = (dot >= 0 ? norm[..dot] : norm).ToLowerInvariant().Replace("-", string.Empty, StringComparison.Ordinal);
+        int dot = norm.IndexOf('.');
+        string sld = (dot >= 0 ? norm[..dot] : norm).ToLowerInvariant().Replace("-", string.Empty, StringComparison.Ordinal);
         string[] prefixes = ["get", "try", "use", "go", "my", "the", "join", "hey", "hi"];
         string[] suffixes = ["hq", "mail", "mailer", "email", "app", "team", "labs", "studio", "inc", "io", "dev", "tech", "online", "official", "hello", "contact", "work", "jobs", "careers"];
 
-        foreach (var pfx in prefixes)
+        foreach (string pfx in prefixes)
         {
             if (sld.StartsWith(pfx, StringComparison.Ordinal) && sld.Length - pfx.Length >= 5)
             {
@@ -199,7 +184,7 @@ public sealed class DomainIntelChecker : IDomainIntelChecker
                 break;
             }
         }
-        foreach (var sfx in suffixes)
+        foreach (string sfx in suffixes)
         {
             if (sld.EndsWith(sfx, StringComparison.Ordinal) && sld.Length - sfx.Length >= 5)
             {
@@ -218,21 +203,21 @@ public sealed class DomainIntelChecker : IDomainIntelChecker
 
     public static bool IsReservedOrNonPublicDomain(string domain)
     {
-        var norm = RegistrableDomain(domain);
+        string norm = RegistrableDomain(domain);
         if (norm.Length == 0 || !norm.Contains('.'))
             return true;
         if (IPAddress.TryParse(norm, out _))
             return true;
         if (ReservedDomains.Contains(norm))
             return true;
-        var dot = norm.LastIndexOf('.');
-        var tld = dot >= 0 ? norm[(dot + 1)..] : norm;
+        int dot = norm.LastIndexOf('.');
+        string tld = dot >= 0 ? norm[(dot + 1)..] : norm;
         return ReservedTlds.Contains(tld);
     }
 
     public static string InferEspHint(IEnumerable<string> mxHosts, string? spfRecord, string? extraHints = null)
     {
-        var hay = $"{string.Join(' ', mxHosts)} {spfRecord} {extraHints}".ToLowerInvariant();
+        string hay = $"{string.Join(' ', mxHosts)} {spfRecord} {extraHints}".ToLowerInvariant();
         if (hay.Contains("mailgun", StringComparison.Ordinal)) return "mailgun";
         if (hay.Contains("sendgrid", StringComparison.Ordinal)) return "sendgrid";
         if (hay.Contains("amazonses.com", StringComparison.Ordinal)) return "amazonses";
@@ -242,18 +227,19 @@ public sealed class DomainIntelChecker : IDomainIntelChecker
         if (hay.Contains("zoho", StringComparison.Ordinal)) return "zoho";
         if (hay.Contains("_spf.google", StringComparison.Ordinal) || hay.Contains("google.com", StringComparison.Ordinal) || hay.Contains("googlemail.com", StringComparison.Ordinal)) return "google";
         if (hay.Contains("spf.protection.outlook", StringComparison.Ordinal) || hay.Contains("outlook.com", StringComparison.Ordinal)) return "microsoft";
-        if (hay.Contains("messagingengine.com", StringComparison.Ordinal) || hay.Contains("fastmail", StringComparison.Ordinal)) return "fastmail";
-        return string.Empty;
+        return hay.Contains("messagingengine.com", StringComparison.Ordinal) || hay.Contains("fastmail", StringComparison.Ordinal)
+            ? "fastmail"
+            : string.Empty;
     }
 
     public async Task<DomainIntelRecord> CheckDomainAsync(string domain, CancellationToken ct = default)
     {
-        var reg = RegistrableDomain(domain);
+        string reg = RegistrableDomain(domain);
         if (string.IsNullOrEmpty(reg))
             return new DomainIntelRecord(string.Empty, -1, string.Empty, false, false, string.Empty);
 
         // 1. Check persistent cache in ILocalStore first.
-        var cached = await _store.GetDomainIntelAsync(reg, ct).ConfigureAwait(false);
+        var cached = await this.store.GetDomainIntelAsync(reg, ct).ConfigureAwait(false);
         if (cached is not null)
             return cached;
 
@@ -263,17 +249,17 @@ public sealed class DomainIntelChecker : IDomainIntelChecker
             var known = new DomainIntelRecord(reg, -1, string.Empty, true, true, string.Empty);
             return known;
         }
-        if (!_allowReservedDomains && IsReservedOrNonPublicDomain(reg))
+        if (!this.allowReservedDomains && IsReservedOrNonPublicDomain(reg))
             return new DomainIntelRecord(reg, -1, string.Empty, false, false, string.Empty);
 
         // 3. Query RDAP + DNS passively in parallel.
         var rdapTask = LookupRdapAsync(reg, ct);
-        var dnsTask = _dns.ProbeAsync(reg, ct);
+        var dnsTask = this.dns.ProbeAsync(reg, ct);
         await Task.WhenAll(rdapTask, dnsTask).ConfigureAwait(false);
 
         var (ageDays, registrar) = rdapTask.Result;
         var dns = dnsTask.Result;
-        var espHint = InferEspHint(dns.MxHosts, dns.SpfRecord);
+        string espHint = InferEspHint(dns.MxHosts, dns.SpfRecord);
 
         var record = new DomainIntelRecord(
             Domain: reg,
@@ -283,44 +269,44 @@ public sealed class DomainIntelChecker : IDomainIntelChecker
             HasWebRecord: dns.HasWebRecord,
             EspHint: espHint);
 
-        await _store.UpsertDomainIntelAsync(record, ct).ConfigureAwait(false);
+        await this.store.UpsertDomainIntelAsync(record, ct).ConfigureAwait(false);
         return record;
     }
 
-    private async Task<(int AgeDays, string Registrar)> LookupRdapAsync(string domain, CancellationToken ct)
+    async Task<(int AgeDays, string Registrar)> LookupRdapAsync(string domain, CancellationToken ct)
     {
         try
         {
-            var baseUrl = await ResolveRdapBaseUrlAsync(domain, ct).ConfigureAwait(false);
+            string? baseUrl = await ResolveRdapBaseUrlAsync(domain, ct).ConfigureAwait(false);
             if (string.IsNullOrEmpty(baseUrl))
                 return (-1, string.Empty);
 
-            var url = $"{baseUrl.TrimEnd('/')}/domain/{Uri.EscapeDataString(domain)}";
-            using var resp = await _http.GetAsync(url, ct).ConfigureAwait(false);
+            string url = $"{baseUrl.TrimEnd('/')}/domain/{Uri.EscapeDataString(domain)}";
+            using var resp = await http.GetAsync(url, ct).ConfigureAwait(false);
             if (!resp.IsSuccessStatusCode)
                 return (-1, string.Empty);
 
-            var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
             using var doc = JsonDocument.Parse(json);
             var root = doc.RootElement;
 
-            var ageDays = -1;
+            int ageDays = -1;
             if (root.TryGetProperty("events", out var events) && events.ValueKind == JsonValueKind.Array)
             {
                 foreach (var ev in events.EnumerateArray())
                 {
-                    var action = ev.TryGetProperty("eventAction", out var a) ? a.GetString() : null;
+                    string? action = ev.TryGetProperty("eventAction", out var a) ? a.GetString() : null;
                     if (string.Equals(action, "registration", StringComparison.OrdinalIgnoreCase)
                         && ev.TryGetProperty("eventDate", out var ed)
                         && DateTimeOffset.TryParse(ed.GetString(), out var regDate))
                     {
-                        ageDays = Math.Max(0, (int)(_time.GetUtcNow() - regDate).TotalDays);
+                        ageDays = Math.Max(0, (int)(time.GetUtcNow() - regDate).TotalDays);
                         break;
                     }
                 }
             }
 
-            var registrar = ExtractRegistrar(root);
+            string registrar = ExtractRegistrar(root);
             return (ageDays, registrar);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -329,15 +315,15 @@ public sealed class DomainIntelChecker : IDomainIntelChecker
         }
     }
 
-    private async Task<string?> ResolveRdapBaseUrlAsync(string domain, CancellationToken ct)
+    async Task<string?> ResolveRdapBaseUrlAsync(string domain, CancellationToken ct)
     {
-        if (_tldRdapMap is null)
+        if (tldRdapMap is null)
         {
             var map = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-            using var resp = await _http.GetAsync(_bootstrapUrl, ct).ConfigureAwait(false);
+            using var resp = await http.GetAsync(this.bootstrapUrl, ct).ConfigureAwait(false);
             if (resp.IsSuccessStatusCode)
             {
-                var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(json);
                 if (doc.RootElement.TryGetProperty("services", out var services) && services.ValueKind == JsonValueKind.Array)
                 {
@@ -349,34 +335,34 @@ public sealed class DomainIntelChecker : IDomainIntelChecker
                         var urls = svc[1];
                         if (tlds.ValueKind != JsonValueKind.Array || urls.ValueKind != JsonValueKind.Array || urls.GetArrayLength() == 0)
                             continue;
-                        var chosen = urls[0].GetString();
+                        string? chosen = urls[0].GetString();
                         if (string.IsNullOrWhiteSpace(chosen))
                             continue;
                         foreach (var t in tlds.EnumerateArray())
                         {
-                            var tld = t.GetString()?.Trim().TrimStart('.').ToLowerInvariant();
+                            string? tld = t.GetString()?.Trim().TrimStart('.').ToLowerInvariant();
                             if (!string.IsNullOrEmpty(tld))
                                 map[tld] = chosen;
                         }
                     }
                 }
             }
-            _tldRdapMap = map;
+            tldRdapMap = map;
         }
 
-        var dot = domain.LastIndexOf('.');
-        var domainTld = dot >= 0 ? domain[(dot + 1)..] : domain;
-        return _tldRdapMap.GetValueOrDefault(domainTld);
+        int dot = domain.LastIndexOf('.');
+        string domainTld = dot >= 0 ? domain[(dot + 1)..] : domain;
+        return tldRdapMap.GetValueOrDefault(domainTld);
     }
 
-    private static string ExtractRegistrar(JsonElement root)
+    static string ExtractRegistrar(JsonElement root)
     {
         if (!root.TryGetProperty("entities", out var entities) || entities.ValueKind != JsonValueKind.Array)
             return string.Empty;
 
         foreach (var ent in entities.EnumerateArray())
         {
-            var isRegistrar = false;
+            bool isRegistrar = false;
             if (ent.TryGetProperty("roles", out var roles) && roles.ValueKind == JsonValueKind.Array)
             {
                 foreach (var r in roles.EnumerateArray())
@@ -398,8 +384,8 @@ public sealed class DomainIntelChecker : IDomainIntelChecker
                 {
                     if (prop.ValueKind != JsonValueKind.Array || prop.GetArrayLength() < 4)
                         continue;
-                    var key = prop[0].GetString()?.Trim().ToLowerInvariant();
-                    var val = prop[3].ValueKind == JsonValueKind.String ? prop[3].GetString()?.Trim() ?? string.Empty : string.Empty;
+                    string? key = prop[0].GetString()?.Trim().ToLowerInvariant();
+                    string val = prop[3].ValueKind == JsonValueKind.String ? prop[3].GetString()?.Trim() ?? string.Empty : string.Empty;
                     if (key == "fn" && !string.IsNullOrEmpty(val))
                         return val;
                     if (key == "org" && string.IsNullOrEmpty(orgFallback) && !string.IsNullOrEmpty(val))

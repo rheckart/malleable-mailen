@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json;
 using Mailien.AI;
 using Mailien.Scripting;
@@ -29,7 +30,7 @@ if (args.Contains("--healthcheck", StringComparer.Ordinal))
 
 var builder = WebApplication.CreateBuilder(args);
 
-var isTesting = builder.Environment.IsEnvironment("Testing");
+bool isTesting = builder.Environment.IsEnvironment("Testing");
 var config = isTesting && Environment.GetEnvironmentVariable("DATABASE_URL") is null
     ? ServerConfig.LoadFromEnv(key => key switch
     {
@@ -46,10 +47,7 @@ builder.Logging.SetMinimumLevel(config.LogLevel);
 
 if (!isTesting)
 {
-    builder.WebHost.ConfigureKestrel(k =>
-    {
-        k.ListenAnyIP(config.Port);
-    });
+    _ = builder.WebHost.ConfigureKestrel(k => k.ListenAnyIP(config.Port));
 }
 
 builder.Services.AddSingleton(config);
@@ -60,9 +58,9 @@ builder.Services.AddHttpClient();
 if (!isTesting)
 {
     var dataSource = NpgsqlDataSource.Create(config.DatabaseUrl);
-    builder.Services.AddSingleton(dataSource);
-    builder.Services.AddSingleton<ICloudStore, PostgresCloudStore>();
-    builder.Services.AddHostedService<MaintenanceBackgroundService>();
+    _ = builder.Services.AddSingleton(dataSource);
+    _ = builder.Services.AddSingleton<ICloudStore, PostgresCloudStore>();
+    _ = builder.Services.AddHostedService<MaintenanceBackgroundService>();
 }
 else
 {
@@ -71,26 +69,22 @@ else
 
 builder.Services.AddPhase4Services(useInMemory: isTesting);
 
-var enableWebUiRaw = (Environment.GetEnvironmentVariable("ENABLE_WEB_UI") ?? string.Empty).Trim();
-var enableWebUi = enableWebUiRaw.Equals("true", StringComparison.OrdinalIgnoreCase)
+string enableWebUiRaw = (Environment.GetEnvironmentVariable("ENABLE_WEB_UI") ?? string.Empty).Trim();
+bool enableWebUi = enableWebUiRaw.Equals("true", StringComparison.OrdinalIgnoreCase)
     || enableWebUiRaw.Equals("1", StringComparison.Ordinal)
     || enableWebUiRaw.Equals("yes", StringComparison.OrdinalIgnoreCase);
 
 if (enableWebUi)
 {
-    builder.Services.AddRazorComponents()
+    _ = builder.Services.AddRazorComponents()
         .AddInteractiveServerComponents();
-    builder.Services.AddMailienUiServices();
+    _ = builder.Services.AddMailienUiServices();
 }
 
-builder.Services.TryAddSingleton<IAuthMailer>(sp =>
-{
-    if (config.SmtpMode == ServerConfig.SmtpModeLog)
-        return new LogAuthMailer(sp.GetRequiredService<ILogger<LogAuthMailer>>());
-
-    return new SmtpAuthMailer(new SmtpOptions(
-        config.SmtpHost, config.SmtpPort, config.SmtpUser, config.SmtpPass, config.SmtpFrom));
-});
+builder.Services.TryAddSingleton<IAuthMailer>(sp => config.SmtpMode == ServerConfig.SmtpModeLog
+        ? new LogAuthMailer(sp.GetRequiredService<ILogger<LogAuthMailer>>())
+        : new SmtpAuthMailer(new SmtpOptions(
+        config.SmtpHost, config.SmtpPort, config.SmtpUser, config.SmtpPass, config.SmtpFrom)));
 
 builder.Services.TryAddSingleton<IChatClient>(sp =>
 {
@@ -101,7 +95,7 @@ builder.Services.TryAddSingleton<IChatClient>(sp =>
     if (!string.IsNullOrEmpty(config.GeminiApiKey))
         providers.Add(("gemini", new GeminiChatClient(httpClient, config.GeminiApiKey, config.GeminiModel, config.GeminiBaseUrl)));
 
-    var hasOpenAiCompat = !string.IsNullOrEmpty(config.OpenRouterApiKey) ||
+    bool hasOpenAiCompat = !string.IsNullOrEmpty(config.OpenRouterApiKey) ||
         (config.SelfHosted &&
          !string.IsNullOrEmpty(config.OpenRouterBaseUrl) &&
          !string.Equals(config.OpenRouterBaseUrl, ServerConfig.DefaultOpenRouterBaseUrl, StringComparison.OrdinalIgnoreCase) &&
@@ -136,7 +130,7 @@ builder.Services.AddSingleton(sp =>
 builder.Services.AddSingleton(sp =>
 {
     var chat = sp.GetRequiredService<IChatClient>();
-    var hasProvider = chat is not FallbackChatClient fb || fb.HasProvider;
+    bool hasProvider = chat is not FallbackChatClient fb || fb.HasProvider;
     return new AuthEndpoints(
         sp.GetRequiredService<ICloudStore>(),
         sp.GetRequiredService<IAuthMailer>(),
@@ -150,7 +144,7 @@ builder.Services.AddSingleton(sp =>
 if (!config.SelfHosted)
 {
     builder.Services.TryAddSingleton<IStripeGateway>(sp => new LiveStripeGateway(sp.GetRequiredService<ServerConfig>().StripeSecretKey));
-    builder.Services.AddSingleton(sp => new BillingEndpoints(
+    _ = builder.Services.AddSingleton(sp => new BillingEndpoints(
         sp.GetRequiredService<ICloudStore>(),
         sp.GetRequiredService<IStripeGateway>(),
         sp.GetRequiredService<ServerConfig>(),
@@ -166,7 +160,7 @@ builder.Services.AddSingleton(sp => new SyncEndpoints(
 builder.Services.AddSingleton(sp =>
 {
     var chat = sp.GetRequiredService<IChatClient>();
-    var hasProvider = chat is not FallbackChatClient fb || fb.HasProvider;
+    bool hasProvider = chat is not FallbackChatClient fb || fb.HasProvider;
     return new AiEndpoints(
         sp.GetRequiredService<ICloudStore>(),
         sp.GetRequiredService<ScamShieldAiAnalyzer>(),
@@ -204,8 +198,7 @@ var serverConfig = app.Services.GetRequiredService<ServerConfig>();
 var billingEndpoints = app.Services.GetService<BillingEndpoints>();
 
 // Health endpoints
-app.MapGet("/healthz", (HttpContext ctx) =>
-    serverConfig.SelfHosted
+app.MapGet("/healthz", ctx => serverConfig.SelfHosted
         ? HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status200OK, new { ok = true, self_hosted = true })
         : HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status200OK, new { ok = true }));
 
@@ -228,8 +221,7 @@ app.MapGet("/readyz", async (HttpContext ctx, ICloudStore store) =>
 app.MapPost("/v1/auth/start", authEndpoints.HandleStartAsync);
 app.MapPost("/v1/auth/verify", authEndpoints.HandleVerifyAsync);
 app.MapPost("/v1/auth/refresh", authEndpoints.HandleRefreshAsync);
-app.MapPost("/v1/webhooks/stripe", (HttpContext ctx) =>
-    billingEndpoints is not null ? billingEndpoints.HandleWebhookAsync(ctx) : BillingEndpoints.HandleDisabledAsync(ctx));
+app.MapPost("/v1/webhooks/stripe", ctx => billingEndpoints is not null ? billingEndpoints.HandleWebhookAsync(ctx) : BillingEndpoints.HandleDisabledAsync(ctx));
 
 // Public pack listing/fetch (optional Bearer auth exposes private caller packs)
 app.MapGet("/v1/packs", packEndpoints.HandleListPacksAsync);
@@ -272,24 +264,23 @@ app.MapPhase4Endpoints(authEndpoints);
 
 if (enableWebUi)
 {
-    app.UseAntiforgery();
-    app.MapStaticAssets();
-    app.MapRazorComponents<WebUiRoot>()
+    _ = app.UseAntiforgery();
+    _ = app.MapStaticAssets();
+    _ = app.MapRazorComponents<WebUiRoot>()
         .AddInteractiveServerRenderMode();
 }
 
 // Fallback JSON 404
-app.MapFallback((HttpContext ctx) =>
-    HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status404NotFound, "not_found", "Endpoint not found."));
+app.MapFallback(ctx => HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status404NotFound, "not_found", "Endpoint not found."));
 
 app.Run();
 return 0;
 
 static async Task<int> RunHealthcheckAsync()
 {
-    var portStr = Environment.GetEnvironmentVariable("PORT")?.Trim();
+    string? portStr = Environment.GetEnvironmentVariable("PORT")?.Trim();
     if (string.IsNullOrEmpty(portStr))
-        portStr = ServerConfig.DefaultPort.ToString();
+        portStr = ServerConfig.DefaultPort.ToString(CultureInfo.InvariantCulture);
 
     try
     {
@@ -297,7 +288,7 @@ static async Task<int> RunHealthcheckAsync()
         var resp = await client.GetAsync($"http://127.0.0.1:{portStr}/healthz");
         if (!resp.IsSuccessStatusCode)
             return 1;
-        var json = await resp.Content.ReadAsStringAsync();
+        string json = await resp.Content.ReadAsStringAsync();
         using var doc = JsonDocument.Parse(json);
         return doc.RootElement.TryGetProperty("ok", out var okProp) && okProp.ValueKind == JsonValueKind.True ? 0 : 1;
     }
@@ -307,10 +298,8 @@ static async Task<int> RunHealthcheckAsync()
     }
 }
 
-public partial class Program { }
-
 [Route("/")]
-internal sealed class WebUiRoot : ComponentBase
+sealed class WebUiRoot : ComponentBase
 {
     protected override void BuildRenderTree(RenderTreeBuilder builder)
     {

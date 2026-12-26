@@ -6,7 +6,7 @@ using Mailien.Server.Store;
 
 namespace Mailien.Server.Sync;
 
-public sealed class SyncEndpoints
+public sealed class SyncEndpoints(ICloudStore store, ServerConfig config, TimeProvider timeProvider)
 {
     public const string RequiredSyncAlg = "xchacha20-poly1305";
     public const int RequiredNonceLen = 24;
@@ -16,16 +16,9 @@ public sealed class SyncEndpoints
     public const int MaxSyncHttpBodyBytes = 4 * 1024 * 1024;
     public const int CompactionThreshold = 50;
 
-    private readonly ICloudStore _store;
-    private readonly ServerConfig _config;
-    private readonly TimeProvider _timeProvider;
-
-    public SyncEndpoints(ICloudStore store, ServerConfig config, TimeProvider timeProvider)
-    {
-        _store = store;
-        _config = config;
-        _timeProvider = timeProvider;
-    }
+    readonly ICloudStore store = store;
+    readonly ServerConfig config = config;
+    readonly TimeProvider timeProvider = timeProvider;
 
     public async Task HandleGetSyncAsync(HttpContext ctx)
     {
@@ -39,7 +32,7 @@ public sealed class SyncEndpoints
         SubscriptionRecord sub;
         try
         {
-            (_, sub) = await _store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
+            (_, sub) = await this.store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
         }
         catch (StoreException)
         {
@@ -47,8 +40,8 @@ public sealed class SyncEndpoints
             return;
         }
 
-        var now = _timeProvider.GetUtcNow();
-        if (_config.SelfHosted)
+        var now = this.timeProvider.GetUtcNow();
+        if (this.config.SelfHosted)
             sub = EntitlementEvaluator.SelfHostedSubscription(userId.Value);
 
         if (!EntitlementEvaluator.CanReadSync(sub, now))
@@ -59,7 +52,7 @@ public sealed class SyncEndpoints
         }
 
         long sinceSeq = 0;
-        var rawSince = ctx.Request.Query["since_seq"].ToString().Trim();
+        string rawSince = ctx.Request.Query["since_seq"].ToString().Trim();
         if (!string.IsNullOrEmpty(rawSince))
         {
             if (!long.TryParse(rawSince, out sinceSeq) || sinceSeq < 0)
@@ -71,7 +64,7 @@ public sealed class SyncEndpoints
         }
 
         bool includeSnapshot = false;
-        var rawInc = ctx.Request.Query["include_snapshot"].ToString().Trim();
+        string rawInc = ctx.Request.Query["include_snapshot"].ToString().Trim();
         if (!string.IsNullOrEmpty(rawInc))
         {
             if (!bool.TryParse(rawInc, out includeSnapshot))
@@ -82,13 +75,13 @@ public sealed class SyncEndpoints
             }
         }
 
-        var state = await _store.GetSyncStateAsync(userId.Value, sinceSeq, includeSnapshot, ctx.RequestAborted);
+        var state = await this.store.GetSyncStateAsync(userId.Value, sinceSeq, includeSnapshot, ctx.RequestAborted);
         await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status200OK, new GetSyncResponse(
             state.LatestSeq,
             state.KeyVersion,
             EncodeB64(state.KdfSalt),
             ToSnapshotDto(state.Snapshot),
-            state.Deltas.Select(ToDeltaDto).ToList()));
+            [.. state.Deltas.Select(ToDeltaDto)]));
     }
 
     public async Task HandlePostSyncAsync(HttpContext ctx)
@@ -103,7 +96,7 @@ public sealed class SyncEndpoints
         SubscriptionRecord sub;
         try
         {
-            (_, sub) = await _store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
+            (_, sub) = await this.store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
         }
         catch (StoreException)
         {
@@ -111,8 +104,8 @@ public sealed class SyncEndpoints
             return;
         }
 
-        var now = _timeProvider.GetUtcNow();
-        if (_config.SelfHosted)
+        var now = this.timeProvider.GetUtcNow();
+        if (this.config.SelfHosted)
             sub = EntitlementEvaluator.SelfHostedSubscription(userId.Value);
 
         if (!EntitlementEvaluator.CanWriteSync(sub, now))
@@ -134,7 +127,7 @@ public sealed class SyncEndpoints
             return;
         }
 
-        var kind = string.IsNullOrWhiteSpace(req.Kind) ? "delta" : req.Kind.Trim().ToLowerInvariant();
+        string kind = string.IsNullOrWhiteSpace(req.Kind) ? "delta" : req.Kind.Trim().ToLowerInvariant();
         if (kind is not ("delta" or "snapshot"))
         {
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request", "kind must be 'delta' or 'snapshot'.");
@@ -153,13 +146,13 @@ public sealed class SyncEndpoints
             return;
         }
 
-        if (!TryDecodeB64(req.NonceB64, out var nonce) || nonce.Length != RequiredNonceLen)
+        if (!TryDecodeB64(req.NonceB64, out byte[]? nonce) || nonce.Length != RequiredNonceLen)
         {
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_nonce",
                 "nonce_b64 must decode to exactly 24 bytes.");
             return;
         }
-        if (!TryDecodeB64(req.CiphertextB64, out var ciphertext) || ciphertext.Length == 0)
+        if (!TryDecodeB64(req.CiphertextB64, out byte[]? ciphertext) || ciphertext.Length == 0)
         {
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_ciphertext",
                 "ciphertext_b64 must be non-empty base64.");
@@ -195,8 +188,8 @@ public sealed class SyncEndpoints
             return;
         }
 
-        Guid deviceId = Guid.Empty;
-        var devRaw = string.IsNullOrWhiteSpace(req.DeviceId)
+        var deviceId = Guid.Empty;
+        string devRaw = string.IsNullOrWhiteSpace(req.DeviceId)
             ? ctx.Request.Headers["X-Device-Id"].ToString().Trim()
             : req.DeviceId.Trim();
         if (!string.IsNullOrEmpty(devRaw) && !Guid.TryParse(devRaw, out deviceId))
@@ -205,7 +198,7 @@ public sealed class SyncEndpoints
             return;
         }
 
-        var result = await _store.PushSyncAsync(new SyncPushInput(
+        var result = await this.store.PushSyncAsync(new SyncPushInput(
             userId.Value, deviceId, kind, req.BaseSeq, req.SchemaVersion, req.KeyVersion,
             kdfSalt, RequiredSyncAlg, nonce, ciphertext), CompactionThreshold, ctx.RequestAborted);
 
@@ -217,7 +210,7 @@ public sealed class SyncEndpoints
                 result.KeyVersion,
                 EncodeB64(result.KdfSalt),
                 ToSnapshotDto(result.MissedSnapshot),
-                result.MissedDeltas.Select(ToDeltaDto).ToList()));
+                [.. result.MissedDeltas.Select(ToDeltaDto)]));
             return;
         }
 
@@ -235,28 +228,28 @@ public sealed class SyncEndpoints
             return;
         }
 
-        await _store.DeleteSyncVaultAsync(userId.Value, ctx.RequestAborted);
+        await this.store.DeleteSyncVaultAsync(userId.Value, ctx.RequestAborted);
         ctx.Response.StatusCode = StatusCodes.Status204NoContent;
     }
 
-    private static SyncSnapshotDto? ToSnapshotDto(SyncSnapshotRecord? snap) =>
+    static SyncSnapshotDto? ToSnapshotDto(SyncSnapshotRecord? snap) =>
         snap is null ? null : new SyncSnapshotDto(
             snap.Seq, snap.SchemaVersion, snap.KeyVersion, snap.Alg,
             Convert.ToBase64String(snap.Nonce), Convert.ToBase64String(snap.Ciphertext),
             snap.UpdatedAt.ToUnixTimeMilliseconds());
 
-    private static SyncDeltaDto ToDeltaDto(SyncDeltaRecord d) => new(
+    static SyncDeltaDto ToDeltaDto(SyncDeltaRecord d) => new(
         d.Seq, d.DeviceId.ToString(), d.SchemaVersion, d.KeyVersion, d.Alg,
         Convert.ToBase64String(d.Nonce), Convert.ToBase64String(d.Ciphertext),
         d.CreatedAt.ToUnixTimeMilliseconds());
 
-    private static string EncodeB64(byte[] bytes) =>
+    static string EncodeB64(byte[] bytes) =>
         bytes.Length == 0 ? string.Empty : Convert.ToBase64String(bytes);
 
-    private static bool TryDecodeB64(string? raw, out byte[] bytes)
+    static bool TryDecodeB64(string? raw, out byte[] bytes)
     {
         bytes = [];
-        var trimmed = (raw ?? string.Empty).Trim();
+        string trimmed = (raw ?? string.Empty).Trim();
         if (string.IsNullOrEmpty(trimmed))
             return false;
 
@@ -267,7 +260,7 @@ public sealed class SyncEndpoints
         }
         catch (FormatException)
         {
-            var mod = trimmed.Length % 4;
+            int mod = trimmed.Length % 4;
             if (mod == 2) trimmed += "==";
             else if (mod == 3) trimmed += "=";
             else return false;
@@ -283,7 +276,7 @@ public sealed class SyncEndpoints
         }
     }
 
-    private sealed record SyncSnapshotDto(
+    sealed record SyncSnapshotDto(
         long Seq,
         [property: JsonPropertyName("schema_version")] short SchemaVersion,
         [property: JsonPropertyName("key_version")] short KeyVersion,
@@ -292,7 +285,7 @@ public sealed class SyncEndpoints
         [property: JsonPropertyName("ciphertext_b64")] string CiphertextB64,
         [property: JsonPropertyName("updated_at")] long UpdatedAt);
 
-    private sealed record SyncDeltaDto(
+    sealed record SyncDeltaDto(
         long Seq,
         [property: JsonPropertyName("device_id")] string DeviceId,
         [property: JsonPropertyName("schema_version")] short SchemaVersion,
@@ -302,14 +295,14 @@ public sealed class SyncEndpoints
         [property: JsonPropertyName("ciphertext_b64")] string CiphertextB64,
         [property: JsonPropertyName("created_at")] long CreatedAt);
 
-    private sealed record GetSyncResponse(
+    sealed record GetSyncResponse(
         [property: JsonPropertyName("latest_seq")] long LatestSeq,
         [property: JsonPropertyName("key_version")] short KeyVersion,
         [property: JsonPropertyName("kdf_salt_b64")] string KdfSaltB64,
         SyncSnapshotDto? Snapshot,
         IReadOnlyList<SyncDeltaDto> Deltas);
 
-    private sealed record PushSyncRequest(
+    sealed record PushSyncRequest(
         string? Kind,
         [property: JsonPropertyName("base_seq")] long BaseSeq,
         [property: JsonPropertyName("schema_version")] short SchemaVersion,
@@ -320,11 +313,11 @@ public sealed class SyncEndpoints
         [property: JsonPropertyName("ciphertext_b64")] string? CiphertextB64,
         [property: JsonPropertyName("device_id")] string? DeviceId);
 
-    private sealed record PushSyncResponse(
+    sealed record PushSyncResponse(
         [property: JsonPropertyName("new_seq")] long NewSeq,
         [property: JsonPropertyName("needs_compaction")] bool NeedsCompaction);
 
-    private sealed record SyncConflictResponse(
+    sealed record SyncConflictResponse(
         ApiErrorBody Error,
         [property: JsonPropertyName("latest_seq")] long LatestSeq,
         [property: JsonPropertyName("key_version")] short KeyVersion,

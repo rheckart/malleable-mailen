@@ -6,23 +6,22 @@ namespace Mailien.AI;
 
 public sealed class ConfigurableChatClient : IChatClient
 {
-    private readonly Lock _lock = new();
-    private readonly Func<HttpClient> _httpClientFactory;
-    private readonly HttpClient? _ownedDefaultClient;
-    private IChatClient? _activeClient;
-    private AiClientConfig _currentConfig = new();
-    private bool _disposed;
+    readonly Lock syncLock = new();
+    readonly Func<HttpClient> httpClientFactory;
+    readonly HttpClient? ownedDefaultClient;
+    IChatClient? activeClient;
+    bool disposed;
 
     public ConfigurableChatClient(Func<HttpClient>? httpClientFactory = null)
     {
         if (httpClientFactory is not null)
         {
-            _httpClientFactory = httpClientFactory;
+            this.httpClientFactory = httpClientFactory;
         }
         else
         {
-            _ownedDefaultClient = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
-            _httpClientFactory = () => _ownedDefaultClient;
+            ownedDefaultClient = new HttpClient { Timeout = TimeSpan.FromSeconds(60) };
+            this.httpClientFactory = () => ownedDefaultClient;
         }
     }
 
@@ -32,32 +31,34 @@ public sealed class ConfigurableChatClient : IChatClient
     {
         get
         {
-            lock (_lock)
-                return _currentConfig;
+            lock (syncLock)
+                return field;
         }
-    }
+
+        private set;
+    } = new();
 
     public bool IsConfigured
     {
         get
         {
-            lock (_lock)
-                return _activeClient is not null;
+            lock (syncLock)
+                return activeClient is not null;
         }
     }
 
     public void Configure(AiClientConfig config, string? apiKey)
     {
         ArgumentNullException.ThrowIfNull(config);
-        var normalizedProvider = AiProviderKind.Normalize(config.Provider);
-        var trimmedKey = apiKey?.Trim() ?? string.Empty;
-        var effectiveModel = string.IsNullOrWhiteSpace(config.Model)
+        string normalizedProvider = AiProviderKind.Normalize(config.Provider);
+        string trimmedKey = apiKey?.Trim() ?? string.Empty;
+        string effectiveModel = string.IsNullOrWhiteSpace(config.Model)
             ? AiProviderDefaults.DefaultModel(normalizedProvider)
             : config.Model.Trim();
-        var effectiveBaseUrl = string.IsNullOrWhiteSpace(config.BaseUrl)
+        string effectiveBaseUrl = string.IsNullOrWhiteSpace(config.BaseUrl)
             ? AiProviderDefaults.DefaultBaseUrl(normalizedProvider)
             : config.BaseUrl.Trim();
-        var hasKey = !string.IsNullOrEmpty(trimmedKey) || (config.HasApiKey && !AiProviderDefaults.RequiresApiKey(normalizedProvider));
+        bool hasKey = !string.IsNullOrEmpty(trimmedKey) || (config.HasApiKey && !AiProviderDefaults.RequiresApiKey(normalizedProvider));
 
         IChatClient? newClient = null;
         if (config.Enabled && normalizedProvider != AiProviderKind.None)
@@ -76,12 +77,12 @@ public sealed class ConfigurableChatClient : IChatClient
             HasApiKey: !string.IsNullOrEmpty(trimmedKey) || config.HasApiKey);
 
         IChatClient? previous;
-        lock (_lock)
+        lock (syncLock)
         {
-            ObjectDisposedException.ThrowIf(_disposed, this);
-            previous = _activeClient;
-            _activeClient = newClient;
-            _currentConfig = storedConfig;
+            ObjectDisposedException.ThrowIf(disposed, this);
+            previous = activeClient;
+            activeClient = newClient;
+            CurrentConfig = storedConfig;
         }
 
         previous?.Dispose();
@@ -94,18 +95,18 @@ public sealed class ConfigurableChatClient : IChatClient
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(config);
-        var provider = AiProviderKind.Normalize(config.Provider);
+        string provider = AiProviderKind.Normalize(config.Provider);
         if (provider == AiProviderKind.None)
             return new AiConnectionTestResult(false, "Select an AI provider before testing.", 0);
 
-        var trimmedKey = apiKey?.Trim() ?? string.Empty;
+        string trimmedKey = apiKey?.Trim() ?? string.Empty;
         if (AiProviderDefaults.RequiresApiKey(provider) && string.IsNullOrEmpty(trimmedKey))
             return new AiConnectionTestResult(false, $"API key is required for {AiProviderKind.DisplayName(provider)}.", 0);
 
-        var model = string.IsNullOrWhiteSpace(config.Model)
+        string model = string.IsNullOrWhiteSpace(config.Model)
             ? AiProviderDefaults.DefaultModel(provider)
             : config.Model.Trim();
-        var baseUrl = string.IsNullOrWhiteSpace(config.BaseUrl)
+        string baseUrl = string.IsNullOrWhiteSpace(config.BaseUrl)
             ? AiProviderDefaults.DefaultBaseUrl(provider)
             : config.BaseUrl.Trim();
 
@@ -116,13 +117,13 @@ public sealed class ConfigurableChatClient : IChatClient
             var response = await testClient.GetResponseAsync(
                 [
                     new ChatMessage(ChatRole.System, "Reply with valid JSON only."),
-                    new ChatMessage(ChatRole.User, "{\"ping\":true}")
+                    new ChatMessage(ChatRole.User, /*lang=json,strict*/ "{\"ping\":true}")
                 ],
                 new ChatOptions { ModelId = model, Temperature = 0f, MaxOutputTokens = 64 },
                 cancellationToken);
 
             sw.Stop();
-            var preview = string.IsNullOrWhiteSpace(response.Text) ? "empty response" : "response received";
+            string preview = string.IsNullOrWhiteSpace(response.Text) ? "empty response" : "response received";
             return new AiConnectionTestResult(
                 Ok: true,
                 Message: $"Connected to {AiProviderKind.DisplayName(provider)} ({model}) \u2014 {preview} in {sw.ElapsedMilliseconds} ms.",
@@ -148,13 +149,10 @@ public sealed class ConfigurableChatClient : IChatClient
         CancellationToken cancellationToken = default)
     {
         IChatClient? client;
-        lock (_lock)
-            client = _activeClient;
+        lock (syncLock)
+            client = activeClient;
 
-        if (client is null)
-            throw new AiNotConfiguredException();
-
-        return client.GetResponseAsync(messages, options, cancellationToken);
+        return client is null ? throw new AiNotConfiguredException() : client.GetResponseAsync(messages, options, cancellationToken);
     }
 
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -163,8 +161,8 @@ public sealed class ConfigurableChatClient : IChatClient
         [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         IChatClient? client;
-        lock (_lock)
-            client = _activeClient;
+        lock (syncLock)
+            client = activeClient;
 
         if (client is null)
             throw new AiNotConfiguredException();
@@ -178,8 +176,8 @@ public sealed class ConfigurableChatClient : IChatClient
     public object? GetService(Type serviceType, object? serviceKey = null)
     {
         IChatClient? client;
-        lock (_lock)
-            client = _activeClient;
+        lock (syncLock)
+            client = activeClient;
 
         return client?.GetService(serviceType, serviceKey);
     }
@@ -187,22 +185,22 @@ public sealed class ConfigurableChatClient : IChatClient
     public void Dispose()
     {
         IChatClient? previous;
-        lock (_lock)
+        lock (syncLock)
         {
-            if (_disposed)
+            if (disposed)
                 return;
-            _disposed = true;
-            previous = _activeClient;
-            _activeClient = null;
+            disposed = true;
+            previous = activeClient;
+            activeClient = null;
         }
 
         previous?.Dispose();
-        _ownedDefaultClient?.Dispose();
+        ownedDefaultClient?.Dispose();
     }
 
-    private IChatClient BuildClient(string provider, string apiKey, string model, string baseUrl)
+    IChatClient BuildClient(string provider, string apiKey, string model, string baseUrl)
     {
-        var httpClient = _httpClientFactory();
+        var httpClient = httpClientFactory();
         return provider switch
         {
             AiProviderKind.Gemini => new GeminiChatClient(httpClient, apiKey, model, baseUrl),
@@ -215,10 +213,6 @@ public sealed class ConfigurableChatClient : IChatClient
         };
     }
 
-    private static string SanitizeMessage(string message, string secret)
-    {
-        if (string.IsNullOrEmpty(secret))
-            return message;
-        return message.Replace(secret, "[redacted]", StringComparison.Ordinal);
-    }
+    static string SanitizeMessage(string message, string secret) =>
+        string.IsNullOrEmpty(secret) ? message : message.Replace(secret, "[redacted]", StringComparison.Ordinal);
 }

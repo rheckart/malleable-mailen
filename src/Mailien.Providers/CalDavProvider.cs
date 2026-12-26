@@ -7,13 +7,13 @@ using Mailien.Domain.Contracts;
 
 namespace Mailien.Providers;
 
-public sealed class CalDavProvider : ICalendarProvider
+public sealed class CalDavProvider(HttpClient httpClient, ISecretStore secrets, ILocalStore? store = null) : ICalendarProvider
 {
-    private static readonly XNamespace DavNs = "DAV:";
-    private static readonly XNamespace CalDavNs = "urn:ietf:params:xml:ns:caldav";
-    private static readonly XNamespace AppleCalNs = "http://apple.com/ns/ical/";
+    static readonly XNamespace DavNs = "DAV:";
+    static readonly XNamespace CalDavNs = "urn:ietf:params:xml:ns:caldav";
+    static readonly XNamespace AppleCalNs = "http://apple.com/ns/ical/";
 
-    private const string DiscoveryPropfindBody = """
+    const string DiscoveryPropfindBody = """
         <?xml version="1.0" encoding="utf-8" ?>
         <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
           <d:prop>
@@ -23,7 +23,7 @@ public sealed class CalDavProvider : ICalendarProvider
         </d:propfind>
         """;
 
-    private const string PrincipalPropfindBody = """
+    const string PrincipalPropfindBody = """
         <?xml version="1.0" encoding="utf-8" ?>
         <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
           <d:prop>
@@ -32,7 +32,7 @@ public sealed class CalDavProvider : ICalendarProvider
         </d:propfind>
         """;
 
-    private const string CalendarsPropfindBody = """
+    const string CalendarsPropfindBody = """
         <?xml version="1.0" encoding="utf-8" ?>
         <d:propfind xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav" xmlns:ic="http://apple.com/ns/ical/">
           <d:prop>
@@ -48,7 +48,7 @@ public sealed class CalDavProvider : ICalendarProvider
         </d:propfind>
         """;
 
-    private const string CalendarQueryReportBody = """
+    const string CalendarQueryReportBody = """
         <?xml version="1.0" encoding="utf-8" ?>
         <c:calendar-query xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
           <d:prop>
@@ -63,18 +63,11 @@ public sealed class CalDavProvider : ICalendarProvider
         </c:calendar-query>
         """;
 
-    private readonly HttpClient _http;
-    private readonly ISecretStore _secrets;
-    private readonly ILocalStore? _store;
+    readonly HttpClient http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+    readonly ISecretStore secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
+    readonly ILocalStore? store = store;
 
     public string ProviderKind => "caldav";
-
-    public CalDavProvider(HttpClient httpClient, ISecretStore secrets, ILocalStore? store = null)
-    {
-        _http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
-        _store = store;
-    }
 
     public static string? ResolveEndpointUrl(AccountRecord account, string? overrideUrl = null)
     {
@@ -91,16 +84,15 @@ public sealed class CalDavProvider : ICalendarProvider
             return AccountSecretKeys.BuildFastmailCalDavUrl(account);
         }
 
-        if (AccountSecretKeys.IsJmapEndpointUrl(account.ServerUrl))
-            return null;
-
-        return string.IsNullOrWhiteSpace(account.ServerUrl) ? null : account.ServerUrl.Trim();
+        return AccountSecretKeys.IsJmapEndpointUrl(account.ServerUrl)
+            ? null
+            : string.IsNullOrWhiteSpace(account.ServerUrl) ? null : account.ServerUrl.Trim();
     }
 
     public async Task<CalendarSyncResult> SyncCalendarsAsync(AccountRecord account, string? cursor, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(account);
-        var endpointUrl = ResolveEndpointUrl(account);
+        string? endpointUrl = ResolveEndpointUrl(account);
         if (string.IsNullOrWhiteSpace(endpointUrl))
             throw new ProviderRejectedException("CalDAV server URL is required.");
 
@@ -109,9 +101,9 @@ public sealed class CalDavProvider : ICalendarProvider
             throw new ProviderRejectedException($"Unsafe CalDAV URL: {rawUri}");
 
         List<CalendarRecord> calendars;
-        string? nextToken = null;
         Uri baseUri;
 
+        string? nextToken;
         if (string.IsNullOrEmpty(rawUri.AbsolutePath) || rawUri.AbsolutePath == "/")
         {
             var homeUri = await DiscoverCalendarHomeAsync(account, rawUri, ct).ConfigureAwait(false);
@@ -128,7 +120,7 @@ public sealed class CalDavProvider : ICalendarProvider
             if (!pfResp.IsSuccessStatusCode)
                 throw ProviderHttpHelpers.ClassifyHttpError(pfResp.StatusCode, pfResp.Body, "CalDAV");
             baseUri = pfResp.FinalUri;
-            calendars = ParseCalendarsFromPropfind(pfResp.Body, account.Id, baseUri, out nextToken, out var homeHref, out var principalHref);
+            calendars = ParseCalendarsFromPropfind(pfResp.Body, account.Id, baseUri, out nextToken, out string? homeHref, out string? principalHref);
 
             if (calendars.Count == 0 && (!string.IsNullOrEmpty(homeHref) || !string.IsNullOrEmpty(principalHref)))
             {
@@ -152,7 +144,7 @@ public sealed class CalDavProvider : ICalendarProvider
             var doc = LoadXmlSafe(rptResp.Body);
             foreach (var calData in doc.Descendants(CalDavNs + "calendar-data"))
             {
-                var ics = calData.Value;
+                string ics = calData.Value;
                 if (!string.IsNullOrWhiteSpace(ics))
                 {
                     foreach (var parsed in IcalCodec.ParseCalendarEvents(ics, cal.Id))
@@ -170,7 +162,7 @@ public sealed class CalDavProvider : ICalendarProvider
             FullSync: string.IsNullOrWhiteSpace(cursor));
     }
 
-    private async Task<Uri> DiscoverCalendarHomeAsync(AccountRecord account, Uri rootUri, CancellationToken ct)
+    async Task<Uri> DiscoverCalendarHomeAsync(AccountRecord account, Uri rootUri, CancellationToken ct)
     {
         var wellKnownUri = new Uri(rootUri, "/.well-known/caldav");
         var resp = await SendDavAsync(account, wellKnownUri, "PROPFIND", "0", DiscoveryPropfindBody, "application/xml", ct).ConfigureAwait(false);
@@ -181,11 +173,11 @@ public sealed class CalDavProvider : ICalendarProvider
         if (!resp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, resp.Body, "CalDAV");
 
-        ExtractDiscoveryHrefs(resp.Body, out var homeHref, out var principalHref);
+        ExtractDiscoveryHrefs(resp.Body, out string? homeHref, out string? principalHref);
         return await ResolveCalendarHomeFromDiscoveryAsync(account, resp.FinalUri, homeHref, principalHref, ct).ConfigureAwait(false);
     }
 
-    private async Task<Uri> ResolveCalendarHomeFromDiscoveryAsync(
+    async Task<Uri> ResolveCalendarHomeFromDiscoveryAsync(
         AccountRecord account,
         Uri finalUri,
         string? homeHref,
@@ -195,9 +187,9 @@ public sealed class CalDavProvider : ICalendarProvider
         if (!string.IsNullOrEmpty(homeHref))
         {
             var resolved = new Uri(finalUri, homeHref);
-            if (!ProviderHttpHelpers.IsSafeEndpointUrl(resolved))
-                throw new ProviderRejectedException($"Unsafe CalDAV calendar-home-set URL: {resolved}");
-            return resolved;
+            return !ProviderHttpHelpers.IsSafeEndpointUrl(resolved)
+                ? throw new ProviderRejectedException($"Unsafe CalDAV calendar-home-set URL: {resolved}")
+                : resolved;
         }
 
         if (string.IsNullOrEmpty(principalHref))
@@ -211,40 +203,40 @@ public sealed class CalDavProvider : ICalendarProvider
         if (!pResp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(pResp.StatusCode, pResp.Body, "CalDAV");
 
-        ExtractDiscoveryHrefs(pResp.Body, out var homeHref2, out _);
+        ExtractDiscoveryHrefs(pResp.Body, out string? homeHref2, out _);
         if (string.IsNullOrEmpty(homeHref2))
             throw new ProviderRejectedException("CalDAV principal response missing calendar-home-set.");
 
         var resolvedHome = new Uri(pResp.FinalUri, homeHref2);
-        if (!ProviderHttpHelpers.IsSafeEndpointUrl(resolvedHome))
-            throw new ProviderRejectedException($"Unsafe CalDAV calendar-home-set URL: {resolvedHome}");
-        return resolvedHome;
+        return !ProviderHttpHelpers.IsSafeEndpointUrl(resolvedHome)
+            ? throw new ProviderRejectedException($"Unsafe CalDAV calendar-home-set URL: {resolvedHome}")
+            : resolvedHome;
     }
 
     public async Task<CalendarEventRecord> UpsertEventAsync(AccountRecord account, CalendarEventRecord calendarEvent, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(account);
         ArgumentNullException.ThrowIfNull(calendarEvent);
-        var endpointUrl = ResolveEndpointUrl(account);
+        string? endpointUrl = ResolveEndpointUrl(account);
         if (string.IsNullOrWhiteSpace(endpointUrl))
             throw new ProviderRejectedException("CalDAV server URL is required.");
 
         var baseUri = new Uri(endpointUrl.TrimEnd('/') + "/", UriKind.Absolute);
         if (!ProviderHttpHelpers.IsSafeEndpointUrl(baseUri))
             throw new ProviderRejectedException($"Unsafe CalDAV URL: {baseUri}");
-        var remoteId = CalendarEventIdScope.ExtractRemoteId(calendarEvent.CalendarId, calendarEvent.Id);
+        string remoteId = CalendarEventIdScope.ExtractRemoteId(calendarEvent.CalendarId, calendarEvent.Id);
         var calUri = new Uri(baseUri, calendarEvent.CalendarId.TrimEnd('/') + "/");
         var eventUri = new Uri(calUri, $"{Uri.EscapeDataString(remoteId)}.ics");
-        var ics = IcalCodec.SerializeCalendarEvent(
+        string ics = IcalCodec.SerializeCalendarEvent(
             calendarEvent with { Id = remoteId },
             rrule: calendarEvent.RRule,
             description: calendarEvent.Description,
             location: calendarEvent.Location);
 
         var resp = await DavHttpHelper.SendWithRedirectsAndAuthRetryAsync(
-            _http,
-            _secrets,
-            _store,
+            http,
+            this.secrets,
+            this.store,
             account,
             eventUri,
             uri => new HttpRequestMessage(HttpMethod.Put, uri)
@@ -255,30 +247,29 @@ public sealed class CalDavProvider : ICalendarProvider
             AccountSecretKeys.CalDavPasswordKeys(account.Id),
             "CalDAV",
             ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
-            throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, resp.Body, "CalDAV");
-
-        return calendarEvent with { Id = CalendarEventIdScope.Scope(calendarEvent.CalendarId, remoteId) };
+        return !resp.IsSuccessStatusCode
+            ? throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, resp.Body, "CalDAV")
+            : (calendarEvent with { Id = CalendarEventIdScope.Scope(calendarEvent.CalendarId, remoteId) });
     }
 
     public async Task DeleteEventAsync(AccountRecord account, string calendarId, string eventId, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(account);
-        var endpointUrl = ResolveEndpointUrl(account);
+        string? endpointUrl = ResolveEndpointUrl(account);
         if (string.IsNullOrWhiteSpace(endpointUrl))
             throw new ProviderRejectedException("CalDAV server URL is required.");
 
         var baseUri = new Uri(endpointUrl.TrimEnd('/') + "/", UriKind.Absolute);
         if (!ProviderHttpHelpers.IsSafeEndpointUrl(baseUri))
             throw new ProviderRejectedException($"Unsafe CalDAV URL: {baseUri}");
-        var remoteId = CalendarEventIdScope.ExtractRemoteId(calendarId, eventId);
+        string remoteId = CalendarEventIdScope.ExtractRemoteId(calendarId, eventId);
         var calUri = new Uri(baseUri, calendarId.TrimEnd('/') + "/");
         var eventUri = new Uri(calUri, $"{Uri.EscapeDataString(remoteId)}.ics");
 
         var resp = await DavHttpHelper.SendWithRedirectsAndAuthRetryAsync(
-            _http,
-            _secrets,
-            _store,
+            http,
+            this.secrets,
+            this.store,
             account,
             eventUri,
             uri => new HttpRequestMessage(HttpMethod.Delete, uri),
@@ -290,7 +281,7 @@ public sealed class CalDavProvider : ICalendarProvider
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, resp.Body, "CalDAV");
     }
 
-    private Task<DavHttpResponse> SendDavAsync(
+    Task<DavHttpResponse> SendDavAsync(
         AccountRecord account,
         Uri uri,
         string method,
@@ -299,9 +290,9 @@ public sealed class CalDavProvider : ICalendarProvider
         string contentType,
         CancellationToken ct) =>
         DavHttpHelper.SendWithRedirectsAndAuthRetryAsync(
-            _http,
-            _secrets,
-            _store,
+            http,
+            this.secrets,
+            this.store,
             account,
             uri,
             target =>
@@ -319,7 +310,7 @@ public sealed class CalDavProvider : ICalendarProvider
             "CalDAV",
             ct);
 
-    private static void ExtractDiscoveryHrefs(string xml, out string? homeHref, out string? principalHref)
+    static void ExtractDiscoveryHrefs(string xml, out string? homeHref, out string? principalHref)
     {
         homeHref = null;
         principalHref = null;
@@ -331,13 +322,13 @@ public sealed class CalDavProvider : ICalendarProvider
             {
                 if (homeHref is null)
                 {
-                    var h = prop.Element(CalDavNs + "calendar-home-set")?.Element(DavNs + "href")?.Value?.Trim();
+                    string? h = prop.Element(CalDavNs + "calendar-home-set")?.Element(DavNs + "href")?.Value?.Trim();
                     if (!string.IsNullOrEmpty(h))
                         homeHref = h;
                 }
                 if (principalHref is null)
                 {
-                    var p = prop.Element(DavNs + "current-user-principal")?.Element(DavNs + "href")?.Value?.Trim();
+                    string? p = prop.Element(DavNs + "current-user-principal")?.Element(DavNs + "href")?.Value?.Trim();
                     if (!string.IsNullOrEmpty(p))
                         principalHref = p;
                 }
@@ -345,7 +336,7 @@ public sealed class CalDavProvider : ICalendarProvider
         }
     }
 
-    private static List<CalendarRecord> ParseCalendarsFromPropfind(
+    static List<CalendarRecord> ParseCalendarsFromPropfind(
         string xml,
         string accountId,
         Uri baseUri,
@@ -361,7 +352,7 @@ public sealed class CalDavProvider : ICalendarProvider
 
         foreach (var resp in doc.Descendants(DavNs + "response"))
         {
-            var href = resp.Element(DavNs + "href")?.Value?.Trim();
+            string? href = resp.Element(DavNs + "href")?.Value?.Trim();
             string? name = null;
             string? color = null;
             bool isCalendar = false;
@@ -374,13 +365,13 @@ public sealed class CalDavProvider : ICalendarProvider
             {
                 if (homeHref is null)
                 {
-                    var h = prop.Element(CalDavNs + "calendar-home-set")?.Element(DavNs + "href")?.Value?.Trim();
+                    string? h = prop.Element(CalDavNs + "calendar-home-set")?.Element(DavNs + "href")?.Value?.Trim();
                     if (!string.IsNullOrEmpty(h))
                         homeHref = h;
                 }
                 if (principalHref is null)
                 {
-                    var p = prop.Element(DavNs + "current-user-principal")?.Element(DavNs + "href")?.Value?.Trim();
+                    string? p = prop.Element(DavNs + "current-user-principal")?.Element(DavNs + "href")?.Value?.Trim();
                     if (!string.IsNullOrEmpty(p))
                         principalHref = p;
                 }
@@ -389,15 +380,15 @@ public sealed class CalDavProvider : ICalendarProvider
                 if (rt is not null && rt.Element(CalDavNs + "calendar") is not null)
                     isCalendar = true;
 
-                var dn = prop.Element(DavNs + "displayname")?.Value?.Trim();
+                string? dn = prop.Element(DavNs + "displayname")?.Value?.Trim();
                 if (!string.IsNullOrEmpty(dn))
                     name = dn;
 
-                var rawColor = prop.Element(AppleCalNs + "calendar-color")?.Value?.Trim();
+                string? rawColor = prop.Element(AppleCalNs + "calendar-color")?.Value?.Trim();
                 if (!string.IsNullOrEmpty(rawColor))
                     color = DavHttpHelper.NormalizeCalDavColor(rawColor);
 
-                var tok = prop.Element(DavNs + "sync-token")?.Value?.Trim();
+                string? tok = prop.Element(DavNs + "sync-token")?.Value?.Trim();
                 if (!string.IsNullOrEmpty(tok) && syncToken is null)
                     syncToken = tok;
 
@@ -434,8 +425,8 @@ public sealed class CalDavProvider : ICalendarProvider
             if (hasCompSet && !supportsVevent)
                 continue;
 
-            var resolved = new Uri(baseUri, href).ToString();
-            var isReadOnly = hasPrivSet && !hasWritePriv;
+            string resolved = new Uri(baseUri, href).ToString();
+            bool isReadOnly = hasPrivSet && !hasWritePriv;
             list.Add(new CalendarRecord(
                 Id: resolved,
                 AccountId: accountId,
@@ -447,7 +438,7 @@ public sealed class CalDavProvider : ICalendarProvider
 
         if (list.Count > 0)
         {
-            var defaultIdx = list.FindIndex(c => !c.IsReadOnly);
+            int defaultIdx = list.FindIndex(c => !c.IsReadOnly);
             if (defaultIdx < 0)
                 defaultIdx = 0;
             list[defaultIdx] = list[defaultIdx] with { IsDefault = true };
@@ -464,7 +455,7 @@ public sealed class CalDavProvider : ICalendarProvider
 
         foreach (var ps in propstats)
         {
-            var statusText = ps.Element(DavNs + "status")?.Value?.Trim();
+            string? statusText = ps.Element(DavNs + "status")?.Value?.Trim();
             if (!string.IsNullOrEmpty(statusText)
                 && !statusText.Contains(" 200 ", StringComparison.Ordinal)
                 && !statusText.EndsWith(" 200", StringComparison.Ordinal)

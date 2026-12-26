@@ -21,7 +21,7 @@ public static partial class CalendarViewHelper
 
     public static string NormalizeMode(string? mode)
     {
-        var norm = (mode ?? string.Empty).Trim().ToLowerInvariant();
+        string norm = (mode ?? string.Empty).Trim().ToLowerInvariant();
         return norm switch
         {
             "day" => "day",
@@ -62,29 +62,25 @@ public static partial class CalendarViewHelper
         return (ToLocalStartOfDay(startDate, tz), ToLocalStartOfDay(endDate, tz));
     }
 
-    private static DateTimeOffset ToLocalStartOfDay(DateOnly date, TimeZoneInfo tz)
+    static DateTimeOffset ToLocalStartOfDay(DateOnly date, TimeZoneInfo tz)
     {
         var dt = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
         return new DateTimeOffset(dt, tz.GetUtcOffset(dt));
     }
 
-    public static DateOnly StepAnchor(DateOnly anchor, string mode, int delta)
-    {
-        if (delta == 0)
-            return anchor;
-
-        return NormalizeMode(mode) switch
-        {
-            "day" => anchor.AddDays(delta),
-            "workweek" or "week" => anchor.AddDays(delta * 7),
-            "agenda" => anchor.AddDays(delta * 30),
-            _ => anchor.AddMonths(delta)
-        };
-    }
+    public static DateOnly StepAnchor(DateOnly anchor, string mode, int delta) => delta == 0
+            ? anchor
+            : NormalizeMode(mode) switch
+            {
+                "day" => anchor.AddDays(delta),
+                "workweek" or "week" => anchor.AddDays(delta * 7),
+                "agenda" => anchor.AddDays(delta * 30),
+                _ => anchor.AddMonths(delta)
+            };
 
     public static string FormatHeaderTitle(DateOnly anchor, string mode, DayOfWeek firstDow = DayOfWeek.Sunday)
     {
-        var norm = NormalizeMode(mode);
+        string norm = NormalizeMode(mode);
         if (norm == "day")
             return anchor.ToDateTime(TimeOnly.MinValue).ToString("dddd, MMM d, yyyy", CultureInfo.InvariantCulture);
 
@@ -100,19 +96,18 @@ public static partial class CalendarViewHelper
             return FormatDateRange(days[0].Date, days[^1].Date);
         }
 
-        if (norm == "agenda")
-            return FormatDateRange(anchor, anchor.AddDays(30));
-
-        return anchor.ToDateTime(TimeOnly.MinValue).ToString("MMMM yyyy", CultureInfo.InvariantCulture);
+        return norm == "agenda"
+            ? FormatDateRange(anchor, anchor.AddDays(30))
+            : anchor.ToDateTime(TimeOnly.MinValue).ToString("MMMM yyyy", CultureInfo.InvariantCulture);
     }
 
     public static string FormatDateRange(DateOnly start, DateOnly end)
     {
         if (start.Year == end.Year && start.Month == end.Month)
             return $"{start.ToDateTime(TimeOnly.MinValue):MMM} {start.Day} – {end.Day}, {start.Year}";
-        if (start.Year == end.Year)
-            return $"{start.ToDateTime(TimeOnly.MinValue):MMM d} – {end.ToDateTime(TimeOnly.MinValue):MMM d}, {start.Year}";
-        return $"{start.ToDateTime(TimeOnly.MinValue):MMM d, yyyy} – {end.ToDateTime(TimeOnly.MinValue):MMM d, yyyy}";
+        return start.Year == end.Year
+            ? $"{start.ToDateTime(TimeOnly.MinValue):MMM d} – {end.ToDateTime(TimeOnly.MinValue):MMM d}, {start.Year}"
+            : $"{start.ToDateTime(TimeOnly.MinValue):MMM d, yyyy} – {end.ToDateTime(TimeOnly.MinValue):MMM d, yyyy}";
     }
 
     public static IReadOnlyList<CalendarDayCell> BuildMonthGrid(
@@ -122,11 +117,11 @@ public static partial class CalendarViewHelper
     {
         var effectiveToday = today ?? DateOnly.FromDateTime(DateTime.Now);
         var firstOfMonth = new DateOnly(anchor.Year, anchor.Month, 1);
-        var offset = ((int)firstOfMonth.DayOfWeek - (int)firstDow + 7) % 7;
+        int offset = ((int)firstOfMonth.DayOfWeek - (int)firstDow + 7) % 7;
         var gridStart = firstOfMonth.AddDays(-offset);
         var cells = new List<CalendarDayCell>(42);
 
-        for (var i = 0; i < 42; i++)
+        for (int i = 0; i < 42; i++)
         {
             var d = gridStart.AddDays(i);
             cells.Add(new CalendarDayCell(
@@ -145,11 +140,11 @@ public static partial class CalendarViewHelper
         DateOnly? today = null)
     {
         var effectiveToday = today ?? DateOnly.FromDateTime(DateTime.Now);
-        var offset = ((int)anchor.DayOfWeek - (int)firstDow + 7) % 7;
+        int offset = ((int)anchor.DayOfWeek - (int)firstDow + 7) % 7;
         var start = anchor.AddDays(-offset);
         var days = new List<CalendarDayCell>(7);
 
-        for (var i = 0; i < 7; i++)
+        for (int i = 0; i < 7; i++)
         {
             var d = start.AddDays(i);
             days.Add(new CalendarDayCell(
@@ -167,11 +162,11 @@ public static partial class CalendarViewHelper
         DateOnly? today = null)
     {
         var effectiveToday = today ?? DateOnly.FromDateTime(DateTime.Now);
-        var diff = ((int)anchor.DayOfWeek - (int)DayOfWeek.Monday + 7) % 7;
+        int diff = ((int)anchor.DayOfWeek - (int)DayOfWeek.Monday + 7) % 7;
         var monday = anchor.AddDays(-diff);
         var days = new List<CalendarDayCell>(5);
 
-        for (var i = 0; i < 5; i++)
+        for (int i = 0; i < 5; i++)
         {
             var d = monday.AddDays(i);
             days.Add(new CalendarDayCell(
@@ -186,7 +181,7 @@ public static partial class CalendarViewHelper
 
     public static string BuildDedupeKey(UiCalendarEventView ev)
     {
-        var normTitle = WhitespaceRegex().Replace(ev.Title ?? string.Empty, " ").Trim().ToLowerInvariant();
+        string normTitle = WhitespaceRegex().Replace(ev.Title ?? string.Empty, " ").Trim().ToLowerInvariant();
         if (ev.IsAllDay)
         {
             var sDate = GetEventLocalStartDate(ev);
@@ -194,15 +189,15 @@ public static partial class CalendarViewHelper
             return $"A|{normTitle}|{sDate:yyyy-MM-dd}|{eDate:yyyy-MM-dd}";
         }
 
-        var startMin = ev.Start.ToUnixTimeSeconds() / 60L;
-        var endMin = ev.End.ToUnixTimeSeconds() / 60L;
+        long startMin = ev.Start.ToUnixTimeSeconds() / 60L;
+        long endMin = ev.End.ToUnixTimeSeconds() / 60L;
         return $"T|{normTitle}|{startMin}|{endMin}";
     }
 
     public static int ScoreEventForDedupe(UiCalendarEventView ev, UiCalendarInfo? cal)
     {
-        var score = 0;
-        var isReadOnly = cal?.IsReadOnly ?? ev.IsReadOnly;
+        int score = 0;
+        bool isReadOnly = cal?.IsReadOnly ?? ev.IsReadOnly;
         if (!isReadOnly)
             score += 100;
         if (cal?.IsDefault == true)
@@ -231,11 +226,11 @@ public static partial class CalendarViewHelper
         foreach (var raw in events)
         {
             var ev = raw with { IsDuplicate = false };
-            var key = BuildDedupeKey(ev);
-            calendars.TryGetValue(ev.CalendarId, out var cal);
-            var score = ScoreEventForDedupe(ev, cal);
+            string key = BuildDedupeKey(ev);
+            _ = calendars.TryGetValue(ev.CalendarId, out var cal);
+            int score = ScoreEventForDedupe(ev, cal);
 
-            if (!bestIndexByKey.TryGetValue(key, out var existingIdx))
+            if (!bestIndexByKey.TryGetValue(key, out int existingIdx))
             {
                 bestIndexByKey[key] = marked.Count;
                 bestScoreByKey[key] = score;
@@ -243,9 +238,9 @@ public static partial class CalendarViewHelper
                 continue;
             }
 
-            var curScore = bestScoreByKey[key];
+            int curScore = bestScoreByKey[key];
             var cur = marked[existingIdx];
-            var tieBetter = score == curScore &&
+            bool tieBetter = score == curScore &&
                             (!string.Equals(ev.CalendarId, cur.CalendarId, StringComparison.Ordinal)
                                 ? string.CompareOrdinal(ev.CalendarId, cur.CalendarId) < 0
                                 : string.CompareOrdinal(ev.Id, cur.Id) < 0);
@@ -263,8 +258,8 @@ public static partial class CalendarViewHelper
             }
         }
 
-        var duplicateCount = marked.Count(e => e.IsDuplicate);
-        IEnumerable<UiCalendarEventView> output = filterDuplicates ? marked.Where(e => !e.IsDuplicate) : marked;
+        int duplicateCount = marked.Count(e => e.IsDuplicate);
+        var output = filterDuplicates ? marked.Where(e => !e.IsDuplicate) : marked;
         var sorted = output
             .OrderBy(e => e.Start)
             .ThenBy(e => e.End)
@@ -310,7 +305,7 @@ public static partial class CalendarViewHelper
             {
                 if (a.IsAllDay != b.IsAllDay)
                     return a.IsAllDay ? -1 : 1;
-                var startCmp = a.Start.CompareTo(b.Start);
+                int startCmp = a.Start.CompareTo(b.Start);
                 return startCmp != 0 ? startCmp : string.Compare(a.Title, b.Title, StringComparison.OrdinalIgnoreCase);
             });
         }
@@ -323,8 +318,8 @@ public static partial class CalendarViewHelper
         int defaultStartHour = 8,
         int defaultEndHour = 18)
     {
-        var minHour = Math.Clamp(defaultStartHour, 0, 23);
-        var maxHour = Math.Clamp(defaultEndHour, minHour, 23);
+        int minHour = Math.Clamp(defaultStartHour, 0, 23);
+        int maxHour = Math.Clamp(defaultEndHour, minHour, 23);
 
         foreach (var ev in timedEvents)
         {
@@ -334,15 +329,15 @@ public static partial class CalendarViewHelper
             var localEnd = ev.End.ToLocalTime();
             if (localStart.Hour < minHour)
                 minHour = localStart.Hour;
-            var endHour = localEnd.Date > localStart.Date
+            int endHour = localEnd.Date > localStart.Date
                 ? 23
                 : (localEnd.Minute > 0 ? localEnd.Hour : Math.Max(localStart.Hour, localEnd.Hour - 1));
             if (endHour > maxHour)
                 maxHour = Math.Clamp(endHour, 0, 23);
         }
 
-        var hours = new int[maxHour - minHour + 1];
-        for (var i = 0; i < hours.Length; i++)
+        int[] hours = new int[maxHour - minHour + 1];
+        for (int i = 0; i < hours.Length; i++)
             hours[i] = minHour + i;
         return hours;
     }
@@ -369,28 +364,26 @@ public static partial class CalendarViewHelper
             if (utcEnd.TimeOfDay == TimeSpan.Zero)
             {
                 rawEndDate = DateOnly.FromDateTime(utcEnd);
-                if (inclusive && rawEndDate > startDate)
-                    return rawEndDate.AddDays(-1);
-                return rawEndDate < startDate ? startDate : rawEndDate;
+                return inclusive && rawEndDate > startDate ? rawEndDate.AddDays(-1) : rawEndDate < startDate ? startDate : rawEndDate;
             }
             rawEndDate = DateOnly.FromDateTime(ev.End.ToLocalTime().DateTime);
-            if (inclusive && ev.End.ToLocalTime().TimeOfDay == TimeSpan.Zero && rawEndDate > startDate)
-                return rawEndDate.AddDays(-1);
-            return rawEndDate < startDate ? startDate : rawEndDate;
+            return inclusive && ev.End.ToLocalTime().TimeOfDay == TimeSpan.Zero && rawEndDate > startDate
+                ? rawEndDate.AddDays(-1)
+                : rawEndDate < startDate ? startDate : rawEndDate;
         }
 
         var localEnd = ev.End.ToLocalTime();
         var endDate = DateOnly.FromDateTime(localEnd.DateTime);
-        if (inclusive && localEnd.TimeOfDay == TimeSpan.Zero && endDate > startDate)
-            return endDate.AddDays(-1);
-        return endDate < startDate ? startDate : endDate;
+        return inclusive && localEnd.TimeOfDay == TimeSpan.Zero && endDate > startDate
+            ? endDate.AddDays(-1)
+            : endDate < startDate ? startDate : endDate;
     }
 
     public static string SafeColor(string? hex, string fallback = "#7ab89d")
     {
         if (!string.IsNullOrWhiteSpace(hex))
         {
-            var trimmed = hex.Trim();
+            string trimmed = hex.Trim();
             if (HexColorRegex().IsMatch(trimmed))
                 return trimmed;
         }
@@ -406,12 +399,7 @@ public static partial class CalendarViewHelper
         return $"{s:HH:mm} – {e:HH:mm}";
     }
 
-    public static string FormatStartTimeShort(UiCalendarEventView ev)
-    {
-        if (ev.IsAllDay)
-            return string.Empty;
-        return ev.Start.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
-    }
+    public static string FormatStartTimeShort(UiCalendarEventView ev) => ev.IsAllDay ? string.Empty : ev.Start.ToLocalTime().ToString("HH:mm", CultureInfo.InvariantCulture);
 
     [GeneratedRegex(@"\s+", RegexOptions.CultureInvariant)]
     private static partial Regex WhitespaceRegex();

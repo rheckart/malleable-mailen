@@ -12,7 +12,13 @@ using Mailien.Specs;
 
 namespace Mailien.Server.Mcp;
 
-public sealed class RemoteMcpEndpoints
+public sealed class RemoteMcpEndpoints(
+    ICloudStore cloudStore,
+    IPhase4Store phase4Store,
+    AuthEndpoints auth,
+    AutomationEndpoints automations,
+    ServerConfig config,
+    TimeProvider timeProvider)
 {
     public const string TokenPrefix = "mlm_";
     public const string ProtocolVersion = "2025-03-26";
@@ -20,38 +26,27 @@ public sealed class RemoteMcpEndpoints
     public const int MaxMcpBodyBytes = 512 * 1024;
     public const int MaxToolNameLength = 128;
 
-    private static readonly HashSet<string> CoreToolNames = new(StringComparer.Ordinal)
-    {
+    static readonly string[] ScheduleJobKinds = ["scheduled_send", "snooze", "cron_digest"];
+    static readonly string[] ScheduleJobRequired = ["kind", "run_at"];
+    static readonly string[] SendScheduledEmailRequired = ["run_at"];
+
+    static readonly HashSet<string> CoreToolNames =
+    [
+        with(StringComparer.Ordinal),
         "list_server_automations",
         "evaluate_server_rules",
         "schedule_job",
         "list_jobs",
         "send_scheduled_email",
         "delete_permanent_stub"
-    };
+    ];
 
-    private readonly ICloudStore _cloudStore;
-    private readonly IPhase4Store _phase4Store;
-    private readonly AuthEndpoints _auth;
-    private readonly AutomationEndpoints _automations;
-    private readonly ServerConfig _config;
-    private readonly TimeProvider _timeProvider;
-
-    public RemoteMcpEndpoints(
-        ICloudStore cloudStore,
-        IPhase4Store phase4Store,
-        AuthEndpoints auth,
-        AutomationEndpoints automations,
-        ServerConfig config,
-        TimeProvider timeProvider)
-    {
-        _cloudStore = cloudStore;
-        _phase4Store = phase4Store;
-        _auth = auth;
-        _automations = automations;
-        _config = config;
-        _timeProvider = timeProvider;
-    }
+    readonly ICloudStore cloudStore = cloudStore;
+    readonly IPhase4Store phase4Store = phase4Store;
+    readonly AuthEndpoints auth = auth;
+    readonly AutomationEndpoints automations = automations;
+    readonly ServerConfig config = config;
+    readonly TimeProvider timeProvider = timeProvider;
 
     public async Task HandleCreateTokenAsync(HttpContext ctx)
     {
@@ -75,7 +70,7 @@ public sealed class RemoteMcpEndpoints
             return;
         }
 
-        var name = (req.Name ?? string.Empty).Trim();
+        string name = (req.Name ?? string.Empty).Trim();
         if (string.IsNullOrEmpty(name) || name.Length > 128)
         {
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request",
@@ -83,7 +78,7 @@ public sealed class RemoteMcpEndpoints
             return;
         }
 
-        var now = _timeProvider.GetUtcNow();
+        var now = this.timeProvider.GetUtcNow();
         DateTimeOffset? expiresAt = null;
         if (req.ExpiresAt is { } explicitExp)
         {
@@ -108,10 +103,10 @@ public sealed class RemoteMcpEndpoints
         }
 
         var scopes = NormalizeScopes(req.Scopes);
-        var plaintext = TokenPrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
-        var hash = Ed25519KeyLoader.Sha256Bytes(plaintext);
+        string plaintext = TokenPrefix + Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
+        byte[] hash = Ed25519KeyLoader.Sha256Bytes(plaintext);
 
-        var created = await _phase4Store.CreateMcpTokenAsync(
+        var created = await this.phase4Store.CreateMcpTokenAsync(
             userId.Value,
             name,
             hash,
@@ -144,7 +139,7 @@ public sealed class RemoteMcpEndpoints
             return;
         }
 
-        var tokens = await _phase4Store.ListMcpTokensAsync(userId.Value, ctx.RequestAborted);
+        var tokens = await this.phase4Store.ListMcpTokensAsync(userId.Value, ctx.RequestAborted);
         await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status200OK, new
         {
             // Never return token hashes or plaintext tokens.
@@ -179,7 +174,7 @@ public sealed class RemoteMcpEndpoints
 
         try
         {
-            await _phase4Store.RevokeMcpTokenAsync(tokenId, userId.Value, _timeProvider.GetUtcNow(), ctx.RequestAborted);
+            await this.phase4Store.RevokeMcpTokenAsync(tokenId, userId.Value, this.timeProvider.GetUtcNow(), ctx.RequestAborted);
             ctx.Response.StatusCode = StatusCodes.Status204NoContent;
         }
         catch (StoreException ex) when (ex.Kind == StoreErrorKind.NotFound)
@@ -201,11 +196,11 @@ public sealed class RemoteMcpEndpoints
             return;
         }
 
-        var limit = 100;
-        if (int.TryParse(ctx.Request.Query["limit"].ToString(), out var parsed))
+        int limit = 100;
+        if (int.TryParse(ctx.Request.Query["limit"].ToString(), out int parsed))
             limit = Math.Clamp(parsed, 1, 500);
 
-        var entries = await _phase4Store.ListMcpAuditAsync(userId.Value, limit, ctx.RequestAborted);
+        var entries = await this.phase4Store.ListMcpAuditAsync(userId.Value, limit, ctx.RequestAborted);
         await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status200OK, new
         {
             entries = entries.Select(e => new
@@ -221,7 +216,7 @@ public sealed class RemoteMcpEndpoints
 
     public async Task HandleMcpPostAsync(HttpContext ctx)
     {
-        var now = _timeProvider.GetUtcNow();
+        var now = this.timeProvider.GetUtcNow();
         var principal = await AuthenticateMcpAsync(ctx, now);
         if (principal is null)
         {
@@ -262,7 +257,7 @@ public sealed class RemoteMcpEndpoints
                 var responses = new List<object>();
                 foreach (var item in root.EnumerateArray())
                 {
-                    var single = await DispatchJsonRpcAsync(item, principal, now, ctx.RequestAborted);
+                    object? single = await DispatchJsonRpcAsync(item, principal, now, ctx.RequestAborted);
                     if (single is not null)
                         responses.Add(single);
                 }
@@ -283,7 +278,7 @@ public sealed class RemoteMcpEndpoints
                 return;
             }
 
-            var response = await DispatchJsonRpcAsync(root, principal, now, ctx.RequestAborted);
+            object? response = await DispatchJsonRpcAsync(root, principal, now, ctx.RequestAborted);
             if (response is null)
             {
                 ctx.Response.StatusCode = StatusCodes.Status202Accepted;
@@ -294,27 +289,24 @@ public sealed class RemoteMcpEndpoints
         }
     }
 
-    private async Task<McpPrincipal?> AuthenticateMcpAsync(HttpContext ctx, DateTimeOffset now)
+    async Task<McpPrincipal?> AuthenticateMcpAsync(HttpContext ctx, DateTimeOffset now)
     {
-        var authz = ctx.Request.Headers.Authorization.ToString().Trim();
+        string authz = ctx.Request.Headers.Authorization.ToString().Trim();
         if (authz.Length < 8 || !authz.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase))
             return null;
 
-        var bearer = authz[7..].Trim();
+        string bearer = authz[7..].Trim();
         if (string.IsNullOrEmpty(bearer))
             return null;
 
         if (bearer.StartsWith(TokenPrefix, StringComparison.Ordinal))
         {
-            var hash = Ed25519KeyLoader.Sha256Bytes(bearer);
-            var token = await _phase4Store.FindActiveMcpTokenByHashAsync(hash, now, ctx.RequestAborted);
-            if (token is null)
-                return null;
-
-            return new McpPrincipal(token.UserId, token.Id, token.Scopes, token.AllowSend, token.AllowPermanentDelete);
+            byte[] hash = Ed25519KeyLoader.Sha256Bytes(bearer);
+            var token = await this.phase4Store.FindActiveMcpTokenByHashAsync(hash, now, ctx.RequestAborted);
+            return token is null ? null : new McpPrincipal(token.UserId, token.Id, token.Scopes, token.AllowSend, token.AllowPermanentDelete);
         }
 
-        var jwtUserId = _auth.TryAuthenticateHeader(ctx);
+        var jwtUserId = this.auth.TryAuthenticateHeader(ctx);
         if (jwtUserId is null)
             return null;
 
@@ -323,7 +315,7 @@ public sealed class RemoteMcpEndpoints
         return new McpPrincipal(jwtUserId.Value, null, ["mcp:read"], false, false);
     }
 
-    private async Task<object?> DispatchJsonRpcAsync(
+    async Task<object?> DispatchJsonRpcAsync(
         JsonElement req,
         McpPrincipal principal,
         DateTimeOffset now,
@@ -332,13 +324,13 @@ public sealed class RemoteMcpEndpoints
         if (req.ValueKind != JsonValueKind.Object)
             return JsonRpcError(null, -32600, "Invalid Request.");
 
-        var hasId = req.TryGetProperty("id", out var idElem);
+        bool hasId = req.TryGetProperty("id", out var idElem);
         object? id = hasId ? CloneId(idElem) : null;
 
         if (!req.TryGetProperty("method", out var methodProp) || methodProp.ValueKind != JsonValueKind.String)
             return hasId ? JsonRpcError(id, -32600, "Invalid Request: missing method.") : null;
 
-        var method = methodProp.GetString() ?? string.Empty;
+        string method = methodProp.GetString() ?? string.Empty;
         if (!hasId)
             return null; // Notification
 
@@ -374,7 +366,7 @@ public sealed class RemoteMcpEndpoints
         };
     }
 
-    private async Task<object> HandleToolsListAsync(McpPrincipal principal, CancellationToken ct)
+    async Task<object> HandleToolsListAsync(McpPrincipal principal, CancellationToken ct)
     {
         var tools = new List<object>
         {
@@ -406,11 +398,11 @@ public sealed class RemoteMcpEndpoints
                     type = "object",
                     properties = new
                     {
-                        kind = new { type = "string", @enum = new[] { "scheduled_send", "snooze", "cron_digest" } },
+                        kind = new { type = "string", @enum = ScheduleJobKinds },
                         run_at = new { type = "string", description = "Future ISO-8601 timestamp." },
                         payload_json = new { type = "string" }
                     },
-                    required = new[] { "kind", "run_at" }
+                    required = ScheduleJobRequired
                 }
             },
             new
@@ -438,7 +430,7 @@ public sealed class RemoteMcpEndpoints
                         run_at = new { type = "string", description = "Future ISO-8601 timestamp." },
                         payload_json = new { type = "string" }
                     },
-                    required = new[] { "run_at" }
+                    required = SendScheduledEmailRequired
                 }
             },
             new
@@ -459,7 +451,7 @@ public sealed class RemoteMcpEndpoints
         var (_, exports) = await LoadActiveSpecAsync(principal.UserId, ct);
         foreach (var exp in exports.Where(e => string.Equals(e.Kind, "tool", StringComparison.OrdinalIgnoreCase)))
         {
-            var toolName = ResolveDynamicToolName(exp.Name);
+            string toolName = ResolveDynamicToolName(exp.Name);
             tools.Add(new
             {
                 name = toolName,
@@ -478,20 +470,20 @@ public sealed class RemoteMcpEndpoints
         return new { tools };
     }
 
-    private async Task<object> HandleToolsCallAsync(
+    async Task<object> HandleToolsCallAsync(
         object? id,
         JsonElement @params,
         McpPrincipal principal,
         DateTimeOffset now,
         CancellationToken ct)
     {
-        var toolName = @params.ValueKind == JsonValueKind.Object &&
+        string toolName = @params.ValueKind == JsonValueKind.Object &&
                        @params.TryGetProperty("name", out var n) &&
                        n.ValueKind == JsonValueKind.String
             ? n.GetString() ?? string.Empty
             : string.Empty;
 
-        var safeToolName = string.IsNullOrWhiteSpace(toolName)
+        string safeToolName = string.IsNullOrWhiteSpace(toolName)
             ? "(missing)"
             : (CoreToolNames.Contains(toolName) ? toolName : "(unknown)");
 
@@ -501,7 +493,7 @@ public sealed class RemoteMcpEndpoints
             ? a
             : default;
 
-        var auditOk = false;
+        bool auditOk = false;
         try
         {
             if (string.IsNullOrWhiteSpace(toolName))
@@ -511,7 +503,7 @@ public sealed class RemoteMcpEndpoints
             {
                 case "list_server_automations":
                 {
-                    var rec = await _phase4Store.GetServerAutomationAsync(principal.UserId, ct);
+                    var rec = await this.phase4Store.GetServerAutomationAsync(principal.UserId, ct);
                     if (rec is null)
                     {
                         auditOk = true;
@@ -532,7 +524,7 @@ public sealed class RemoteMcpEndpoints
 
                 case "evaluate_server_rules":
                 {
-                    var rec = await _phase4Store.GetServerAutomationAsync(principal.UserId, ct);
+                    var rec = await this.phase4Store.GetServerAutomationAsync(principal.UserId, ct);
                     if (rec is null || !rec.Enabled)
                     {
                         auditOk = true;
@@ -549,7 +541,7 @@ public sealed class RemoteMcpEndpoints
                         return JsonRpcError(id, -32602, "Invalid 'messages' payload.");
                     }
 
-                    var eval = _automations.EvaluateRecord(rec, inputs, now);
+                    var eval = this.automations.EvaluateRecord(rec, inputs, now);
                     auditOk = true;
                     return ToolTextResult(id, JsonSerializer.Serialize(new
                     {
@@ -569,15 +561,15 @@ public sealed class RemoteMcpEndpoints
 
                 case "list_jobs":
                 {
-                    var statusFilter = GetOptionalString(args, "status");
-                    var jobs = await _phase4Store.ListJobsAsync(principal.UserId, statusFilter, ct);
+                        string? statusFilter = GetOptionalString(args, "status");
+                    var jobs = await this.phase4Store.ListJobsAsync(principal.UserId, statusFilter, ct);
                     auditOk = true;
                     return ToolTextResult(id, JsonSerializer.Serialize(new { jobs = jobs.Select(JobEndpoints.ToDto).ToList() }));
                 }
 
                 case "schedule_job":
                 {
-                    var kind = (GetOptionalString(args, "kind") ?? string.Empty).Trim();
+                        string kind = (GetOptionalString(args, "kind") ?? string.Empty).Trim();
                     if (!JobEndpoints.IsValidKind(kind))
                         return ToolErrorResult(id, "Invalid kind. Expected scheduled_send, snooze, or cron_digest.");
 
@@ -587,7 +579,7 @@ public sealed class RemoteMcpEndpoints
                     if (!await CanWriteAsync(principal.UserId, now, ct))
                         return ToolErrorResult(id, "Active subscription required to schedule jobs.");
 
-                    var runAtRaw = GetOptionalString(args, "run_at");
+                        string? runAtRaw = GetOptionalString(args, "run_at");
                     if (!DateTimeOffset.TryParse(runAtRaw, out var runAt) || runAt.ToUniversalTime() <= now)
                         return ToolErrorResult(id, "A future ISO-8601 run_at timestamp is required.");
 
@@ -595,7 +587,7 @@ public sealed class RemoteMcpEndpoints
                     if (!pOk || pTooLarge)
                         return ToolErrorResult(id, pErr);
 
-                    var job = await _phase4Store.CreateJobAsync(principal.UserId, kind, runAt.ToUniversalTime(), payloadJson, now, ct);
+                    var job = await this.phase4Store.CreateJobAsync(principal.UserId, kind, runAt.ToUniversalTime(), payloadJson, now, ct);
                     auditOk = true;
                     return ToolTextResult(id, JsonSerializer.Serialize(JobEndpoints.ToDto(job)));
                 }
@@ -608,7 +600,7 @@ public sealed class RemoteMcpEndpoints
                     if (!await CanWriteAsync(principal.UserId, now, ct))
                         return ToolErrorResult(id, "Active subscription required to schedule outbound mail.");
 
-                    var runAtRaw = GetOptionalString(args, "run_at");
+                        string? runAtRaw = GetOptionalString(args, "run_at");
                     if (!DateTimeOffset.TryParse(runAtRaw, out var runAt) || runAt.ToUniversalTime() <= now)
                         return ToolErrorResult(id, "A future ISO-8601 run_at timestamp is required.");
 
@@ -616,7 +608,7 @@ public sealed class RemoteMcpEndpoints
                     if (!pOk || pTooLarge)
                         return ToolErrorResult(id, pErr);
 
-                    var job = await _phase4Store.CreateJobAsync(
+                    var job = await this.phase4Store.CreateJobAsync(
                         principal.UserId, ScheduledJobKinds.ScheduledSend, runAt.ToUniversalTime(), payloadJson, now, ct);
                     auditOk = true;
                     return ToolTextResult(id, JsonSerializer.Serialize(JobEndpoints.ToDto(job)));
@@ -666,11 +658,11 @@ public sealed class RemoteMcpEndpoints
         finally
         {
             // Zero-content privacy invariant: record ONLY tool_name, ok, executed_at (plus user/token IDs).
-            await _phase4Store.AppendMcpAuditAsync(principal.UserId, principal.TokenId, safeToolName, auditOk, now, ct);
+            _ = await this.phase4Store.AppendMcpAuditAsync(principal.UserId, principal.TokenId, safeToolName, auditOk, now, ct);
         }
     }
 
-    private async Task<object> HandleResourcesListAsync(McpPrincipal principal, CancellationToken ct)
+    async Task<object> HandleResourcesListAsync(McpPrincipal principal, CancellationToken ct)
     {
         var (_, exports) = await LoadActiveSpecAsync(principal.UserId, ct);
         var resources = exports
@@ -687,13 +679,13 @@ public sealed class RemoteMcpEndpoints
         return new { resources };
     }
 
-    private async Task<object> HandleResourcesReadAsync(
+    async Task<object> HandleResourcesReadAsync(
         object? id,
         JsonElement @params,
         McpPrincipal principal,
         CancellationToken ct)
     {
-        var uri = GetOptionalString(@params, "uri");
+        string? uri = GetOptionalString(@params, "uri");
         if (string.IsNullOrWhiteSpace(uri))
             return JsonRpcError(id, -32602, "Resource URI is required.");
 
@@ -705,7 +697,7 @@ public sealed class RemoteMcpEndpoints
         if (match is null)
             return JsonRpcError(id, -32002, $"Resource not found: '{uri}'.");
 
-        var text = JsonSerializer.Serialize(new
+        string text = JsonSerializer.Serialize(new
         {
             id = match.Id,
             name = match.Name,
@@ -725,7 +717,7 @@ public sealed class RemoteMcpEndpoints
         });
     }
 
-    private async Task<object> HandlePromptsListAsync(McpPrincipal principal, CancellationToken ct)
+    async Task<object> HandlePromptsListAsync(McpPrincipal principal, CancellationToken ct)
     {
         var (_, exports) = await LoadActiveSpecAsync(principal.UserId, ct);
         var prompts = exports
@@ -741,13 +733,13 @@ public sealed class RemoteMcpEndpoints
         return new { prompts };
     }
 
-    private async Task<object> HandlePromptsGetAsync(
+    async Task<object> HandlePromptsGetAsync(
         object? id,
         JsonElement @params,
         McpPrincipal principal,
         CancellationToken ct)
     {
-        var name = GetOptionalString(@params, "name");
+        string? name = GetOptionalString(@params, "name");
         if (string.IsNullOrWhiteSpace(name))
             return JsonRpcError(id, -32602, "Prompt name is required.");
 
@@ -756,10 +748,9 @@ public sealed class RemoteMcpEndpoints
             string.Equals(e.Kind, "prompt", StringComparison.OrdinalIgnoreCase) &&
             string.Equals(e.Name, name, StringComparison.Ordinal));
 
-        if (match is null)
-            return JsonRpcError(id, -32602, $"Prompt not found: '{name}'.");
-
-        return JsonRpcResult(id, new
+        return match is null
+            ? JsonRpcError(id, -32602, $"Prompt not found: '{name}'.")
+            : JsonRpcResult(id, new
         {
             description = match.Description,
             messages = new[]
@@ -779,9 +770,9 @@ public sealed class RemoteMcpEndpoints
         });
     }
 
-    private async Task<(WorkspaceSpec? Spec, IReadOnlyList<McpExportSpec> Exports)> LoadActiveSpecAsync(Guid userId, CancellationToken ct)
+    async Task<(WorkspaceSpec? Spec, IReadOnlyList<McpExportSpec> Exports)> LoadActiveSpecAsync(Guid userId, CancellationToken ct)
     {
-        var rec = await _phase4Store.GetServerAutomationAsync(userId, ct);
+        var rec = await this.phase4Store.GetServerAutomationAsync(userId, ct);
         if (rec is null || !rec.Enabled)
             return (null, []);
 
@@ -789,14 +780,14 @@ public sealed class RemoteMcpEndpoints
         return (spec, spec?.McpExports ?? []);
     }
 
-    private async Task<bool> CanWriteAsync(Guid userId, DateTimeOffset now, CancellationToken ct)
+    async Task<bool> CanWriteAsync(Guid userId, DateTimeOffset now, CancellationToken ct)
     {
-        if (_config.SelfHosted)
+        if (this.config.SelfHosted)
             return true;
 
         try
         {
-            var (_, sub) = await _cloudStore.GetUserAndSubscriptionAsync(userId, ct);
+            var (_, sub) = await this.cloudStore.GetUserAndSubscriptionAsync(userId, ct);
             return EntitlementEvaluator.CanWriteSync(sub, now);
         }
         catch (StoreException)
@@ -805,13 +796,13 @@ public sealed class RemoteMcpEndpoints
         }
     }
 
-    private static string ResolveDynamicToolName(string rawName) =>
+    static string ResolveDynamicToolName(string rawName) =>
         CoreToolNames.Contains(rawName) ? $"spec.{rawName}" : rawName;
 
-    private static string BuildExportResourceUri(string exportId) =>
+    static string BuildExportResourceUri(string exportId) =>
         $"mailien://exports/{Uri.EscapeDataString(exportId)}";
 
-    private static WorkspaceSpec? TryDeserializeSpec(string yaml)
+    static WorkspaceSpec? TryDeserializeSpec(string yaml)
     {
         try
         {
@@ -823,16 +814,16 @@ public sealed class RemoteMcpEndpoints
         }
     }
 
-    private static IReadOnlyList<string> NormalizeScopes(IReadOnlyList<string>? raw)
+    static List<string> NormalizeScopes(IReadOnlyList<string>? raw)
     {
         if (raw is null || raw.Count == 0)
             return ["mcp:read"];
 
         var result = new List<string>();
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var s in raw)
+        foreach (string s in raw)
         {
-            var trimmed = (s ?? string.Empty).Trim();
+            string trimmed = (s ?? string.Empty).Trim();
             if (trimmed.Length is 0 or > 64)
                 continue;
             if (seen.Add(trimmed))
@@ -844,7 +835,7 @@ public sealed class RemoteMcpEndpoints
         return result.Count == 0 ? ["mcp:read"] : result;
     }
 
-    private static IReadOnlyList<ServerEvaluationInput> ParseEvaluationInputs(JsonElement args, DateTimeOffset now)
+    static List<ServerEvaluationInput> ParseEvaluationInputs(JsonElement args, DateTimeOffset now)
     {
         if (args.ValueKind != JsonValueKind.Object ||
             !args.TryGetProperty("messages", out var msgsProp) ||
@@ -856,10 +847,10 @@ public sealed class RemoteMcpEndpoints
         var dtos = JsonSerializer.Deserialize<List<AutomationEndpoints.EvaluationMessageDto>>(
             msgsProp.GetRawText(), HttpJsonHelper.SnakeCaseJsonOptions);
 
-        return dtos is null ? [] : dtos.Select(d => AutomationEndpoints.MapInput(d, now)).ToList();
+        return dtos is null ? [] : [.. dtos.Select(d => AutomationEndpoints.MapInput(d, now))];
     }
 
-    private static (bool Ok, bool TooLarge, string PayloadJson, string Error) ExtractArgPayload(JsonElement args)
+    static (bool Ok, bool TooLarge, string PayloadJson, string Error) ExtractArgPayload(JsonElement args)
     {
         string? rawStr = GetOptionalString(args, "payload_json");
         JsonElement? elem = args.ValueKind == JsonValueKind.Object && args.TryGetProperty("payload", out var p)
@@ -868,64 +859,64 @@ public sealed class RemoteMcpEndpoints
         return JobEndpoints.NormalizePayload(rawStr, elem);
     }
 
-    private static string? GetOptionalString(JsonElement obj, string propName) =>
+    static string? GetOptionalString(JsonElement obj, string propName) =>
         obj.ValueKind == JsonValueKind.Object &&
         obj.TryGetProperty(propName, out var prop) &&
         prop.ValueKind == JsonValueKind.String
             ? prop.GetString()
             : null;
 
-    private static object? CloneId(JsonElement idElem) => idElem.ValueKind switch
+    static object? CloneId(JsonElement idElem) => idElem.ValueKind switch
     {
-        JsonValueKind.Number when idElem.TryGetInt64(out var l) => l,
+        JsonValueKind.Number when idElem.TryGetInt64(out long l) => l,
         JsonValueKind.Number => idElem.GetDouble(),
         JsonValueKind.String => idElem.GetString(),
         _ => null
     };
 
-    private static object JsonRpcResult(object? id, object result) => new
+    static object JsonRpcResult(object? id, object result) => new
     {
         jsonrpc = "2.0",
         id,
         result
     };
 
-    private static object JsonRpcError(object? id, int code, string message) => new
+    static object JsonRpcError(object? id, int code, string message) => new
     {
         jsonrpc = "2.0",
         id,
         error = new { code, message }
     };
 
-    private static object ToolTextResult(object? id, string text) =>
+    static object ToolTextResult(object? id, string text) =>
         JsonRpcResult(id, new
         {
             content = new[] { new { type = "text", text } },
             isError = false
         });
 
-    private static object ToolErrorResult(object? id, string message) =>
+    static object ToolErrorResult(object? id, string message) =>
         JsonRpcResult(id, new
         {
             content = new[] { new { type = "text", text = message } },
             isError = true
         });
 
-    private static async Task WriteJsonRpcAsync(HttpContext ctx, int statusCode, object payload)
+    static async Task WriteJsonRpcAsync(HttpContext ctx, int statusCode, object payload)
     {
         ctx.Response.StatusCode = statusCode;
         ctx.Response.ContentType = "application/json; charset=utf-8";
         await JsonSerializer.SerializeAsync(ctx.Response.Body, payload, (JsonSerializerOptions?)null, ctx.RequestAborted);
     }
 
-    private sealed record McpPrincipal(
+    sealed record McpPrincipal(
         Guid UserId,
         Guid? TokenId,
         IReadOnlyList<string> Scopes,
         bool AllowSend,
         bool AllowPermanentDelete);
 
-    private sealed record CreateMcpTokenRequest(
+    sealed record CreateMcpTokenRequest(
         string? Name,
         IReadOnlyList<string>? Scopes,
         [property: JsonPropertyName("allow_send")] bool? AllowSend,

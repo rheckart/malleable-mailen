@@ -1,3 +1,5 @@
+using System.Collections.Frozen;
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.RegularExpressions;
@@ -10,18 +12,46 @@ public static partial class ComposeHtmlHelper
     public const string DefaultFontFamily = "system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif";
     public const string DefaultFontSize = "14px";
 
+    static readonly FrozenDictionary<string, string> MimeTypesByExtension =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            [".png"] = "image/png",
+            [".jpg"] = "image/jpeg",
+            [".jpeg"] = "image/jpeg",
+            [".gif"] = "image/gif",
+            [".webp"] = "image/webp",
+            [".svg"] = "image/svg+xml",
+            [".pdf"] = "application/pdf",
+            [".txt"] = "text/plain",
+            [".log"] = "text/plain",
+            [".md"] = "text/markdown",
+            [".csv"] = "text/csv",
+            [".html"] = "text/html",
+            [".htm"] = "text/html",
+            [".json"] = "application/json",
+            [".xml"] = "application/xml",
+            [".zip"] = "application/zip",
+            [".ics"] = "text/calendar",
+            [".doc"] = "application/msword",
+            [".docx"] = "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            [".xls"] = "application/vnd.ms-excel",
+            [".xlsx"] = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            [".ppt"] = "application/vnd.ms-powerpoint",
+            [".pptx"] = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
+        }.ToFrozenDictionary(StringComparer.OrdinalIgnoreCase);
+
     public static EmailAddress ParseSingleAddress(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw))
             return new EmailAddress(string.Empty, string.Empty);
 
-        var trimmed = raw.Trim();
-        var lt = trimmed.LastIndexOf('<');
-        var gt = trimmed.LastIndexOf('>');
+        string trimmed = raw.Trim();
+        int lt = trimmed.LastIndexOf('<');
+        int gt = trimmed.LastIndexOf('>');
         if (lt >= 0 && gt > lt)
         {
-            var name = trimmed[..lt].Trim().Trim('"');
-            var email = trimmed[(lt + 1)..gt].Trim();
+            string name = trimmed[..lt].Trim().Trim('"');
+            string email = trimmed[(lt + 1)..gt].Trim();
             return new EmailAddress(name, email);
         }
 
@@ -35,12 +65,12 @@ public static partial class ComposeHtmlHelper
 
         var result = new List<EmailAddress>();
         var current = new StringBuilder();
-        var inQuotes = false;
+        bool inQuotes = false;
 
         void Flush()
         {
-            var part = current.ToString().Trim();
-            current.Clear();
+            string part = current.ToString().Trim();
+            _ = current.Clear();
             if (part.Length == 0)
                 return;
             var addr = ParseSingleAddress(part);
@@ -48,12 +78,12 @@ public static partial class ComposeHtmlHelper
                 result.Add(addr);
         }
 
-        foreach (var ch in raw)
+        foreach (char ch in raw)
         {
             if (ch == '"')
             {
                 inQuotes = !inQuotes;
-                current.Append(ch);
+                _ = current.Append(ch);
             }
             else if (!inQuotes && ch is ',' or ';' or '\n' or '\r')
             {
@@ -61,7 +91,7 @@ public static partial class ComposeHtmlHelper
             }
             else
             {
-                current.Append(ch);
+                _ = current.Append(ch);
             }
         }
 
@@ -74,37 +104,33 @@ public static partial class ComposeHtmlHelper
         if (string.IsNullOrWhiteSpace(email))
             return false;
 
-        var trimmed = email.Trim();
+        string trimmed = email.Trim();
         if (trimmed.Any(char.IsWhiteSpace))
             return false;
 
-        var at = trimmed.IndexOf('@');
+        int at = trimmed.IndexOf('@');
         if (at <= 0 || at != trimmed.LastIndexOf('@') || at >= trimmed.Length - 1)
             return false;
 
-        var local = trimmed[..at];
-        var domain = trimmed[(at + 1)..];
+        string local = trimmed[..at];
+        string domain = trimmed[(at + 1)..];
         if (local.Length > 64 || domain.Length > 253)
             return false;
 
-        var dot = domain.LastIndexOf('.');
+        int dot = domain.LastIndexOf('.');
         return dot > 0 && dot < domain.Length - 1 && !domain.Contains("..", StringComparison.Ordinal);
     }
 
-    public static string FormatAddressList(IReadOnlyList<EmailAddress> addresses)
-    {
-        if (addresses.Count == 0)
-            return string.Empty;
-
-        return string.Join(", ", addresses
+    public static string FormatAddressList(IReadOnlyList<EmailAddress> addresses) => addresses.Count == 0
+            ? string.Empty
+            : string.Join(", ", addresses
             .Where(a => !string.IsNullOrWhiteSpace(a.Email) || !string.IsNullOrWhiteSpace(a.Name))
             .Select(FormatSingleAddress));
-    }
 
-    private static string FormatSingleAddress(EmailAddress address)
+    static string FormatSingleAddress(EmailAddress address)
     {
-        var email = address.Email.Trim();
-        var name = address.Name.Trim();
+        string email = address.Email.Trim();
+        string name = address.Name.Trim();
         if (string.IsNullOrWhiteSpace(name))
             return email;
         if (name.IndexOfAny([',', ';', '"', '<', '>']) >= 0)
@@ -112,21 +138,9 @@ public static partial class ComposeHtmlHelper
         return $"{name} <{email}>";
     }
 
-    public static bool IsFullHtmlDocument(string? input)
-    {
-        if (string.IsNullOrWhiteSpace(input))
-            return false;
+    public static bool IsFullHtmlDocument(string? input) => !string.IsNullOrWhiteSpace(input) && FullHtmlDocRegex().IsMatch(input);
 
-        return FullHtmlDocRegex().IsMatch(input);
-    }
-
-    public static bool ContainsHtmlMarkup(string? input)
-    {
-        if (string.IsNullOrWhiteSpace(input))
-            return false;
-
-        return HtmlTagRegex().IsMatch(input);
-    }
+    public static bool ContainsHtmlMarkup(string? input) => !string.IsNullOrWhiteSpace(input) && HtmlTagRegex().IsMatch(input);
 
     public static string BuildEmailHtml(
         string? richOrHtmlBody,
@@ -139,20 +153,20 @@ public static partial class ComposeHtmlHelper
         if (IsFullHtmlDocument(richOrHtmlBody))
             return richOrHtmlBody;
 
-        var normalized = richOrHtmlBody.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
-        var lines = normalized.Split('\n');
+        string normalized = richOrHtmlBody.Replace("\r\n", "\n", StringComparison.Ordinal).Replace('\r', '\n');
+        string[] lines = normalized.Split('\n');
         var sb = new StringBuilder();
-        var listKind = string.Empty; // "ul" or "ol"
+        string listKind = string.Empty; // "ul" or "ol"
         var quoteLines = new List<string>();
-        var inRawBlock = false;
-        var rawBlockTag = string.Empty;
-        var rawBlockDepth = 0;
+        bool inRawBlock = false;
+        string rawBlockTag = string.Empty;
+        int rawBlockDepth = 0;
 
         void CloseList()
         {
             if (listKind.Length > 0)
             {
-                sb.Append("</").Append(listKind).Append('>');
+                _ = sb.Append("</").Append(listKind).Append('>');
                 listKind = string.Empty;
             }
         }
@@ -162,24 +176,24 @@ public static partial class ComposeHtmlHelper
             if (quoteLines.Count == 0)
                 return;
 
-            sb.Append("<blockquote style=\"margin:8px 0;padding:6px 12px;border-left:3px solid #9ca3af;color:#4b5563;\">");
-            for (var i = 0; i < quoteLines.Count; i++)
+            _ = sb.Append("<blockquote style=\"margin:8px 0;padding:6px 12px;border-left:3px solid #9ca3af;color:#4b5563;\">");
+            for (int i = 0; i < quoteLines.Count; i++)
             {
                 if (i > 0)
-                    sb.Append("<br />");
-                sb.Append(FormatInline(quoteLines[i]));
+                    _ = sb.Append("<br />");
+                _ = sb.Append(FormatInline(quoteLines[i]));
             }
-            sb.Append("</blockquote>");
+            _ = sb.Append("</blockquote>");
             quoteLines.Clear();
         }
 
-        foreach (var rawLine in lines)
+        foreach (string rawLine in lines)
         {
-            var trimmed = rawLine.Trim();
+            string trimmed = rawLine.Trim();
 
             if (inRawBlock)
             {
-                sb.Append(rawLine).Append('\n');
+                _ = sb.Append(rawLine).Append('\n');
                 rawBlockDepth += CountTagOpenings(rawLine, rawBlockTag) - CountTagClosings(rawLine, rawBlockTag);
                 if (rawBlockDepth <= 0)
                 {
@@ -203,12 +217,12 @@ public static partial class ComposeHtmlHelper
             {
                 CloseList();
                 FlushQuote();
-                var tag = openBlockMatch.Groups[1].Value.ToLowerInvariant();
-                var balance = CountTagOpenings(rawLine, tag) - CountTagClosings(rawLine, tag);
-                sb.Append(rawLine);
+                string tag = openBlockMatch.Groups[1].Value.ToLowerInvariant();
+                int balance = CountTagOpenings(rawLine, tag) - CountTagClosings(rawLine, tag);
+                _ = sb.Append(rawLine);
                 if (balance > 0)
                 {
-                    sb.Append('\n');
+                    _ = sb.Append('\n');
                     inRawBlock = true;
                     rawBlockTag = tag;
                     rawBlockDepth = balance;
@@ -220,7 +234,7 @@ public static partial class ComposeHtmlHelper
             {
                 CloseList();
                 FlushQuote();
-                sb.Append(rawLine);
+                _ = sb.Append(rawLine);
                 continue;
             }
 
@@ -228,7 +242,7 @@ public static partial class ComposeHtmlHelper
             {
                 CloseList();
                 FlushQuote();
-                sb.Append("<hr style=\"border:none;border-top:1px solid #d1d5db;margin:12px 0;\" />");
+                _ = sb.Append("<hr style=\"border:none;border-top:1px solid #d1d5db;margin:12px 0;\" />");
                 continue;
             }
 
@@ -237,9 +251,9 @@ public static partial class ComposeHtmlHelper
             {
                 CloseList();
                 FlushQuote();
-                var level = Math.Clamp(headingMatch.Groups[1].Value.Length, 1, 6);
-                var content = headingMatch.Groups[2].Value;
-                sb.Append($"<h{level} style=\"margin:10px 0 6px;\">{FormatInline(content)}</h{level}>");
+                int level = Math.Clamp(headingMatch.Groups[1].Value.Length, 1, 6);
+                string content = headingMatch.Groups[2].Value;
+                _ = sb.Append(CultureInfo.InvariantCulture, $"<h{level} style=\"margin:10px 0 6px;\">{FormatInline(content)}</h{level}>");
                 continue;
             }
 
@@ -258,9 +272,9 @@ public static partial class ComposeHtmlHelper
                 {
                     CloseList();
                     listKind = "ul";
-                    sb.Append("<ul style=\"margin:8px 0;padding-left:20px;\">");
+                    _ = sb.Append("<ul style=\"margin:8px 0;padding-left:20px;\">");
                 }
-                sb.Append($"<li>{FormatInline(bulletMatch.Groups[1].Value)}</li>");
+                _ = sb.Append(CultureInfo.InvariantCulture, $"<li>{FormatInline(bulletMatch.Groups[1].Value)}</li>");
                 continue;
             }
 
@@ -272,26 +286,26 @@ public static partial class ComposeHtmlHelper
                 {
                     CloseList();
                     listKind = "ol";
-                    sb.Append("<ol style=\"margin:8px 0;padding-left:20px;\">");
+                    _ = sb.Append("<ol style=\"margin:8px 0;padding-left:20px;\">");
                 }
-                sb.Append($"<li>{FormatInline(orderedMatch.Groups[1].Value)}</li>");
+                _ = sb.Append(CultureInfo.InvariantCulture, $"<li>{FormatInline(orderedMatch.Groups[1].Value)}</li>");
                 continue;
             }
 
             CloseList();
             FlushQuote();
-            sb.Append($"<p style=\"margin:0 0 10px;\">{FormatInline(rawLine)}</p>");
+            _ = sb.Append(CultureInfo.InvariantCulture, $"<p style=\"margin:0 0 10px;\">{FormatInline(rawLine)}</p>");
         }
 
         CloseList();
         FlushQuote();
 
-        var safeFont = string.IsNullOrWhiteSpace(fontFamily) ? DefaultFontFamily : fontFamily.Trim();
-        var safeSize = string.IsNullOrWhiteSpace(fontSize) ? DefaultFontSize : fontSize.Trim();
+        string safeFont = string.IsNullOrWhiteSpace(fontFamily) ? DefaultFontFamily : fontFamily.Trim();
+        string safeSize = string.IsNullOrWhiteSpace(fontSize) ? DefaultFontSize : fontSize.Trim();
         return $"<div style=\"font-family:{WebUtility.HtmlEncode(safeFont)};font-size:{WebUtility.HtmlEncode(safeSize)};line-height:1.5;\">{sb}</div>";
     }
 
-    private static string FormatInline(string line)
+    static string FormatInline(string line)
     {
         if (string.IsNullOrEmpty(line))
             return string.Empty;
@@ -299,54 +313,50 @@ public static partial class ComposeHtmlHelper
         // Split around existing HTML tags so inline HTML (<strong>, <a>, <span>, <img>, etc.) stays intact
         // while plain text segments still get HTML escaping and Markdown inline formatting.
         var sb = new StringBuilder(line.Length + 32);
-        var lastIndex = 0;
+        int lastIndex = 0;
         foreach (Match tagMatch in InlineHtmlTagRegex().Matches(line))
         {
             if (tagMatch.Index > lastIndex)
-                sb.Append(FormatPlainInlineSegment(line[lastIndex..tagMatch.Index]));
-            sb.Append(tagMatch.Value);
+                _ = sb.Append(FormatPlainInlineSegment(line[lastIndex..tagMatch.Index]));
+            _ = sb.Append(tagMatch.Value);
             lastIndex = tagMatch.Index + tagMatch.Length;
         }
 
         if (lastIndex < line.Length)
-            sb.Append(FormatPlainInlineSegment(line[lastIndex..]));
+            _ = sb.Append(FormatPlainInlineSegment(line[lastIndex..]));
 
         return sb.ToString();
     }
 
-    private static string FormatPlainInlineSegment(string segment)
+    static string FormatPlainInlineSegment(string segment)
     {
         if (string.IsNullOrEmpty(segment))
             return string.Empty;
 
-        var encoded = WebUtility.HtmlEncode(segment);
+        string encoded = WebUtility.HtmlEncode(segment);
         encoded = MarkdownCodeRegex().Replace(encoded, "<code style=\"background:#f3f4f6;padding:1px 4px;border-radius:3px;font-family:monospace;\">$1</code>");
         encoded = MarkdownLinkRegex().Replace(encoded, m =>
         {
-            var label = m.Groups[1].Value;
-            var url = WebUtility.HtmlDecode(m.Groups[2].Value).Trim();
-            if (!IsSafeHref(url))
-                return m.Value;
-            return $"<a href=\"{WebUtility.HtmlEncode(url)}\" style=\"color:#1d4ed8;text-decoration:underline;\">{label}</a>";
+            string label = m.Groups[1].Value;
+            string url = WebUtility.HtmlDecode(m.Groups[2].Value).Trim();
+            return !IsSafeHref(url)
+                ? m.Value
+                : $"<a href=\"{WebUtility.HtmlEncode(url)}\" style=\"color:#1d4ed8;text-decoration:underline;\">{label}</a>";
         });
         encoded = MarkdownBoldRegex().Replace(encoded, "<strong>$1</strong>");
         encoded = MarkdownItalicRegex().Replace(encoded, "<em>$1</em>");
         return encoded;
     }
 
-    private static bool IsSafeHref(string url)
-    {
-        if (string.IsNullOrWhiteSpace(url))
-            return false;
-        return url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+    static bool IsSafeHref(string url) => !string.IsNullOrWhiteSpace(url)
+            && (url.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
                || url.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-               || url.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase);
-    }
+               || url.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase));
 
-    private static int CountTagOpenings(string line, string tag)
+    static int CountTagOpenings(string line, string tag)
     {
         var matches = Regex.Matches(line, $@"<\s*{Regex.Escape(tag)}\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-        var count = 0;
+        int count = 0;
         foreach (Match m in matches)
         {
             if (!m.Value.EndsWith("/>", StringComparison.Ordinal))
@@ -355,30 +365,30 @@ public static partial class ComposeHtmlHelper
         return count;
     }
 
-    private static int CountTagClosings(string line, string tag) =>
-        Regex.Matches(line, $@"</\s*{Regex.Escape(tag)}\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant).Count;
+    static int CountTagClosings(string line, string tag) =>
+        Regex.Count(line, $@"</\s*{Regex.Escape(tag)}\s*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     public static string HtmlToPlainText(string? html)
     {
         if (string.IsNullOrWhiteSpace(html))
             return string.Empty;
 
-        var text = html;
+        string text = html;
         // Strip non-content blocks.
         text = StripNonContentBlocksRegex().Replace(text, string.Empty);
 
         // Preserve meaningful link destinations when distinct from anchor text.
         text = AnchorTagRegex().Replace(text, m =>
         {
-            var href = WebUtility.HtmlDecode(m.Groups[1].Value).Trim();
-            var inner = StripTagsRegex().Replace(m.Groups[2].Value, string.Empty).Trim();
+            string href = WebUtility.HtmlDecode(m.Groups[1].Value).Trim();
+            string inner = StripTagsRegex().Replace(m.Groups[2].Value, string.Empty).Trim();
             if (string.IsNullOrWhiteSpace(inner))
                 return href;
-            if (string.IsNullOrWhiteSpace(href)
+            return string.IsNullOrWhiteSpace(href)
                 || string.Equals(inner, href, StringComparison.OrdinalIgnoreCase)
-                || !IsSafeHref(href))
-                return inner;
-            return $"{inner} ({href})";
+                || !IsSafeHref(href)
+                ? inner
+                : $"{inner} ({href})";
         });
 
         text = LineBreakTagRegex().Replace(text, "\n");
@@ -404,7 +414,7 @@ public static partial class ComposeHtmlHelper
         {
             if (att.IsInline && !string.IsNullOrWhiteSpace(att.ContentId) && att.Content.Length > 0)
             {
-                var mime = string.IsNullOrWhiteSpace(att.MimeType) ? "application/octet-stream" : att.MimeType.Trim();
+                string mime = string.IsNullOrWhiteSpace(att.MimeType) ? "application/octet-stream" : att.MimeType.Trim();
                 if (mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
                     && !mime.StartsWith("image/svg", StringComparison.OrdinalIgnoreCase))
                 {
@@ -413,42 +423,41 @@ public static partial class ComposeHtmlHelper
             }
         }
 
-        if (byCid.Count == 0)
-            return html;
-
-        return CidSrcAttrRegex().Replace(html, m =>
+        return byCid.Count == 0
+            ? html
+            : CidSrcAttrRegex().Replace(html, m =>
         {
-            var cid = m.Groups[2].Value.Trim().Trim('<', '>');
+            string cid = m.Groups[2].Value.Trim().Trim('<', '>');
             if (!byCid.TryGetValue(cid, out var att))
                 return m.Value;
-            var b64 = Convert.ToBase64String(att.Content);
+            string b64 = Convert.ToBase64String(att.Content);
             return $"{m.Groups[1].Value}data:{att.MimeType};base64,{b64}{m.Groups[3].Value}";
         });
     }
 
     public static string BuildHtmlTableSnippet(int rows, int cols, bool includeHeader = true)
     {
-        var rCount = Math.Clamp(rows, 1, 10);
-        var cCount = Math.Clamp(cols, 1, 8);
+        int rCount = Math.Clamp(rows, 1, 10);
+        int cCount = Math.Clamp(cols, 1, 8);
         var sb = new StringBuilder();
-        sb.AppendLine("<table style=\"border-collapse:collapse;width:100%;margin:12px 0;font-size:14px;\">");
+        _ = sb.AppendLine("<table style=\"border-collapse:collapse;width:100%;margin:12px 0;font-size:14px;\">");
         if (includeHeader)
         {
-            sb.Append("  <tr>");
-            for (var c = 1; c <= cCount; c++)
-                sb.Append($"<th style=\"border:1px solid #d1d5db;background:#f3f4f6;padding:8px;text-align:left;\">Header {c}</th>");
-            sb.AppendLine("</tr>");
+            _ = sb.Append("  <tr>");
+            for (int c = 1; c <= cCount; c++)
+                _ = sb.Append(CultureInfo.InvariantCulture, $"<th style=\"border:1px solid #d1d5db;background:#f3f4f6;padding:8px;text-align:left;\">Header {c}</th>");
+            _ = sb.AppendLine("</tr>");
         }
 
-        var bodyRows = includeHeader ? Math.Max(1, rCount - 1) : rCount;
-        for (var r = 1; r <= bodyRows; r++)
+        int bodyRows = includeHeader ? Math.Max(1, rCount - 1) : rCount;
+        for (int r = 1; r <= bodyRows; r++)
         {
-            sb.Append("  <tr>");
-            for (var c = 1; c <= cCount; c++)
-                sb.Append($"<td style=\"border:1px solid #d1d5db;padding:8px;\">Row {r}, Col {c}</td>");
-            sb.AppendLine("</tr>");
+            _ = sb.Append("  <tr>");
+            for (int c = 1; c <= cCount; c++)
+                _ = sb.Append(CultureInfo.InvariantCulture, $"<td style=\"border:1px solid #d1d5db;padding:8px;\">Row {r}, Col {c}</td>");
+            _ = sb.AppendLine("</tr>");
         }
-        sb.Append("</table>");
+        _ = sb.Append("</table>");
         return sb.ToString();
     }
 
@@ -458,10 +467,10 @@ public static partial class ComposeHtmlHelper
         string bgColor = "#2563eb",
         string textColor = "#ffffff")
     {
-        var safeLabel = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(label) ? "Click here" : label.Trim());
-        var safeUrl = IsSafeHref(url) ? url.Trim() : "https://example.org";
-        var safeBg = SanitizeCssColor(bgColor, "#2563eb");
-        var safeText = SanitizeCssColor(textColor, "#ffffff");
+        string safeLabel = WebUtility.HtmlEncode(string.IsNullOrWhiteSpace(label) ? "Click here" : label.Trim());
+        string safeUrl = IsSafeHref(url) ? url.Trim() : "https://example.org";
+        string safeBg = SanitizeCssColor(bgColor, "#2563eb");
+        string safeText = SanitizeCssColor(textColor, "#ffffff");
         return $"<p style=\"margin:14px 0;\"><a href=\"{WebUtility.HtmlEncode(safeUrl)}\" style=\"display:inline-block;padding:10px 20px;background-color:{safeBg};color:{safeText};text-decoration:none;border-radius:6px;font-weight:600;\">{safeLabel}</a></p>";
     }
 
@@ -469,7 +478,7 @@ public static partial class ComposeHtmlHelper
     {
         if (string.IsNullOrWhiteSpace(color))
             return fallback;
-        var trimmed = color.Trim();
+        string trimmed = color.Trim();
         return CssColorRegex().IsMatch(trimmed) ? trimmed : fallback;
     }
 
@@ -482,14 +491,14 @@ public static partial class ComposeHtmlHelper
         string placeholder)
     {
         text ??= string.Empty;
-        var start = Math.Clamp(Math.Min(selStart, selEnd), 0, text.Length);
-        var end = Math.Clamp(Math.Max(selStart, selEnd), start, text.Length);
-        var selected = text[start..end];
-        var inner = selected.Length > 0 ? selected : placeholder;
-        var replacement = $"{prefix}{inner}{suffix}";
-        var updated = string.Concat(text.AsSpan(0, start), replacement, text.AsSpan(end));
-        var newStart = start + prefix.Length;
-        var newEnd = newStart + inner.Length;
+        int start = Math.Clamp(Math.Min(selStart, selEnd), 0, text.Length);
+        int end = Math.Clamp(Math.Max(selStart, selEnd), start, text.Length);
+        string selected = text[start..end];
+        string inner = selected.Length > 0 ? selected : placeholder;
+        string replacement = $"{prefix}{inner}{suffix}";
+        string updated = string.Concat(text.AsSpan(0, start), replacement, text.AsSpan(end));
+        int newStart = start + prefix.Length;
+        int newEnd = newStart + inner.Length;
         return (updated, newStart, newEnd);
     }
 
@@ -501,67 +510,62 @@ public static partial class ComposeHtmlHelper
         string? listTag = null)
     {
         text ??= string.Empty;
-        var start = Math.Clamp(Math.Min(selStart, selEnd), 0, text.Length);
-        var end = Math.Clamp(Math.Max(selStart, selEnd), start, text.Length);
-        var selected = start == end ? "Item" : text[start..end];
-        var lines = selected.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
+        int start = Math.Clamp(Math.Min(selStart, selEnd), 0, text.Length);
+        int end = Math.Clamp(Math.Max(selStart, selEnd), start, text.Length);
+        string selected = start == end ? "Item" : text[start..end];
+        string[] lines = selected.Replace("\r\n", "\n", StringComparison.Ordinal).Split('\n');
         var sb = new StringBuilder();
         if (!string.IsNullOrWhiteSpace(listTag))
-            sb.Append($"<{listTag}>\n");
-        foreach (var line in lines)
+            _ = sb.Append(CultureInfo.InvariantCulture, $"<{listTag}>\n");
+        foreach (string line in lines)
         {
-            var trimmed = line.Trim();
+            string trimmed = line.Trim();
             if (trimmed.Length == 0)
                 continue;
-            sb.Append($"  <{itemTag}>{trimmed}</{itemTag}>\n");
+            _ = sb.Append(CultureInfo.InvariantCulture, $"  <{itemTag}>{trimmed}</{itemTag}>\n");
         }
         if (!string.IsNullOrWhiteSpace(listTag))
-            sb.Append($"</{listTag}>");
+            _ = sb.Append(CultureInfo.InvariantCulture, $"</{listTag}>");
 
-        var snippet = sb.ToString().TrimEnd('\n');
-        var updated = string.Concat(text.AsSpan(0, start), snippet, text.AsSpan(end));
+        string snippet = sb.ToString().TrimEnd('\n');
+        string updated = string.Concat(text.AsSpan(0, start), snippet, text.AsSpan(end));
         return (updated, start, start + snippet.Length);
     }
 
-    public static string StripHtmlTags(string? input)
-    {
-        if (string.IsNullOrEmpty(input))
-            return string.Empty;
-        return WebUtility.HtmlDecode(StripTagsRegex().Replace(input, string.Empty));
-    }
+    public static string StripHtmlTags(string? input) => string.IsNullOrEmpty(input) ? string.Empty : WebUtility.HtmlDecode(StripTagsRegex().Replace(input, string.Empty));
 
     public static UiComposeRequest BuildReplyRequest(UiMessageView target, bool replyAll, string? selfEmail = null)
     {
         ArgumentNullException.ThrowIfNull(target);
-        var subject = EnsureSubjectPrefix(target.Subject, "Re:");
+        string subject = EnsureSubjectPrefix(target.Subject, "Re:");
         var toList = new List<EmailAddress> { target.From };
         var ccList = new List<EmailAddress>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         if (!string.IsNullOrWhiteSpace(target.From.Email))
-            seen.Add(target.From.Email.Trim());
+            _ = seen.Add(target.From.Email.Trim());
         if (!string.IsNullOrWhiteSpace(selfEmail))
-            seen.Add(selfEmail.Trim());
+            _ = seen.Add(selfEmail.Trim());
 
         if (replyAll)
         {
             foreach (var recipient in target.To.Concat(target.Cc))
             {
-                var email = recipient.Email.Trim();
+                string email = recipient.Email.Trim();
                 if (string.IsNullOrWhiteSpace(email) || !seen.Add(email))
                     continue;
                 ccList.Add(recipient);
             }
         }
 
-        var dateText = target.Date.ToLocalTime().ToString("f");
-        var senderText = WebUtility.HtmlEncode(target.From.Formatted);
-        var quotedHtml = !string.IsNullOrWhiteSpace(target.SanitizedHtml)
+        string dateText = target.Date.ToLocalTime().ToString("f", CultureInfo.InvariantCulture);
+        string senderText = WebUtility.HtmlEncode(target.From.Formatted);
+        string quotedHtml = !string.IsNullOrWhiteSpace(target.SanitizedHtml)
             ? target.SanitizedHtml
             : WebUtility.HtmlEncode(target.BodyText).Replace("\n", "<br />", StringComparison.Ordinal);
 
-        var bodyHtml = $"<p></p>\n<p style=\"color:#6b7280;font-size:12px;margin:16px 0 6px;\">On {WebUtility.HtmlEncode(dateText)}, {senderText} wrote:</p>\n<blockquote style=\"margin:0;padding:8px 12px;border-left:3px solid #9ca3af;color:#4b5563;\">\n{quotedHtml}\n</blockquote>";
-        var bodyText = $"\n\nOn {dateText}, {target.From.Formatted} wrote:\n> {target.BodyText.Replace("\n", "\n> ", StringComparison.Ordinal)}";
+        string bodyHtml = $"<p></p>\n<p style=\"color:#6b7280;font-size:12px;margin:16px 0 6px;\">On {WebUtility.HtmlEncode(dateText)}, {senderText} wrote:</p>\n<blockquote style=\"margin:0;padding:8px 12px;border-left:3px solid #9ca3af;color:#4b5563;\">\n{quotedHtml}\n</blockquote>";
+        string bodyText = $"\n\nOn {dateText}, {target.From.Formatted} wrote:\n> {target.BodyText.Replace("\n", "\n> ", StringComparison.Ordinal)}";
 
         return new UiComposeRequest(
             Kind: replyAll ? "reply_all" : "reply",
@@ -579,13 +583,13 @@ public static partial class ComposeHtmlHelper
     public static UiComposeRequest BuildForwardRequest(UiMessageView target)
     {
         ArgumentNullException.ThrowIfNull(target);
-        var subject = EnsureSubjectPrefix(target.Subject, "Fwd:");
-        var dateText = target.Date.ToLocalTime().ToString("f");
-        var quotedHtml = !string.IsNullOrWhiteSpace(target.SanitizedHtml)
+        string subject = EnsureSubjectPrefix(target.Subject, "Fwd:");
+        string dateText = target.Date.ToLocalTime().ToString("f", CultureInfo.InvariantCulture);
+        string quotedHtml = !string.IsNullOrWhiteSpace(target.SanitizedHtml)
             ? target.SanitizedHtml
             : WebUtility.HtmlEncode(target.BodyText).Replace("\n", "<br />", StringComparison.Ordinal);
 
-        var headerHtml = $"""
+        string headerHtml = $"""
             <p></p>
             <div style="margin:16px 0 8px;padding-top:10px;border-top:1px solid #d1d5db;color:#4b5563;font-size:12px;">
               <strong>---------- Forwarded message ---------</strong><br />
@@ -597,7 +601,7 @@ public static partial class ComposeHtmlHelper
             <div>{quotedHtml}</div>
             """;
 
-        var headerText = $"\n\n---------- Forwarded message ---------\nFrom: {target.From.Formatted}\nDate: {dateText}\nSubject: {target.Subject}\nTo: {FormatAddressList(target.To)}\n\n{target.BodyText}";
+        string headerText = $"\n\n---------- Forwarded message ---------\nFrom: {target.From.Formatted}\nDate: {dateText}\nSubject: {target.Subject}\nTo: {FormatAddressList(target.To)}\n\n{target.BodyText}";
 
         return new UiComposeRequest(
             Kind: "forward",
@@ -610,10 +614,10 @@ public static partial class ComposeHtmlHelper
 
     public static string EnsureSubjectPrefix(string? subject, string prefix)
     {
-        var trimmed = (subject ?? string.Empty).Trim();
-        if (trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
-            return trimmed;
-        return string.IsNullOrEmpty(trimmed) ? prefix : $"{prefix} {trimmed}";
+        string trimmed = (subject ?? string.Empty).Trim();
+        return trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)
+            ? trimmed
+            : string.IsNullOrEmpty(trimmed) ? prefix : $"{prefix} {trimmed}";
     }
 
     public static bool TryParseMailtoUri(string? uri, out UiComposeRequest? request)
@@ -622,23 +626,23 @@ public static partial class ComposeHtmlHelper
         if (string.IsNullOrWhiteSpace(uri) || !uri.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase))
             return false;
 
-        var remainder = uri["mailto:".Length..];
-        var qIdx = remainder.IndexOf('?');
-        var toPart = Uri.UnescapeDataString(qIdx >= 0 ? remainder[..qIdx] : remainder).Trim();
-        var cc = string.Empty;
-        var bcc = string.Empty;
-        var subject = string.Empty;
-        var body = string.Empty;
+        string remainder = uri["mailto:".Length..];
+        int qIdx = remainder.IndexOf('?');
+        string toPart = Uri.UnescapeDataString(qIdx >= 0 ? remainder[..qIdx] : remainder).Trim();
+        string cc = string.Empty;
+        string bcc = string.Empty;
+        string subject = string.Empty;
+        string body = string.Empty;
 
         if (qIdx >= 0 && qIdx + 1 < remainder.Length)
         {
-            foreach (var pair in remainder[(qIdx + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries))
+            foreach (string pair in remainder[(qIdx + 1)..].Split('&', StringSplitOptions.RemoveEmptyEntries))
             {
-                var eq = pair.IndexOf('=');
+                int eq = pair.IndexOf('=');
                 if (eq <= 0)
                     continue;
-                var k = Uri.UnescapeDataString(pair[..eq]).Trim().ToLowerInvariant();
-                var v = Uri.UnescapeDataString(pair[(eq + 1)..].Replace('+', ' '));
+                string k = Uri.UnescapeDataString(pair[..eq]).Trim().ToLowerInvariant();
+                string v = Uri.UnescapeDataString(pair[(eq + 1)..].Replace('+', ' '));
                 switch (k)
                 {
                     case "to":
@@ -655,6 +659,8 @@ public static partial class ComposeHtmlHelper
                         break;
                     case "body":
                         body = v;
+                        break;
+                    default:
                         break;
                 }
             }
@@ -674,7 +680,7 @@ public static partial class ComposeHtmlHelper
     {
         if (attachmentCount > 0)
             return false;
-        var combined = $"{subject}\n{bodyText}";
+        string combined = $"{subject}\n{bodyText}";
         return AttachmentHintRegex().IsMatch(combined);
     }
 
@@ -682,46 +688,21 @@ public static partial class ComposeHtmlHelper
     {
         if (string.IsNullOrWhiteSpace(text))
             return string.Empty;
-        var collapsed = WhitespaceRegex().Replace(text, " ").Trim();
+        string collapsed = WhitespaceRegex().Replace(text, " ").Trim();
         return collapsed.Length <= maxChars ? collapsed : collapsed[..maxChars].TrimEnd() + "…";
     }
 
     public static string InferMimeType(string? filename)
     {
-        var ext = Path.GetExtension(filename ?? string.Empty).ToLowerInvariant();
-        return ext switch
-        {
-            ".png" => "image/png",
-            ".jpg" or ".jpeg" => "image/jpeg",
-            ".gif" => "image/gif",
-            ".webp" => "image/webp",
-            ".svg" => "image/svg+xml",
-            ".pdf" => "application/pdf",
-            ".txt" or ".log" => "text/plain",
-            ".md" => "text/markdown",
-            ".csv" => "text/csv",
-            ".html" or ".htm" => "text/html",
-            ".json" => "application/json",
-            ".xml" => "application/xml",
-            ".zip" => "application/zip",
-            ".ics" => "text/calendar",
-            ".doc" => "application/msword",
-            ".docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
-            ".xls" => "application/vnd.ms-excel",
-            ".xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            ".ppt" => "application/vnd.ms-powerpoint",
-            ".pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation",
-            _ => "application/octet-stream"
-        };
+        string ext = Path.GetExtension(filename ?? string.Empty);
+        return MimeTypesByExtension.GetValueOrDefault(ext, "application/octet-stream");
     }
 
     public static string FormatFileSize(long bytes)
     {
         if (bytes < 1024)
             return $"{bytes} B";
-        if (bytes < 1024 * 1024)
-            return $"{bytes / 1024.0:0.0} KB";
-        return $"{bytes / (1024.0 * 1024.0):0.0} MB";
+        return bytes < 1024 * 1024 ? $"{bytes / 1024.0:0.0} KB" : $"{bytes / (1024.0 * 1024.0):0.0} MB";
     }
 
     [GeneratedRegex(@"^\s*(?:<!doctype\s+html|<\s*html\b|<\s*head\b|<\s*body\b)|<\s*style\b", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]

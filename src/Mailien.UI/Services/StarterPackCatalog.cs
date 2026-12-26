@@ -1,4 +1,3 @@
-using System.Reflection;
 using System.Text;
 using System.Text.RegularExpressions;
 using Mailien.Specs;
@@ -7,7 +6,7 @@ namespace Mailien.UI.Services;
 
 public sealed partial class StarterPackCatalog
 {
-    private static readonly string[] CanonicalOrder =
+    static readonly string[] CanonicalOrder =
     [
         "classic-omamail",
         "auto-label-inbox",
@@ -19,10 +18,10 @@ public sealed partial class StarterPackCatalog
     [GeneratedRegex(@"^[a-z0-9][a-z0-9-]{1,62}$", RegexOptions.CultureInvariant)]
     private static partial Regex ValidSlugRegex();
 
-    private readonly Lock _gate = new();
-    private readonly HashSet<string> _builtInSlugs;
-    private readonly Dictionary<string, StarterPackInfo> _bySlug;
-    private List<StarterPackInfo> _packs;
+    readonly Lock gate = new();
+    readonly HashSet<string> builtInSlugs;
+    readonly Dictionary<string, StarterPackInfo> bySlug;
+    List<StarterPackInfo> packs;
 
     public string? UserPacksDirectory { get; }
 
@@ -45,24 +44,24 @@ public sealed partial class StarterPackCatalog
         UserPacksDirectory = string.IsNullOrWhiteSpace(userPacksDirectory) ? null : userPacksDirectory.Trim();
 
         var list = packs.ToList();
-        _builtInSlugs = list
+        builtInSlugs = list
             .Where(p => !p.IsCustom)
             .Select(p => p.Slug)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        _bySlug = new Dictionary<string, StarterPackInfo>(StringComparer.OrdinalIgnoreCase);
+        bySlug = [with(StringComparer.OrdinalIgnoreCase)];
         foreach (var p in list)
-            _bySlug[p.Slug] = p;
+            bySlug[p.Slug] = p;
 
-        _packs = SortPacks(_bySlug.Values);
+        this.packs = SortPacks(bySlug.Values);
     }
 
     public IReadOnlyList<StarterPackInfo> Packs
     {
         get
         {
-            lock (_gate)
-                return _packs.ToList();
+            lock (gate)
+                return [.. packs];
         }
     }
 
@@ -70,11 +69,11 @@ public sealed partial class StarterPackCatalog
     {
         get
         {
-            lock (_gate)
+            lock (gate)
             {
-                return _bySlug.TryGetValue("classic-omamail", out var pack)
+                return bySlug.TryGetValue("classic-omamail", out var pack)
                     ? pack
-                    : _packs[0];
+                    : packs[0];
             }
         }
     }
@@ -83,8 +82,8 @@ public sealed partial class StarterPackCatalog
     {
         if (string.IsNullOrWhiteSpace(slug))
             return false;
-        lock (_gate)
-            return _builtInSlugs.Contains(slug.Trim());
+        lock (gate)
+            return builtInSlugs.Contains(slug.Trim());
     }
 
     public bool TryGet(string? slug, out StarterPackInfo? pack)
@@ -94,8 +93,8 @@ public sealed partial class StarterPackCatalog
             pack = null;
             return false;
         }
-        lock (_gate)
-            return _bySlug.TryGetValue(slug.Trim(), out pack);
+        lock (gate)
+            return bySlug.TryGetValue(slug.Trim(), out pack);
     }
 
     public static string Slugify(string? raw)
@@ -104,22 +103,22 @@ public sealed partial class StarterPackCatalog
             return string.Empty;
 
         var sb = new StringBuilder(raw.Length);
-        var lastWasDash = false;
-        foreach (var ch in raw.Trim().ToLowerInvariant())
+        bool lastWasDash = false;
+        foreach (char ch in raw.Trim().ToLowerInvariant())
         {
             if (char.IsAsciiLetterOrDigit(ch))
             {
-                sb.Append(ch);
+                _ = sb.Append(ch);
                 lastWasDash = false;
             }
             else if ((char.IsWhiteSpace(ch) || ch is '-' or '_' or '/' or '.') && sb.Length > 0 && !lastWasDash)
             {
-                sb.Append('-');
+                _ = sb.Append('-');
                 lastWasDash = true;
             }
         }
 
-        var slug = sb.ToString().Trim('-');
+        string slug = sb.ToString().Trim('-');
         if (slug.Length > 63)
             slug = slug[..63].TrimEnd('-');
         return slug;
@@ -135,11 +134,11 @@ public sealed partial class StarterPackCatalog
         if (string.IsNullOrWhiteSpace(specYaml))
             return (false, "Workspace spec YAML is empty.", null);
 
-        var trimmedName = (name ?? string.Empty).Trim();
+        string trimmedName = (name ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(trimmedName))
             return (false, "Pack name is required.", null);
 
-        var effectiveSlug = string.IsNullOrWhiteSpace(slug)
+        string effectiveSlug = string.IsNullOrWhiteSpace(slug)
             ? Slugify(trimmedName)
             : Slugify(slug);
 
@@ -180,18 +179,18 @@ public sealed partial class StarterPackCatalog
         var validation = WorkspaceSpecValidator.Validate(spec);
         if (!validation.IsValid)
         {
-            var errMsg = string.Join("; ", validation.Errors.Select(e => $"{e.Code} ({e.Path}): {e.Message}"));
+            string errMsg = string.Join("; ", validation.Errors.Select(e => $"{e.Code} ({e.Path}): {e.Message}"));
             return (false, errMsg, null);
         }
 
-        var canonicalYaml = WorkspaceSpecCodec.SerializeYaml(spec);
+        string canonicalYaml = WorkspaceSpecCodec.SerializeYaml(spec);
         if (!string.IsNullOrWhiteSpace(UserPacksDirectory))
         {
             try
             {
-                Directory.CreateDirectory(UserPacksDirectory);
-                var filePath = GetCustomPackFilePath(UserPacksDirectory, effectiveSlug);
-                var tmpPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+                _ = Directory.CreateDirectory(UserPacksDirectory);
+                string filePath = GetCustomPackFilePath(UserPacksDirectory, effectiveSlug);
+                string tmpPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
                 File.WriteAllText(tmpPath, canonicalYaml, Encoding.UTF8);
                 File.Move(tmpPath, filePath, overwrite: true);
             }
@@ -206,14 +205,14 @@ public sealed partial class StarterPackCatalog
             Name: spec.Metadata.Name,
             Description: spec.Metadata.Description,
             Version: spec.Metadata.Version,
-            Tags: spec.Metadata.Tags.ToList(),
+            Tags: [.. spec.Metadata.Tags],
             SpecYaml: canonicalYaml,
             IsCustom: true);
 
-        lock (_gate)
+        lock (gate)
         {
-            _bySlug[effectiveSlug] = packInfo;
-            _packs = SortPacks(_bySlug.Values);
+            bySlug[effectiveSlug] = packInfo;
+            packs = SortPacks(bySlug.Values);
         }
 
         CatalogChanged?.Invoke();
@@ -225,22 +224,22 @@ public sealed partial class StarterPackCatalog
         if (string.IsNullOrWhiteSpace(slug))
             return false;
 
-        var normalized = slug.Trim();
-        lock (_gate)
+        string normalized = slug.Trim();
+        lock (gate)
         {
-            if (_builtInSlugs.Contains(normalized))
+            if (builtInSlugs.Contains(normalized))
                 return false;
-            if (!_bySlug.TryGetValue(normalized, out var existing) || !existing.IsCustom)
+            if (!bySlug.TryGetValue(normalized, out var existing) || !existing.IsCustom)
                 return false;
-            _bySlug.Remove(normalized);
-            _packs = SortPacks(_bySlug.Values);
+            _ = bySlug.Remove(normalized);
+            packs = SortPacks(bySlug.Values);
         }
 
         if (!string.IsNullOrWhiteSpace(UserPacksDirectory) && ValidSlugRegex().IsMatch(normalized))
         {
             try
             {
-                var filePath = GetCustomPackFilePath(UserPacksDirectory, normalized);
+                string filePath = GetCustomPackFilePath(UserPacksDirectory, normalized);
                 if (File.Exists(filePath))
                     File.Delete(filePath);
             }
@@ -260,34 +259,33 @@ public sealed partial class StarterPackCatalog
             return new StarterPackCatalog();
 
         var loaded = new List<StarterPackInfo>();
-        foreach (var path in Directory.GetFiles(packsDirectory, "*.mailien.yaml").OrderBy(p => p, StringComparer.Ordinal))
+        foreach (string? path in Directory.GetFiles(packsDirectory, "*.mailien.yaml").OrderBy(p => p, StringComparer.Ordinal))
         {
-            var yaml = File.ReadAllText(path);
+            string yaml = File.ReadAllText(path);
             loaded.Add(ParsePackInfo(yaml, Path.GetFileName(path), isCustom: false));
         }
         return loaded.Count > 0 ? new StarterPackCatalog(loaded) : new StarterPackCatalog();
     }
 
-    private static string GetCustomPackFilePath(string directory, string slug)
+    static string GetCustomPackFilePath(string directory, string slug)
     {
-        var fileName = $"{slug}.mailien.yaml";
-        if (!string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal))
-            throw new ArgumentException("Invalid pack slug.", nameof(slug));
-        return Path.Combine(directory, fileName);
+        string fileName = $"{slug}.mailien.yaml";
+        return !string.Equals(Path.GetFileName(fileName), fileName, StringComparison.Ordinal)
+            ? throw new ArgumentException("Invalid pack slug.", nameof(slug))
+            : Path.Combine(directory, fileName);
     }
 
-    private static List<StarterPackInfo> SortPacks(IEnumerable<StarterPackInfo> packs) =>
-        packs
+    static List<StarterPackInfo> SortPacks(IEnumerable<StarterPackInfo> packs) =>
+        [.. packs
             .OrderBy(p => p.IsCustom ? 0 : 1)
             .ThenBy(p =>
             {
-                var idx = Array.IndexOf(CanonicalOrder, p.Slug);
+                int idx = Array.IndexOf(CanonicalOrder, p.Slug);
                 return idx >= 0 ? idx : int.MaxValue;
             })
-            .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            .ThenBy(p => p.Name, StringComparer.OrdinalIgnoreCase)];
 
-    private static List<StarterPackInfo> LoadEmbeddedAndUserPacks(string? userPacksDirectory)
+    static List<StarterPackInfo> LoadEmbeddedAndUserPacks(string? userPacksDirectory)
     {
         var results = LoadEmbeddedPacks();
         var builtInSlugs = results.Select(p => p.Slug).ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -295,11 +293,11 @@ public sealed partial class StarterPackCatalog
         if (string.IsNullOrWhiteSpace(userPacksDirectory) || !Directory.Exists(userPacksDirectory))
             return results;
 
-        foreach (var path in Directory.GetFiles(userPacksDirectory, "*.mailien.yaml").OrderBy(p => p, StringComparer.Ordinal))
+        foreach (string? path in Directory.GetFiles(userPacksDirectory, "*.mailien.yaml").OrderBy(p => p, StringComparer.Ordinal))
         {
             try
             {
-                var yaml = File.ReadAllText(path);
+                string yaml = File.ReadAllText(path);
                 var info = ParsePackInfo(yaml, Path.GetFileName(path), isCustom: true);
                 if (builtInSlugs.Contains(info.Slug))
                     continue;
@@ -317,12 +315,12 @@ public sealed partial class StarterPackCatalog
         return results;
     }
 
-    private static List<StarterPackInfo> LoadEmbeddedPacks()
+    static List<StarterPackInfo> LoadEmbeddedPacks()
     {
         var asm = typeof(StarterPackCatalog).Assembly;
         var results = new List<StarterPackInfo>();
 
-        foreach (var resourceName in asm.GetManifestResourceNames()
+        foreach (string? resourceName in asm.GetManifestResourceNames()
                      .Where(n => n.StartsWith("Mailien.UI.Packs.", StringComparison.Ordinal) &&
                                  n.EndsWith(".mailien.yaml", StringComparison.Ordinal))
                      .OrderBy(n => n, StringComparer.Ordinal))
@@ -332,28 +330,25 @@ public sealed partial class StarterPackCatalog
                 continue;
 
             using var reader = new StreamReader(stream);
-            var yaml = reader.ReadToEnd();
+            string yaml = reader.ReadToEnd();
             results.Add(ParsePackInfo(yaml, resourceName, isCustom: false));
         }
 
-        if (results.Count == 0)
-            throw new InvalidOperationException("No embedded Mailien starter packs found in Mailien.UI.");
-
-        return results;
+        return results.Count == 0 ? throw new InvalidOperationException("No embedded Mailien starter packs found in Mailien.UI.") : results;
     }
 
-    private static StarterPackInfo ParsePackInfo(string yaml, string sourceName, bool isCustom)
+    static StarterPackInfo ParsePackInfo(string yaml, string sourceName, bool isCustom)
     {
         var spec = WorkspaceSpecCodec.DeserializeYaml(yaml);
-        var fallbackSlug = Path.GetFileNameWithoutExtension(Path.GetFileNameWithoutExtension(sourceName));
-        var slug = string.IsNullOrWhiteSpace(spec.Metadata.Slug) ? fallbackSlug : spec.Metadata.Slug!;
-        var name = string.IsNullOrWhiteSpace(spec.Metadata.Name) ? slug : spec.Metadata.Name;
+        string fallbackSlug = Path.GetFileNameWithoutExtension(Path.GetFileNameWithoutExtension(sourceName));
+        string slug = string.IsNullOrWhiteSpace(spec.Metadata.Slug) ? fallbackSlug : spec.Metadata.Slug;
+        string name = string.IsNullOrWhiteSpace(spec.Metadata.Name) ? slug : spec.Metadata.Name;
         return new StarterPackInfo(
             Slug: slug,
             Name: name,
             Description: spec.Metadata.Description,
             Version: spec.Metadata.Version,
-            Tags: spec.Metadata.Tags.ToList(),
+            Tags: [.. spec.Metadata.Tags],
             SpecYaml: yaml,
             IsCustom: isCustom);
     }

@@ -13,10 +13,10 @@ public static class MailienAppIcon
 {
     public const string ResourceName = "Mailien.Desktop.Assets.mailien-icon.png";
 
-    private static readonly Lazy<byte[]?> IconBytes = new(LoadEmbeddedBytes);
-    private static readonly Lazy<ImageSource?> CachedTopbarSource = new(() =>
+    static readonly Lazy<byte[]?> IconBytes = new(LoadEmbeddedBytes);
+    static readonly Lazy<ImageSource?> CachedTopbarSource = new(() =>
     {
-        var bytes = IconBytes.Value;
+        byte[]? bytes = IconBytes.Value;
         return bytes is { Length: > 0 } ? ImageSource.FromBytes(bytes, "mailien-app-icon") : null;
     });
 
@@ -24,7 +24,7 @@ public static class MailienAppIcon
 
     public static Bitmap? LoadWindowBitmap()
     {
-        var bytes = IconBytes.Value;
+        byte[]? bytes = IconBytes.Value;
         if (bytes is not { Length: > 0 })
             return null;
 
@@ -38,7 +38,7 @@ public static class MailienAppIcon
         }
     }
 
-    private static byte[]? LoadEmbeddedBytes()
+    static byte[]? LoadEmbeddedBytes()
     {
         using var stream = typeof(MailienAppIcon).Assembly.GetManifestResourceStream(ResourceName);
         if (stream is null)
@@ -54,10 +54,9 @@ public sealed class MailienBrandIcon : Component
     protected override Node Build()
     {
         var src = MailienAppIcon.TopbarImageSource;
-        if (src is null)
-            return new Div();
-
-        return new Image
+        return src is null
+            ? new Div()
+            : new Image
         {
             Source = src,
             Alt = "Mailien",
@@ -66,19 +65,11 @@ public sealed class MailienBrandIcon : Component
     }
 }
 
-public sealed class MailienAwAuiApp : Application
+public sealed class MailienAwAuiApp(MailienAwAuiHost host) : Application
 {
-    private readonly MailienAwAuiHost _host;
+    readonly MailienAwAuiHost host = host;
 
-    public MailienAwAuiApp(MailienAwAuiHost host)
-    {
-        _host = host;
-    }
-
-    public override void Initialize()
-    {
-        ShadcnTheme.Register();
-    }
+    public override void Initialize() => ShadcnTheme.Register();
 
     public override void OnFrameworkInitializationCompleted()
     {
@@ -88,18 +79,20 @@ public sealed class MailienAwAuiApp : Application
                 desktop.ShutdownMode = ShutdownMode.OnMainWindowClose;
                 desktop.MainWindow = new Window(new WindowOptions
                 {
-                    Title = _host.Options.Demo ? "Mailien — AwAUI (Demo)" : "Mailien — AwAUI",
+                    Title = this.host.Options.Demo ? "Mailien — AwAUI (Demo)" : "Mailien — AwAUI",
                     AppId = "mailien",
                     Icon = MailienAppIcon.LoadWindowBitmap(),
-                    Size = new global::AwAUI.Size(1340, 860)
+                    Size = new AwAUI.Size(1340, 860)
                 })
                 {
-                    Content = Context.Provide(_host, new MailienShell())
+                    Content = Context.Provide(this.host, new MailienShell())
                 };
                 break;
 
             case SingleViewApplicationLifetime singleView:
-                singleView.MainView = Context.Provide(_host, new MailienShell());
+                singleView.MainView = Context.Provide(this.host, new MailienShell());
+                break;
+            default:
                 break;
         }
     }

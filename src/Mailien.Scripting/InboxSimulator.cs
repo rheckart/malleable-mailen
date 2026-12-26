@@ -23,14 +23,9 @@ public sealed record SimulationReport(
     IReadOnlyList<ScriptDiagnostic> RuntimeErrors,
     double ElapsedMs);
 
-public sealed class InboxSimulator
+public sealed class InboxSimulator(RoslynScriptCompiler? compiler = null)
 {
-    private readonly RoslynScriptCompiler _compiler;
-
-    public InboxSimulator(RoslynScriptCompiler? compiler = null)
-    {
-        _compiler = compiler ?? new RoslynScriptCompiler();
-    }
+    readonly RoslynScriptCompiler compiler = compiler ?? new RoslynScriptCompiler();
 
     public SimulationReport Simulate(
         WorkspaceSpec spec,
@@ -52,7 +47,7 @@ public sealed class InboxSimulator
                 CompiledScript<IMailienCompiledRule>? compiled = null;
                 if (!string.IsNullOrWhiteSpace(rule.Script))
                 {
-                    var res = _compiler.CompileRule(rule.Script);
+                    var res = this.compiler.CompileRule(rule.Script);
                     if (!res.Success)
                     {
                         runtimeErrors.AddRange(res.Diagnostics.Select(d => d with { Message = $"[rule:{rule.Id}] {d.Message}" }));
@@ -68,7 +63,7 @@ public sealed class InboxSimulator
                 CompiledScript<IMailienCompiledExtractor>? compiled = null;
                 if (!string.IsNullOrWhiteSpace(lens.ExtractorScript))
                 {
-                    var res = _compiler.CompileExtractor(lens.ExtractorScript);
+                    var res = this.compiler.CompileExtractor(lens.ExtractorScript);
                     if (!res.Success)
                     {
                         runtimeErrors.AddRange(res.Diagnostics.Select(d => d with { Message = $"[lens:{lens.Id}] {d.Message}" }));

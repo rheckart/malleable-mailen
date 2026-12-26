@@ -17,11 +17,12 @@ public static partial class WorkspaceSpecValidator
     [GeneratedRegex(@"^[a-z0-9][a-z0-9-]{1,62}$", RegexOptions.CultureInvariant)]
     private static partial Regex SlugRegex();
 
-    private static readonly HashSet<string> ValidDays = new(StringComparer.OrdinalIgnoreCase)
-    {
+    static readonly HashSet<string> ValidDays =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "sunday", "monday", "tuesday", "wednesday", "thursday", "friday", "saturday",
         "sun", "mon", "tue", "wed", "thu", "fri", "sat"
-    };
+    ];
 
     public static SpecValidationResult Validate(WorkspaceSpec spec)
     {
@@ -55,7 +56,7 @@ public static partial class WorkspaceSpecValidator
             for (int i = 0; i < spec.Perspectives.Count; i++)
             {
                 var p = spec.Perspectives[i];
-                var basePath = $"perspectives[{i}]";
+                string basePath = $"perspectives[{i}]";
                 if (string.IsNullOrWhiteSpace(p.Id))
                     errors.Add(new("MLNSPEC011", $"{basePath}.id", "Perspective id is required."));
                 else if (!seenPerspectiveIds.Add(p.Id))
@@ -75,7 +76,7 @@ public static partial class WorkspaceSpecValidator
         for (int i = 0; i < spec.Rules.Count; i++)
         {
             var r = spec.Rules[i];
-            var basePath = $"rules[{i}]";
+            string basePath = $"rules[{i}]";
             if (string.IsNullOrWhiteSpace(r.Id))
                 errors.Add(new("MLNSPEC020", $"{basePath}.id", "Rule id is required."));
             else if (!seenRuleIds.Add(r.Id))
@@ -115,7 +116,7 @@ public static partial class WorkspaceSpecValidator
         for (int i = 0; i < spec.Lenses.Count; i++)
         {
             var lens = spec.Lenses[i];
-            var basePath = $"lenses[{i}]";
+            string basePath = $"lenses[{i}]";
             if (string.IsNullOrWhiteSpace(lens.Id))
                 errors.Add(new("MLNSPEC030", $"{basePath}.id", "Lens id is required."));
             else if (!seenLensIds.Add(lens.Id))
@@ -127,7 +128,7 @@ public static partial class WorkspaceSpecValidator
             for (int j = 0; j < lens.RegexExtractors.Count; j++)
             {
                 var ex = lens.RegexExtractors[j];
-                var exPath = $"{basePath}.regexExtractors[{j}]";
+                string exPath = $"{basePath}.regexExtractors[{j}]";
                 if (string.IsNullOrWhiteSpace(ex.Field))
                     errors.Add(new("MLNSPEC033", $"{exPath}.field", "Extractor field is required."));
                 if (!ComponentRegistry.ExtractorSources.Contains(ex.Source))
@@ -171,7 +172,7 @@ public static partial class WorkspaceSpecValidator
         for (int i = 0; i < spec.Keymaps.Count; i++)
         {
             var km = spec.Keymaps[i];
-            var basePath = $"keymaps[{i}]";
+            string basePath = $"keymaps[{i}]";
             if (string.IsNullOrWhiteSpace(km.Keys))
                 errors.Add(new("MLNSPEC050", $"{basePath}.keys", "Keymap keys sequence is required."));
             if (km.Actions.Count == 0)
@@ -183,7 +184,7 @@ public static partial class WorkspaceSpecValidator
         for (int i = 0; i < spec.McpExports.Count; i++)
         {
             var m = spec.McpExports[i];
-            var basePath = $"mcpExports[{i}]";
+            string basePath = $"mcpExports[{i}]";
             if (string.IsNullOrWhiteSpace(m.Id))
                 errors.Add(new("MLNSPEC060", $"{basePath}.id", "MCP export id is required."));
             else if (!seenMcpIds.Add(m.Id))
@@ -208,7 +209,7 @@ public static partial class WorkspaceSpecValidator
             for (int i = 0; i < items.Count; i++)
             {
                 var item = items[i];
-                var itemPath = $"contextMenus.{menuName}[{i}]";
+                string itemPath = $"contextMenus.{menuName}[{i}]";
                 if (string.IsNullOrWhiteSpace(item.Label))
                     errors.Add(new("MLNSPEC071", $"{itemPath}.label", "Context menu item label is required."));
                 if (string.IsNullOrWhiteSpace(item.Action) && item.MacroSteps.Count == 0)
@@ -219,7 +220,7 @@ public static partial class WorkspaceSpecValidator
         return new SpecValidationResult(errors.Count == 0, errors, warnings);
     }
 
-    private static void ValidateLayoutNode(
+    static void ValidateLayoutNode(
         LayoutNode node,
         string path,
         int depth,
@@ -257,7 +258,7 @@ public static partial class WorkspaceSpecValidator
         }
     }
 
-    private static void ValidateCondition(
+    static void ValidateCondition(
         RuleConditionSpec condition,
         string path,
         int depth,
@@ -277,7 +278,7 @@ public static partial class WorkspaceSpecValidator
 
         if (condition.DaysOfWeek is not null)
         {
-            foreach (var day in condition.DaysOfWeek)
+            foreach (string day in condition.DaysOfWeek)
             {
                 if (!ValidDays.Contains(day))
                     errors.Add(new("MLNSPEC029", $"{path}.daysOfWeek", $"Invalid day of week '{day}'."));

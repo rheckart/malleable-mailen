@@ -12,8 +12,8 @@ public sealed class WorkspaceStateAndKeymapTests
         var state = new WorkspaceStateService();
         Assert.False(state.CanUndo);
         Assert.False(state.CanRedo);
-        var originalName = state.ActiveSpec.Metadata.Name;
-        var originalYaml = state.ActiveSpecYaml;
+        string originalName = state.ActiveSpec.Metadata.Name;
+        string originalYaml = state.ActiveSpecYaml;
 
         var edited = WorkspaceSpecCodec.DeserializeYaml(originalYaml);
         edited.Metadata.Name = "Custom v2";
@@ -27,7 +27,7 @@ public sealed class WorkspaceStateAndKeymapTests
         Assert.Equal("Custom v2", state.ActiveSpec.Metadata.Name);
 
         // Invalid spec fails without altering active state or history.
-        var historyCountBefore = state.History.Count;
+        int historyCountBefore = state.History.Count;
         var bad = new WorkspaceSpec { SpecVersion = 99 };
         Assert.False(state.ApplySpec(bad, "Invalid").IsValid);
         Assert.Equal(historyCountBefore, state.History.Count);
@@ -54,7 +54,7 @@ public sealed class WorkspaceStateAndKeymapTests
     public void WorkspaceStateService_ForkLens_AddsCopyAndSupportsUndo()
     {
         var state = new WorkspaceStateService();
-        var initialLensCount = state.ActiveSpec.Lenses.Count;
+        int initialLensCount = state.ActiveSpec.Lenses.Count;
         var baseLens = state.ActiveSpec.Lenses[0];
 
         var res = state.ForkLens(baseLens, "Custom OTP Fork");
@@ -85,11 +85,11 @@ public sealed class WorkspaceStateAndKeymapTests
 
         // j / k navigation
         Assert.True(await keymaps.TryDispatchKeyAsync("j", "mail"));
-        var first = state.SelectedThreadId;
+        string? first = state.SelectedThreadId;
         Assert.NotNull(first);
 
         Assert.True(await keymaps.TryDispatchKeyAsync("j", "mail"));
-        var second = state.SelectedThreadId;
+        string? second = state.SelectedThreadId;
         Assert.NotNull(second);
         Assert.NotEqual(first, second);
 

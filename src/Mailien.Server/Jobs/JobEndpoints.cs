@@ -8,34 +8,27 @@ using Mailien.Server.Store;
 
 namespace Mailien.Server.Jobs;
 
-public sealed class JobEndpoints
+public sealed class JobEndpoints(
+    ICloudStore cloudStore,
+    IPhase4Store phase4Store,
+    ServerConfig config,
+    TimeProvider timeProvider)
 {
     public const int MaxPayloadBytes = 64 * 1024;
     public const int MaxRequestBodyBytes = 72 * 1024;
 
-    private static readonly HashSet<string> AllowedKinds = new(StringComparer.Ordinal)
-    {
+    static readonly HashSet<string> AllowedKinds =
+    [
+        with(StringComparer.Ordinal),
         ScheduledJobKinds.ScheduledSend,
         ScheduledJobKinds.Snooze,
         ScheduledJobKinds.CronDigest
-    };
+    ];
 
-    private readonly ICloudStore _cloudStore;
-    private readonly IPhase4Store _phase4Store;
-    private readonly ServerConfig _config;
-    private readonly TimeProvider _timeProvider;
-
-    public JobEndpoints(
-        ICloudStore cloudStore,
-        IPhase4Store phase4Store,
-        ServerConfig config,
-        TimeProvider timeProvider)
-    {
-        _cloudStore = cloudStore;
-        _phase4Store = phase4Store;
-        _config = config;
-        _timeProvider = timeProvider;
-    }
+    readonly ICloudStore cloudStore = cloudStore;
+    readonly IPhase4Store phase4Store = phase4Store;
+    readonly ServerConfig config = config;
+    readonly TimeProvider timeProvider = timeProvider;
 
     public static bool IsValidKind(string? kind) =>
         !string.IsNullOrWhiteSpace(kind) && AllowedKinds.Contains(kind.Trim());
@@ -84,7 +77,7 @@ public sealed class JobEndpoints
         SubscriptionRecord sub;
         try
         {
-            (_, sub) = await _cloudStore.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
+            (_, sub) = await this.cloudStore.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
         }
         catch (StoreException)
         {
@@ -92,8 +85,8 @@ public sealed class JobEndpoints
             return;
         }
 
-        var now = _timeProvider.GetUtcNow();
-        if (_config.SelfHosted)
+        var now = this.timeProvider.GetUtcNow();
+        if (this.config.SelfHosted)
             sub = EntitlementEvaluator.SelfHostedSubscription(userId.Value);
 
         if (!EntitlementEvaluator.CanWriteSync(sub, now))
@@ -117,7 +110,7 @@ public sealed class JobEndpoints
             return;
         }
 
-        var kind = (req.Kind ?? string.Empty).Trim();
+        string kind = (req.Kind ?? string.Empty).Trim();
         if (!IsValidKind(kind))
         {
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_job_kind",
@@ -152,7 +145,7 @@ public sealed class JobEndpoints
             return;
         }
 
-        var job = await _phase4Store.CreateJobAsync(userId.Value, kind, runAtUtc, payloadJson, now, ctx.RequestAborted);
+        var job = await this.phase4Store.CreateJobAsync(userId.Value, kind, runAtUtc, payloadJson, now, ctx.RequestAborted);
         await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status201Created, ToDto(job));
     }
 
@@ -165,8 +158,8 @@ public sealed class JobEndpoints
             return;
         }
 
-        var statusFilter = ctx.Request.Query["status"].ToString();
-        var jobs = await _phase4Store.ListJobsAsync(
+        string statusFilter = ctx.Request.Query["status"].ToString();
+        var jobs = await this.phase4Store.ListJobsAsync(
             userId.Value,
             string.IsNullOrWhiteSpace(statusFilter) ? null : statusFilter.Trim().ToLowerInvariant(),
             ctx.RequestAborted);
@@ -194,7 +187,7 @@ public sealed class JobEndpoints
 
         try
         {
-            await _phase4Store.DeleteJobAsync(jobId, userId.Value, ctx.RequestAborted);
+            await this.phase4Store.DeleteJobAsync(jobId, userId.Value, ctx.RequestAborted);
             ctx.Response.StatusCode = StatusCodes.Status204NoContent;
         }
         catch (StoreException ex) when (ex.Kind == StoreErrorKind.NotFound)
@@ -219,7 +212,7 @@ public sealed class JobEndpoints
         updated_at = j.UpdatedAt.ToUnixTimeSeconds()
     };
 
-    private sealed record ScheduleJobRequest(
+    sealed record ScheduleJobRequest(
         string? Kind,
         [property: JsonPropertyName("run_at")] DateTimeOffset? RunAt,
         [property: JsonPropertyName("payload_json")] string? PayloadJson,

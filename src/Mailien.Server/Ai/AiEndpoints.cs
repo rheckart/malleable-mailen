@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.Json.Serialization;
 using Mailien.AI;
 using Mailien.Domain;
@@ -7,37 +8,26 @@ using Mailien.Server.Store;
 
 namespace Mailien.Server.Ai;
 
-public sealed class AiEndpoints
+public sealed class AiEndpoints(
+    ICloudStore store,
+    ScamShieldAiAnalyzer scamAnalyzer,
+    WorkspaceSculptorService sculptor,
+    bool hasProvider,
+    ServerConfig config,
+    TimeProvider timeProvider,
+    ILogger<AiEndpoints> logger)
 {
     public const int MaxScamRequestBytes = 16 * 1024;
     public const int MaxSculptRequestBytes = 64 * 1024;
     public static readonly TimeSpan VerdictCacheTtl = TimeSpan.FromHours(24);
 
-    private readonly ICloudStore _store;
-    private readonly ScamShieldAiAnalyzer _scamAnalyzer;
-    private readonly WorkspaceSculptorService _sculptor;
-    private readonly bool _hasProvider;
-    private readonly ServerConfig _config;
-    private readonly TimeProvider _timeProvider;
-    private readonly ILogger<AiEndpoints> _logger;
-
-    public AiEndpoints(
-        ICloudStore store,
-        ScamShieldAiAnalyzer scamAnalyzer,
-        WorkspaceSculptorService sculptor,
-        bool hasProvider,
-        ServerConfig config,
-        TimeProvider timeProvider,
-        ILogger<AiEndpoints> logger)
-    {
-        _store = store;
-        _scamAnalyzer = scamAnalyzer;
-        _sculptor = sculptor;
-        _hasProvider = hasProvider;
-        _config = config;
-        _timeProvider = timeProvider;
-        _logger = logger;
-    }
+    readonly ICloudStore store = store;
+    readonly ScamShieldAiAnalyzer scamAnalyzer = scamAnalyzer;
+    readonly WorkspaceSculptorService sculptor = sculptor;
+    readonly bool hasProvider = hasProvider;
+    readonly ServerConfig config = config;
+    readonly TimeProvider timeProvider = timeProvider;
+    readonly ILogger<AiEndpoints> logger = logger;
 
     public async Task HandleScamCheckAsync(HttpContext ctx)
     {
@@ -51,7 +41,7 @@ public sealed class AiEndpoints
         SubscriptionRecord sub;
         try
         {
-            (_, sub) = await _store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
+            (_, sub) = await this.store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
         }
         catch (StoreException)
         {
@@ -59,8 +49,8 @@ public sealed class AiEndpoints
             return;
         }
 
-        var now = _timeProvider.GetUtcNow();
-        if (_config.SelfHosted)
+        var now = this.timeProvider.GetUtcNow();
+        if (this.config.SelfHosted)
             sub = EntitlementEvaluator.SelfHostedSubscription(userId.Value);
 
         if (!EntitlementEvaluator.CanUseAi(sub, now))
@@ -70,7 +60,7 @@ public sealed class AiEndpoints
             return;
         }
 
-        if (!_hasProvider)
+        if (!this.hasProvider)
         {
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status503ServiceUnavailable, "ai_not_configured",
                 "Managed AI is not configured on this self-hosted server. Set GEMINI_API_KEY, OPENROUTER_API_KEY, or an OpenAI-compatible endpoint, or use local BYOK in Mailien Settings.");
@@ -89,28 +79,29 @@ public sealed class AiEndpoints
             return;
         }
 
-        var fingerprint = (req.MessageFingerprint ?? string.Empty).Trim();
+        string fingerprint = (req.MessageFingerprint ?? string.Empty).Trim();
         if (fingerprint.Length > 128)
         {
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request", "message_fingerprint exceeds maximum length.");
             return;
         }
 
-        var periodYm = now.UtcDateTime.ToString("yyyy-MM");
+        string periodYm = now.UtcDateTime.ToString("yyyy-MM", CultureInfo.InvariantCulture);
         var resetAt = NextMonthStartUtc(now);
 
         if (!req.ForceFresh && !string.IsNullOrEmpty(fingerprint))
         {
-            var cached = await _store.GetCachedAiVerdictAsync(userId.Value, fingerprint, now, ctx.RequestAborted);
+            var cached = await this.store.GetCachedAiVerdictAsync(userId.Value, fingerprint, now, ctx.RequestAborted);
             if (cached is not null)
             {
-                var usage = await _store.GetAiUsageMonthlyAsync(userId.Value, periodYm, ctx.RequestAborted);
-                SetQuotaHeaders(ctx, _config.AiMonthlyQuotaPro, usage.RequestsCount, resetAt);
-                _logger.LogInformation("AI scam check completed (cached=true, model={Model}, user={UserId})", cached.Model, userId.Value);
+                var usage = await this.store.GetAiUsageMonthlyAsync(userId.Value, periodYm, ctx.RequestAborted);
+                SetQuotaHeaders(ctx, this.config.AiMonthlyQuotaPro, usage.RequestsCount, resetAt);
+                if (this.logger.IsEnabled(LogLevel.Information))
+                    this.logger.LogInformation("AI scam check completed (cached=true, model={Model}, user={UserId})", cached.Model, userId.Value);
 
                 await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status200OK, new ScamCheckResponse(
                     cached.Verdict, cached.Confidence, cached.RedFlags, cached.Summary, cached.Model,
-                    Cached: true, new UsageDto(usage.RequestsCount, _config.AiMonthlyQuotaPro)));
+                    Cached: true, new UsageDto(usage.RequestsCount, this.config.AiMonthlyQuotaPro)));
                 return;
             }
         }
@@ -118,46 +109,49 @@ public sealed class AiEndpoints
         int usedAfterReserve;
         try
         {
-            usedAfterReserve = await _store.ReserveAiQuotaAsync(userId.Value, periodYm, _config.AiMonthlyQuotaPro, ctx.RequestAborted);
+            usedAfterReserve = await this.store.ReserveAiQuotaAsync(userId.Value, periodYm, this.config.AiMonthlyQuotaPro, ctx.RequestAborted);
         }
         catch (StoreException ex) when (ex.Kind == StoreErrorKind.QuotaExceeded)
         {
-            var retryAfter = Math.Max(1, (int)(resetAt - now).TotalSeconds);
-            SetQuotaHeaders(ctx, _config.AiMonthlyQuotaPro, _config.AiMonthlyQuotaPro, resetAt);
+            int retryAfter = Math.Max(1, (int)(resetAt - now).TotalSeconds);
+            SetQuotaHeaders(ctx, this.config.AiMonthlyQuotaPro, this.config.AiMonthlyQuotaPro, resetAt);
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status429TooManyRequests, "quota_exceeded",
-                $"Monthly Mailien Pro AI check limit ({_config.AiMonthlyQuotaPro}) reached.", retryAfter);
+                $"Monthly Mailien Pro AI check limit ({this.config.AiMonthlyQuotaPro}) reached.", retryAfter);
             return;
         }
 
         ScamAnalysisResult analysis;
         try
         {
-            analysis = await _scamAnalyzer.AnalyzeAsync(req.Context ?? new ScamContext(), ctx.RequestAborted);
+            analysis = await this.scamAnalyzer.AnalyzeAsync(req.Context ?? new ScamContext(), ctx.RequestAborted);
         }
         catch (Exception)
         {
-            await _store.ReleaseAiQuotaAsync(userId.Value, periodYm, ctx.RequestAborted);
-            SetQuotaHeaders(ctx, _config.AiMonthlyQuotaPro, Math.Max(0, usedAfterReserve - 1), resetAt);
-            _logger.LogWarning("AI scam check upstream unavailable for user {UserId}", userId.Value);
+            await this.store.ReleaseAiQuotaAsync(userId.Value, periodYm, ctx.RequestAborted);
+            SetQuotaHeaders(ctx, this.config.AiMonthlyQuotaPro, Math.Max(0, usedAfterReserve - 1), resetAt);
+            this.logger.LogWarning("AI scam check upstream unavailable for user {UserId}", userId.Value);
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status502BadGateway, "upstream_ai_unavailable",
                 "AI verification upstreams are currently unavailable.");
             return;
         }
 
-        var costMicroUsd = (analysis.InputTokens * 3 + analysis.OutputTokens * 25) / 10;
-        await _store.RecordAiUsageTokensAsync(userId.Value, periodYm, analysis.InputTokens, analysis.OutputTokens, costMicroUsd, ctx.RequestAborted);
+        long costMicroUsd = ((analysis.InputTokens * 3) + (analysis.OutputTokens * 25)) / 10;
+        await this.store.RecordAiUsageTokensAsync(userId.Value, periodYm, analysis.InputTokens, analysis.OutputTokens, costMicroUsd, ctx.RequestAborted);
 
         if (!string.IsNullOrEmpty(fingerprint))
-            await _store.PutCachedAiVerdictAsync(userId.Value, fingerprint, analysis.Verdict, now + VerdictCacheTtl, ctx.RequestAborted);
+            await this.store.PutCachedAiVerdictAsync(userId.Value, fingerprint, analysis.Verdict, now + VerdictCacheTtl, ctx.RequestAborted);
 
-        SetQuotaHeaders(ctx, _config.AiMonthlyQuotaPro, usedAfterReserve, resetAt);
-        _logger.LogInformation("AI scam check completed (cached=false, model={Model}, in={InTok}, out={OutTok}, user={UserId})",
-            analysis.Verdict.Model, analysis.InputTokens, analysis.OutputTokens, userId.Value);
+        SetQuotaHeaders(ctx, this.config.AiMonthlyQuotaPro, usedAfterReserve, resetAt);
+        if (this.logger.IsEnabled(LogLevel.Information))
+        {
+            this.logger.LogInformation("AI scam check completed (cached=false, model={Model}, in={InTok}, out={OutTok}, user={UserId})",
+                analysis.Verdict.Model, analysis.InputTokens, analysis.OutputTokens, userId.Value);
+        }
 
         await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status200OK, new ScamCheckResponse(
             analysis.Verdict.Verdict, analysis.Verdict.Confidence, analysis.Verdict.RedFlags,
             analysis.Verdict.Summary, analysis.Verdict.Model, Cached: false,
-            new UsageDto(usedAfterReserve, _config.AiMonthlyQuotaPro)));
+            new UsageDto(usedAfterReserve, this.config.AiMonthlyQuotaPro)));
     }
 
     public async Task HandleSculptAsync(HttpContext ctx)
@@ -172,7 +166,7 @@ public sealed class AiEndpoints
         SubscriptionRecord sub;
         try
         {
-            (_, sub) = await _store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
+            (_, sub) = await this.store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
         }
         catch (StoreException)
         {
@@ -180,8 +174,8 @@ public sealed class AiEndpoints
             return;
         }
 
-        var now = _timeProvider.GetUtcNow();
-        if (_config.SelfHosted)
+        var now = this.timeProvider.GetUtcNow();
+        if (this.config.SelfHosted)
             sub = EntitlementEvaluator.SelfHostedSubscription(userId.Value);
 
         if (!EntitlementEvaluator.CanUseAi(sub, now))
@@ -191,7 +185,7 @@ public sealed class AiEndpoints
             return;
         }
 
-        if (!_hasProvider)
+        if (!this.hasProvider)
         {
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status503ServiceUnavailable, "ai_not_configured",
                 "Managed AI is not configured on this self-hosted server.");
@@ -210,42 +204,42 @@ public sealed class AiEndpoints
             return;
         }
 
-        var periodYm = now.UtcDateTime.ToString("yyyy-MM");
+        string periodYm = now.UtcDateTime.ToString("yyyy-MM", CultureInfo.InvariantCulture);
         var resetAt = NextMonthStartUtc(now);
 
         int usedAfterReserve;
         try
         {
-            usedAfterReserve = await _store.ReserveAiQuotaAsync(userId.Value, periodYm, _config.AiMonthlyQuotaPro, ctx.RequestAborted);
+            usedAfterReserve = await this.store.ReserveAiQuotaAsync(userId.Value, periodYm, this.config.AiMonthlyQuotaPro, ctx.RequestAborted);
         }
         catch (StoreException ex) when (ex.Kind == StoreErrorKind.QuotaExceeded)
         {
-            var retryAfter = Math.Max(1, (int)(resetAt - now).TotalSeconds);
-            SetQuotaHeaders(ctx, _config.AiMonthlyQuotaPro, _config.AiMonthlyQuotaPro, resetAt);
+            int retryAfter = Math.Max(1, (int)(resetAt - now).TotalSeconds);
+            SetQuotaHeaders(ctx, this.config.AiMonthlyQuotaPro, this.config.AiMonthlyQuotaPro, resetAt);
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status429TooManyRequests, "quota_exceeded",
-                $"Monthly Mailien Pro AI check limit ({_config.AiMonthlyQuotaPro}) reached.", retryAfter);
+                $"Monthly Mailien Pro AI check limit ({this.config.AiMonthlyQuotaPro}) reached.", retryAfter);
             return;
         }
 
         SculptResult result;
         try
         {
-            result = await _sculptor.SculptAsync(
+            result = await this.sculptor.SculptAsync(
                 new SculptRequest(req.CurrentSpecYaml ?? string.Empty, req.Prompt.Trim(), req.RoslynDiagnosticsHint),
                 cancellationToken: ctx.RequestAborted);
         }
         catch (Exception)
         {
-            await _store.ReleaseAiQuotaAsync(userId.Value, periodYm, ctx.RequestAborted);
-            SetQuotaHeaders(ctx, _config.AiMonthlyQuotaPro, Math.Max(0, usedAfterReserve - 1), resetAt);
+            await this.store.ReleaseAiQuotaAsync(userId.Value, periodYm, ctx.RequestAborted);
+            SetQuotaHeaders(ctx, this.config.AiMonthlyQuotaPro, Math.Max(0, usedAfterReserve - 1), resetAt);
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status502BadGateway, "upstream_ai_unavailable",
                 "AI workspace sculptor upstreams are currently unavailable.");
             return;
         }
 
-        var costMicroUsd = (result.InputTokens * 3 + result.OutputTokens * 25) / 10;
-        await _store.RecordAiUsageTokensAsync(userId.Value, periodYm, result.InputTokens, result.OutputTokens, costMicroUsd, ctx.RequestAborted);
-        SetQuotaHeaders(ctx, _config.AiMonthlyQuotaPro, usedAfterReserve, resetAt);
+        long costMicroUsd = ((result.InputTokens * 3) + (result.OutputTokens * 25)) / 10;
+        await this.store.RecordAiUsageTokensAsync(userId.Value, periodYm, result.InputTokens, result.OutputTokens, costMicroUsd, ctx.RequestAborted);
+        SetQuotaHeaders(ctx, this.config.AiMonthlyQuotaPro, usedAfterReserve, resetAt);
 
         if (!result.Success)
         {
@@ -255,7 +249,7 @@ public sealed class AiEndpoints
                 diagnostics = result.Diagnostics.Select(d => new { code = d.Code, message = d.Message }).ToList(),
                 attempts = result.Attempts,
                 model = result.Model,
-                usage = new UsageDto(usedAfterReserve, _config.AiMonthlyQuotaPro)
+                usage = new UsageDto(usedAfterReserve, this.config.AiMonthlyQuotaPro)
             });
             return;
         }
@@ -267,30 +261,30 @@ public sealed class AiEndpoints
             result.Warnings,
             result.Model,
             result.Attempts,
-            new UsageDto(usedAfterReserve, _config.AiMonthlyQuotaPro)));
+            new UsageDto(usedAfterReserve, this.config.AiMonthlyQuotaPro)));
     }
 
-    private static DateTimeOffset NextMonthStartUtc(DateTimeOffset now)
+    static DateTimeOffset NextMonthStartUtc(DateTimeOffset now)
     {
         var utc = now.UtcDateTime;
         return new DateTimeOffset(utc.Year, utc.Month, 1, 0, 0, 0, TimeSpan.Zero).AddMonths(1);
     }
 
-    private static void SetQuotaHeaders(HttpContext ctx, int limit, int used, DateTimeOffset resetAt)
+    static void SetQuotaHeaders(HttpContext ctx, int limit, int used, DateTimeOffset resetAt)
     {
-        ctx.Response.Headers["X-Quota-Limit"] = limit.ToString();
-        ctx.Response.Headers["X-Quota-Remaining"] = Math.Max(0, limit - used).ToString();
-        ctx.Response.Headers["X-Quota-Reset"] = resetAt.ToUnixTimeSeconds().ToString();
+        ctx.Response.Headers["X-Quota-Limit"] = limit.ToString(CultureInfo.InvariantCulture);
+        ctx.Response.Headers["X-Quota-Remaining"] = Math.Max(0, limit - used).ToString(CultureInfo.InvariantCulture);
+        ctx.Response.Headers["X-Quota-Reset"] = resetAt.ToUnixTimeSeconds().ToString(CultureInfo.InvariantCulture);
     }
 
-    private sealed record UsageDto(int Used, int Limit);
+    sealed record UsageDto(int Used, int Limit);
 
-    private sealed record ScamCheckRequest(
+    sealed record ScamCheckRequest(
         [property: JsonPropertyName("message_fingerprint")] string? MessageFingerprint,
         [property: JsonPropertyName("force_fresh")] bool ForceFresh,
         ScamContext? Context);
 
-    private sealed record ScamCheckResponse(
+    sealed record ScamCheckResponse(
         string Verdict,
         double Confidence,
         [property: JsonPropertyName("red_flags")] IReadOnlyList<string> RedFlags,
@@ -299,12 +293,12 @@ public sealed class AiEndpoints
         bool Cached,
         UsageDto Usage);
 
-    private sealed record SculptHttpRequest(
+    sealed record SculptHttpRequest(
         [property: JsonPropertyName("current_spec_yaml")] string? CurrentSpecYaml,
         string? Prompt,
         [property: JsonPropertyName("roslyn_diagnostics_hint")] IReadOnlyList<string>? RoslynDiagnosticsHint);
 
-    private sealed record SculptHttpResponse(
+    sealed record SculptHttpResponse(
         [property: JsonPropertyName("proposed_spec_yaml")] string ProposedSpecYaml,
         [property: JsonPropertyName("diff_summary")] string DiffSummary,
         CapabilityManifest Capabilities,

@@ -14,7 +14,7 @@ public sealed record SubscriptionRecord(
 
 public static class EntitlementEvaluator
 {
-    private static readonly TimeSpan ReadOnlyGraceAfterCancel = TimeSpan.FromDays(30);
+    static readonly TimeSpan ReadOnlyGraceAfterCancel = TimeSpan.FromDays(30);
 
     public static SubscriptionRecord SelfHostedSubscription(Guid userId) => new(
         UserId: userId,
@@ -46,16 +46,13 @@ public static class EntitlementEvaluator
         if (sub.Status is "canceled" or "unpaid" or "past_due")
         {
             var anchor = LatestTimestamp(sub.GraceUntil, sub.CurrentPeriodEnd, sub.UpdatedAt == DateTimeOffset.MinValue ? null : sub.UpdatedAt);
-            if (anchor is null)
-                return false;
-
-            return now < anchor.Value.Add(ReadOnlyGraceAfterCancel);
+            return anchor is not null && now < anchor.Value.Add(ReadOnlyGraceAfterCancel);
         }
 
         return false;
     }
 
-    private static DateTimeOffset? LatestTimestamp(params DateTimeOffset?[] candidates)
+    static DateTimeOffset? LatestTimestamp(params DateTimeOffset?[] candidates)
     {
         DateTimeOffset? best = null;
         foreach (var t in candidates)

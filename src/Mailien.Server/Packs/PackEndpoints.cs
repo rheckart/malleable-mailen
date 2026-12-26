@@ -9,36 +9,27 @@ using Mailien.Specs;
 
 namespace Mailien.Server.Packs;
 
-public sealed class PackEndpoints
+public sealed class PackEndpoints(
+    ICloudStore store,
+    RoslynScriptCompiler compiler,
+    AuthEndpoints auth,
+    ServerConfig config,
+    TimeProvider timeProvider)
 {
     public const int MaxPackBodyBytes = 256 * 1024;
 
-    private readonly ICloudStore _store;
-    private readonly RoslynScriptCompiler _compiler;
-    private readonly AuthEndpoints _auth;
-    private readonly ServerConfig _config;
-    private readonly TimeProvider _timeProvider;
-
-    public PackEndpoints(
-        ICloudStore store,
-        RoslynScriptCompiler compiler,
-        AuthEndpoints auth,
-        ServerConfig config,
-        TimeProvider timeProvider)
-    {
-        _store = store;
-        _compiler = compiler;
-        _auth = auth;
-        _config = config;
-        _timeProvider = timeProvider;
-    }
+    readonly ICloudStore store = store;
+    readonly RoslynScriptCompiler compiler = compiler;
+    readonly AuthEndpoints auth = auth;
+    readonly ServerConfig config = config;
+    readonly TimeProvider timeProvider = timeProvider;
 
     public async Task HandleListPacksAsync(HttpContext ctx)
     {
-        var viewerId = _auth.TryAuthenticateHeader(ctx);
-        var query = ctx.Request.Query["q"].ToString();
-        var tag = ctx.Request.Query["tag"].ToString();
-        var packs = await _store.ListPacksAsync(query, tag, viewerId, ctx.RequestAborted);
+        var viewerId = this.auth.TryAuthenticateHeader(ctx);
+        string query = ctx.Request.Query["q"].ToString();
+        string tag = ctx.Request.Query["tag"].ToString();
+        var packs = await this.store.ListPacksAsync(query, tag, viewerId, ctx.RequestAborted);
         await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status200OK, new
         {
             packs = packs.Select(ToSummaryDto).ToList()
@@ -47,8 +38,8 @@ public sealed class PackEndpoints
 
     public async Task HandleGetPackAsync(HttpContext ctx, string slug)
     {
-        var viewerId = _auth.TryAuthenticateHeader(ctx);
-        var pack = await _store.GetPackBySlugAsync(slug.Trim().ToLowerInvariant(), viewerId, incrementDownloads: true, ctx.RequestAborted);
+        var viewerId = this.auth.TryAuthenticateHeader(ctx);
+        var pack = await this.store.GetPackBySlugAsync(slug.Trim().ToLowerInvariant(), viewerId, incrementDownloads: true, ctx.RequestAborted);
         if (pack is null)
         {
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status404NotFound, "not_found", "Pack not found.");
@@ -69,7 +60,7 @@ public sealed class PackEndpoints
         SubscriptionRecord sub;
         try
         {
-            (_, sub) = await _store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
+            (_, sub) = await this.store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
         }
         catch (StoreException)
         {
@@ -77,8 +68,8 @@ public sealed class PackEndpoints
             return;
         }
 
-        var now = _timeProvider.GetUtcNow();
-        if (_config.SelfHosted)
+        var now = this.timeProvider.GetUtcNow();
+        if (this.config.SelfHosted)
             sub = EntitlementEvaluator.SelfHostedSubscription(userId.Value);
 
         if (!EntitlementEvaluator.CanWriteSync(sub, now))
@@ -115,7 +106,7 @@ public sealed class PackEndpoints
             spec.Metadata.Slug = req.Slug.Trim().ToLowerInvariant();
         if (!string.IsNullOrWhiteSpace(req.Visibility))
         {
-            var vis = req.Visibility.Trim().ToLowerInvariant();
+            string vis = req.Visibility.Trim().ToLowerInvariant();
             if (vis is not ("public" or "private"))
             {
                 await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_request",
@@ -142,7 +133,7 @@ public sealed class PackEndpoints
             return;
         }
 
-        var security = _compiler.AnalyzeWorkspaceSpec(spec);
+        var security = this.compiler.AnalyzeWorkspaceSpec(spec);
         if (!security.IsValid)
         {
             await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status422UnprocessableEntity, new
@@ -153,15 +144,15 @@ public sealed class PackEndpoints
             return;
         }
 
-        var canonicalYaml = WorkspaceSpecCodec.SerializeYaml(spec);
-        var sha256 = WorkspaceSpecCodec.ComputeSha256Hex(canonicalYaml);
-        var visibility = string.IsNullOrWhiteSpace(req.Visibility) ? "public" : req.Visibility.Trim().ToLowerInvariant();
-        var name = string.IsNullOrWhiteSpace(spec.Metadata.Name) ? spec.Metadata.Slug : spec.Metadata.Name.Trim();
-        var version = string.IsNullOrWhiteSpace(spec.Metadata.Version) ? "1.0.0" : spec.Metadata.Version.Trim();
+        string canonicalYaml = WorkspaceSpecCodec.SerializeYaml(spec);
+        string sha256 = WorkspaceSpecCodec.ComputeSha256Hex(canonicalYaml);
+        string visibility = string.IsNullOrWhiteSpace(req.Visibility) ? "public" : req.Visibility.Trim().ToLowerInvariant();
+        string name = string.IsNullOrWhiteSpace(spec.Metadata.Name) ? spec.Metadata.Slug : spec.Metadata.Name.Trim();
+        string version = string.IsNullOrWhiteSpace(spec.Metadata.Version) ? "1.0.0" : spec.Metadata.Version.Trim();
 
         try
         {
-            var (pack, created) = await _store.UpsertPackAsync(
+            var (pack, created) = await this.store.UpsertPackAsync(
                 userId.Value, spec.Metadata.Slug, name, spec.Metadata.Description ?? string.Empty,
                 version, visibility, spec.Metadata.Tags ?? [], canonicalYaml, security.Capabilities,
                 sha256, now, ctx.RequestAborted);
@@ -185,7 +176,7 @@ public sealed class PackEndpoints
 
         try
         {
-            await _store.DeletePackAsync(slug.Trim().ToLowerInvariant(), userId.Value, ctx.RequestAborted);
+            await this.store.DeletePackAsync(slug.Trim().ToLowerInvariant(), userId.Value, ctx.RequestAborted);
             ctx.Response.StatusCode = StatusCodes.Status204NoContent;
         }
         catch (StoreException ex) when (ex.Kind == StoreErrorKind.NotFound)
@@ -198,7 +189,7 @@ public sealed class PackEndpoints
         }
     }
 
-    private static object ToSummaryDto(PackRecord p) => new
+    static object ToSummaryDto(PackRecord p) => new
     {
         slug = p.Slug,
         name = p.Name,
@@ -213,7 +204,7 @@ public sealed class PackEndpoints
         updated_at = p.UpdatedAt.ToUnixTimeSeconds()
     };
 
-    private static object ToDetailDto(PackRecord p) => new
+    static object ToDetailDto(PackRecord p) => new
     {
         slug = p.Slug,
         name = p.Name,
@@ -229,7 +220,7 @@ public sealed class PackEndpoints
         updated_at = p.UpdatedAt.ToUnixTimeSeconds()
     };
 
-    private sealed record PublishPackRequest(
+    sealed record PublishPackRequest(
         string? Slug,
         string? Visibility,
         [property: JsonPropertyName("spec_yaml")] string? SpecYaml);

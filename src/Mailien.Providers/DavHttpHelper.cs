@@ -7,7 +7,7 @@ using Mailien.Domain.Contracts;
 
 namespace Mailien.Providers;
 
-internal sealed record DavHttpResponse(
+sealed record DavHttpResponse(
     HttpStatusCode StatusCode,
     Uri FinalUri,
     string Body)
@@ -15,10 +15,10 @@ internal sealed record DavHttpResponse(
     public bool IsSuccessStatusCode => (int)StatusCode is >= 200 and <= 299;
 }
 
-internal static class DavHttpHelper
+static class DavHttpHelper
 {
-    private const int MaxRedirects = 5;
-    private static readonly ConcurrentDictionary<string, string> WorkingUsernames = new(StringComparer.Ordinal);
+    const int MaxRedirects = 5;
+    static readonly ConcurrentDictionary<string, string> WorkingUsernames = new(StringComparer.Ordinal);
 
     public static async Task<IReadOnlyList<string>> BuildCandidateUsernamesAsync(
         AccountRecord account,
@@ -30,14 +30,14 @@ internal static class DavHttpHelper
 
         void Add(string? raw)
         {
-            var trimmed = raw?.Trim();
+            string? trimmed = raw?.Trim();
             if (string.IsNullOrEmpty(trimmed) || trimmed.Contains('*', StringComparison.Ordinal))
                 return;
             if (seen.Add(trimmed))
                 list.Add(trimmed);
         }
 
-        if (WorkingUsernames.TryGetValue(account.Id, out var cached))
+        if (WorkingUsernames.TryGetValue(account.Id, out string? cached))
             Add(cached);
 
         Add(account.Username);
@@ -67,7 +67,7 @@ internal static class DavHttpHelper
         string providerName,
         CancellationToken ct)
     {
-        var bearerToken = await AccountSecretKeys.GetFirstSecretAsync(secrets, ct, bearerTokenKeys).ConfigureAwait(false);
+        string? bearerToken = await AccountSecretKeys.GetFirstSecretAsync(secrets, ct, bearerTokenKeys).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(bearerToken))
         {
             return await SendFollowingRedirectsAsync(
@@ -79,7 +79,7 @@ internal static class DavHttpHelper
                 ct).ConfigureAwait(false);
         }
 
-        var password = await AccountSecretKeys.GetFirstSecretAsync(secrets, ct, basicPasswordKeys).ConfigureAwait(false)
+        string password = await AccountSecretKeys.GetFirstSecretAsync(secrets, ct, basicPasswordKeys).ConfigureAwait(false)
                        ?? string.Empty;
         if (string.IsNullOrEmpty(password))
         {
@@ -97,10 +97,10 @@ internal static class DavHttpHelper
             candidates = [account.Email];
 
         DavHttpResponse? lastResponse = null;
-        for (var i = 0; i < candidates.Count; i++)
+        for (int i = 0; i < candidates.Count; i++)
         {
-            var username = candidates[i];
-            var creds = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}"));
+            string username = candidates[i];
+            string creds = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{username}:{password}"));
             var authHeader = new AuthenticationHeaderValue("Basic", creds);
 
             lastResponse = await SendFollowingRedirectsAsync(
@@ -122,7 +122,7 @@ internal static class DavHttpHelper
         return lastResponse!;
     }
 
-    private static async Task<DavHttpResponse> SendFollowingRedirectsAsync(
+    static async Task<DavHttpResponse> SendFollowingRedirectsAsync(
         HttpClient http,
         Uri startUri,
         Func<Uri, HttpRequestMessage> requestFactory,
@@ -131,7 +131,7 @@ internal static class DavHttpHelper
         CancellationToken ct)
     {
         var currentUri = startUri;
-        for (var hop = 0; hop <= MaxRedirects; hop++)
+        for (int hop = 0; hop <= MaxRedirects; hop++)
         {
             if (!ProviderHttpHelpers.IsSafeEndpointUrl(currentUri))
                 throw new ProviderRejectedException($"Unsafe {providerName} URL: {currentUri}");
@@ -166,7 +166,7 @@ internal static class DavHttpHelper
                     continue;
                 }
 
-                var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
                 var finalUri = resp.RequestMessage?.RequestUri ?? currentUri;
                 return new DavHttpResponse(status, finalUri, body);
             }
@@ -175,7 +175,7 @@ internal static class DavHttpHelper
         throw new ProviderRejectedException($"{providerName} exceeded maximum redirect count ({MaxRedirects}).");
     }
 
-    private static bool IsRedirectStatus(HttpStatusCode status) =>
+    static bool IsRedirectStatus(HttpStatusCode status) =>
         status is HttpStatusCode.MovedPermanently
             or HttpStatusCode.Found
             or HttpStatusCode.SeeOther
@@ -186,7 +186,7 @@ internal static class DavHttpHelper
     {
         if (string.IsNullOrWhiteSpace(raw))
             return null;
-        var s = raw.Trim();
+        string s = raw.Trim();
         if (s.StartsWith('#'))
             s = s[1..];
         if (!s.All(Uri.IsHexDigit))
@@ -195,8 +195,6 @@ internal static class DavHttpHelper
             return "#" + s[..6].ToUpperInvariant();
         if (s.Length == 6)
             return "#" + s.ToUpperInvariant();
-        if (s.Length == 3)
-            return "#" + string.Concat(s[0], s[0], s[1], s[1], s[2], s[2]).ToUpperInvariant();
-        return raw.Trim();
+        return s.Length == 3 ? "#" + string.Concat(s[0], s[0], s[1], s[1], s[2], s[2]).ToUpperInvariant() : raw.Trim();
     }
 }

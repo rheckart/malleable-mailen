@@ -1,5 +1,4 @@
 using System.Text.Json;
-using Mailien.Data;
 using Mailien.Domain;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -8,16 +7,16 @@ namespace Mailien.Data.Tests;
 
 public sealed class SchemaMigrationTests
 {
-    private static readonly DateTimeOffset T0 = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000);
+    static readonly DateTimeOffset T0 = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000);
 
-    private static string CreateTempDir()
+    static string CreateTempDir()
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"mailien-migration-test-{Guid.NewGuid():N}");
-        Directory.CreateDirectory(dir);
+        string dir = Path.Combine(Path.GetTempPath(), $"mailien-migration-test-{Guid.NewGuid():N}");
+        _ = Directory.CreateDirectory(dir);
         return dir;
     }
 
-    private static void TryDeleteDir(string dir)
+    static void TryDeleteDir(string dir)
     {
         try
         {
@@ -30,42 +29,42 @@ public sealed class SchemaMigrationTests
         }
     }
 
-    private static async Task ExecAsync(SqliteConnection conn, string sql)
+    static async Task ExecAsync(SqliteConnection conn, string sql)
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = sql;
-        await cmd.ExecuteNonQueryAsync();
+        _ = await cmd.ExecuteNonQueryAsync();
     }
 
-    private static async Task<long> QueryLongAsync(SqliteConnection conn, string sql)
+    static async Task<long> QueryLongAsync(SqliteConnection conn, string sql)
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = sql;
-        return Convert.ToInt64(await cmd.ExecuteScalarAsync());
+        return Convert.ToInt64(await cmd.ExecuteScalarAsync(), System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    private static async Task<string?> QueryStringAsync(SqliteConnection conn, string sql)
+    static async Task<string?> QueryStringAsync(SqliteConnection conn, string sql)
     {
         using var cmd = conn.CreateCommand();
         cmd.CommandText = sql;
-        var val = await cmd.ExecuteScalarAsync();
-        return val is null or DBNull ? null : Convert.ToString(val);
+        object? val = await cmd.ExecuteScalarAsync();
+        return val is null or DBNull ? null : Convert.ToString(val, System.Globalization.CultureInfo.InvariantCulture);
     }
 
     [Fact]
     public async Task FreshDb_SetsUserVersion2_RecordsMigration_AndPersistsDavUrls()
     {
-        var dir = CreateTempDir();
-        var dbPath = Path.Combine(dir, "fresh.db");
+        string dir = CreateTempDir();
+        string dbPath = Path.Combine(dir, "fresh.db");
         try
         {
             await using var store = new LocalDbStore(dbPath);
             await store.InitializeAsync();
 
-            var userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
+            long userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
             Assert.Equal(5L, userVersion);
 
-            var migrationCount = await store.ExecuteReadAsync((conn, _) =>
+            long migrationCount = await store.ExecuteReadAsync((conn, _) =>
                 QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 5;"));
             Assert.Equal(1L, migrationCount);
 
@@ -96,7 +95,7 @@ public sealed class SchemaMigrationTests
             Assert.Equal(account.CardDavUrl, loaded.CardDavUrl);
 
             var all = await store.GetAccountsAsync();
-            Assert.Single(all);
+            _ = Assert.Single(all);
             Assert.Equal(account.CalDavUrl, all[0].CalDavUrl);
             Assert.Equal(account.CardDavUrl, all[0].CardDavUrl);
 
@@ -117,8 +116,8 @@ public sealed class SchemaMigrationTests
     [Fact]
     public async Task OlderV1CanonicalDb_AddsMissingColumnsBeforeIndexes_AndPreservesRows()
     {
-        var dir = CreateTempDir();
-        var dbPath = Path.Combine(dir, "v1.db");
+        string dir = CreateTempDir();
+        string dbPath = Path.Combine(dir, "v1.db");
         try
         {
             // Seed an older v1 canonical DB missing caldav_url, carddav_url, next_attempt_at,
@@ -192,7 +191,7 @@ public sealed class SchemaMigrationTests
             await using var store = new LocalDbStore(dbPath);
             await store.InitializeAsync();
 
-            var userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
+            long userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
             Assert.Equal(5L, userVersion);
 
             var acc = await store.GetAccountAsync("acc-v1");
@@ -202,20 +201,20 @@ public sealed class SchemaMigrationTests
             Assert.Null(acc.CardDavUrl);
 
             // idx_outbox_status must exist and reference next_attempt_at.
-            var indexSql = await store.ExecuteReadAsync((conn, _) =>
+            string? indexSql = await store.ExecuteReadAsync((conn, _) =>
                 QueryStringAsync(conn, "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = 'idx_outbox_status';"));
             Assert.NotNull(indexSql);
             Assert.Contains("next_attempt_at", indexSql, StringComparison.OrdinalIgnoreCase);
 
             var ops = await store.GetPendingOutboxOpsAsync();
-            Assert.Single(ops);
+            _ = Assert.Single(ops);
             Assert.Equal("op-1", ops[0].Id);
             Assert.Null(ops[0].NextAttemptAt);
 
-            var theme = await store.GetSettingAsync("theme_mode");
+            string? theme = await store.GetSettingAsync("theme_mode");
             Assert.Equal("dark", theme);
 
-            var settingUpdatedAt = await store.ExecuteReadAsync((conn, _) =>
+            long settingUpdatedAt = await store.ExecuteReadAsync((conn, _) =>
                 QueryLongAsync(conn, "SELECT updated_at FROM settings WHERE key = 'theme_mode';"));
             Assert.Equal(0L, settingUpdatedAt);
 
@@ -235,9 +234,9 @@ public sealed class SchemaMigrationTests
     [Fact]
     public async Task LegacyV0OmamailDb_MigratesAllTables_CreatesBackup_SupportsFtsAndWrites_AndIsIdempotent()
     {
-        var dir = CreateTempDir();
-        var dbPath = Path.Combine(dir, "legacy-v0.db");
-        var backupPath = $"{dbPath}.pre-migration-v0.bak";
+        string dir = CreateTempDir();
+        string dbPath = Path.Combine(dir, "legacy-v0.db");
+        string backupPath = $"{dbPath}.pre-migration-v0.bak";
         try
         {
             // Seed a full synthetic legacy v0 Omamail/Tauri database.
@@ -585,12 +584,12 @@ public sealed class SchemaMigrationTests
                 // Migrated DB must be v5 with foreign_keys ON and zero FK violations.
                 Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
                 Assert.Equal(1L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA foreign_keys;")));
-                var fkErrors = await store.ExecuteReadAsync(async (conn, ct) =>
+                int fkErrors = await store.ExecuteReadAsync(async (conn, ct) =>
                 {
                     using var cmd = conn.CreateCommand();
                     cmd.CommandText = "PRAGMA foreign_key_check;";
                     using var r = await cmd.ExecuteReaderAsync(ct);
-                    var count = 0;
+                    int count = 0;
                     while (await r.ReadAsync(ct)) count++;
                     return count;
                 });
@@ -621,7 +620,7 @@ public sealed class SchemaMigrationTests
 
                 // Identities
                 var ids = await store.GetIdentitiesAsync("acc-1");
-                Assert.Single(ids);
+                _ = Assert.Single(ids);
                 Assert.Equal("maya@fastmail.com", ids[0].Name);
                 Assert.Equal("<p>Maya</p>", ids[0].Signature);
                 Assert.True(ids[0].MaySend);
@@ -651,7 +650,7 @@ public sealed class SchemaMigrationTests
                 Assert.Contains(msg1.Attachments, a => a.Id == "att-1" && a.Filename == "forecast.xlsx" && a.SizeBytes == 4096 && !a.IsInline);
                 Assert.Contains(msg1.Attachments, a => a.Id == "att-2" && a.IsInline);
 
-                var rawAttJson = await store.ExecuteReadAsync((conn, _) =>
+                string? rawAttJson = await store.ExecuteReadAsync((conn, _) =>
                     QueryStringAsync(conn, "SELECT attachments_json FROM messages WHERE id = 'msg-1';"));
                 Assert.NotNull(rawAttJson);
                 Assert.Contains("\"mimeType\"", rawAttJson);
@@ -666,14 +665,14 @@ public sealed class SchemaMigrationTests
 
                 // Drafts
                 var drafts = await store.ListDraftsAsync("acc-1");
-                Assert.Single(drafts);
+                _ = Assert.Single(drafts);
                 Assert.Equal("rthr-1", drafts[0].ThreadId);
                 Assert.Equal("", drafts[0].Subject);
                 Assert.Null(drafts[0].ScheduledSendAt);
 
                 // Outbox ops
                 var ops = await store.GetPendingOutboxOpsAsync();
-                Assert.Single(ops);
+                _ = Assert.Single(ops);
                 Assert.Equal("archive", ops[0].Kind);
                 Assert.Equal("{}", ops[0].PayloadJson);
                 Assert.Equal("temporary timeout", ops[0].LastError);
@@ -745,15 +744,15 @@ public sealed class SchemaMigrationTests
                 Assert.Null(blocked.Single(b => b.Value == "phish.test").RemoteRuleId);
                 Assert.Equal("rule-99", blocked.Single(b => b.Value == "bad@phish.test").RemoteRuleId);
 
-                Assert.Single(await store.GetTrustedSendersAsync());
-                Assert.Single(await store.GetRemoteImageAllowlistAsync());
+                _ = Assert.Single(await store.GetTrustedSendersAsync());
+                _ = Assert.Single(await store.GetRemoteImageAllowlistAsync());
 
                 // FTS5 search works on migrated messages.
                 var ftsHits = await store.ExecuteReadAsync(async (conn, ct) =>
                 {
                     using var cmd = conn.CreateCommand();
                     cmd.CommandText = "SELECT message_id FROM messages_fts WHERE messages_fts MATCH @q;";
-                    cmd.Parameters.AddWithValue("@q", LocalDbStore.BuildFtsPrefixQuery("zephyr forecast"));
+                    _ = cmd.Parameters.AddWithValue("@q", LocalDbStore.BuildFtsPrefixQuery("zephyr forecast"));
                     using var r = await cmd.ExecuteReaderAsync(ct);
                     var list = new List<string>();
                     while (await r.ReadAsync(ct)) list.Add(r.GetString(0));
@@ -786,16 +785,14 @@ public sealed class SchemaMigrationTests
             }
 
             // Re-opening a second time is idempotent and leaves backup untouched.
-            await using (var reopened = new LocalDbStore(dbPath))
-            {
-                await reopened.InitializeAsync();
-                Assert.Equal(5L, await reopened.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
-                Assert.Equal(backupSizeBefore, new FileInfo(backupPath).Length);
-                Assert.Equal(backupWriteBefore, File.GetLastWriteTimeUtc(backupPath));
-                Assert.Equal(2, (await reopened.GetAccountsAsync()).Count);
-                Assert.Equal(3, (await reopened.GetMessagesByThreadAsync("thr-1")).Count + (await reopened.GetMessagesByThreadAsync("thr-2")).Count + (await reopened.GetMessagesByThreadAsync("thr-3")).Count);
-                Assert.Single(await reopened.ListSpecRevisionsAsync());
-            }
+            await using var reopened = new LocalDbStore(dbPath);
+            await reopened.InitializeAsync();
+            Assert.Equal(5L, await reopened.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(backupSizeBefore, new FileInfo(backupPath).Length);
+            Assert.Equal(backupWriteBefore, File.GetLastWriteTimeUtc(backupPath));
+            Assert.Equal(2, (await reopened.GetAccountsAsync()).Count);
+            Assert.Equal(3, (await reopened.GetMessagesByThreadAsync("thr-1")).Count + (await reopened.GetMessagesByThreadAsync("thr-2")).Count + (await reopened.GetMessagesByThreadAsync("thr-3")).Count);
+            _ = Assert.Single(await reopened.ListSpecRevisionsAsync());
         }
         finally
         {
@@ -810,8 +807,8 @@ public sealed class SchemaMigrationTests
         await store.InitializeAsync();
 
         // Test null display_name fallback in ReadAccount as well.
-        var dir = CreateTempDir();
-        var dbPath = Path.Combine(dir, "partial-v0.db");
+        string dir = CreateTempDir();
+        string dbPath = Path.Combine(dir, "partial-v0.db");
         try
         {
             var csb = new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false };
@@ -869,9 +866,9 @@ public sealed class SchemaMigrationTests
     [Fact]
     public async Task LegacyV0Schema_WithPreExistingUserVersion2_StillBacksUpAndMigratesCleanly()
     {
-        var dir = CreateTempDir();
-        var dbPath = Path.Combine(dir, "legacy-uv2.db");
-        var backupPath = $"{dbPath}.pre-migration-v0.bak";
+        string dir = CreateTempDir();
+        string dbPath = Path.Combine(dir, "legacy-uv2.db");
+        string backupPath = $"{dbPath}.pre-migration-v0.bak";
         try
         {
             var csb = new SqliteConnectionStringBuilder { DataSource = dbPath, Mode = SqliteOpenMode.ReadWriteCreate, Pooling = false };
@@ -944,10 +941,10 @@ public sealed class SchemaMigrationTests
 
                 Assert.True(File.Exists(backupPath));
 
-                var userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
+                long userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
                 Assert.Equal(5L, userVersion);
 
-                var migrationCount = await store.ExecuteReadAsync((conn, _) =>
+                long migrationCount = await store.ExecuteReadAsync((conn, _) =>
                     QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 5;"));
                 Assert.Equal(1L, migrationCount);
 
@@ -960,19 +957,17 @@ public sealed class SchemaMigrationTests
                 Assert.Equal("<p>HTML body</p>", msg.BodyText);
 
                 // domain_intel_cache.checked_at carried over to domain_intel.updated_at.
-                var domainUpdatedAt = await store.ExecuteReadAsync((conn, _) =>
+                long domainUpdatedAt = await store.ExecuteReadAsync((conn, _) =>
                     QueryLongAsync(conn, "SELECT updated_at FROM domain_intel WHERE domain = 'example.com';"));
                 Assert.Equal(1699999999000L, domainUpdatedAt);
             }
 
             // Re-opening a second time is idempotent and succeeds cleanly.
-            await using (var reopened = new LocalDbStore(dbPath))
-            {
-                await reopened.InitializeAsync();
-                Assert.Equal(1L, await reopened.ExecuteReadAsync((conn, _) =>
-                    QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 5;")));
-                Assert.Empty(await reopened.ListSpecRevisionsAsync());
-            }
+            await using var reopened = new LocalDbStore(dbPath);
+            await reopened.InitializeAsync();
+            Assert.Equal(1L, await reopened.ExecuteReadAsync((conn, _) =>
+                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 5;")));
+            Assert.Empty(await reopened.ListSpecRevisionsAsync());
         }
         finally
         {
@@ -983,9 +978,9 @@ public sealed class SchemaMigrationTests
     [Fact]
     public async Task SchemaV2ToV3_AddsBodyHtmlColumn_AndBackfillsFromPreMigrationV0Backup()
     {
-        var dir = CreateTempDir();
-        var dbPath = Path.Combine(dir, "mailien.db");
-        var backupPath = $"{dbPath}.pre-migration-v0.bak";
+        string dir = CreateTempDir();
+        string dbPath = Path.Combine(dir, "mailien.db");
+        string backupPath = $"{dbPath}.pre-migration-v0.bak";
         try
         {
             // Seed a legacy v0 backup DB containing body_html.
@@ -1028,19 +1023,17 @@ public sealed class SchemaMigrationTests
                     """);
             }
 
-            await using (var store = new LocalDbStore(dbPath))
-            {
-                await store.InitializeAsync();
-                Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            await using var store = new LocalDbStore(dbPath);
+            await store.InitializeAsync();
+            Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
-                var rich = await store.GetMessageAsync("m-rich");
-                Assert.NotNull(rich);
-                Assert.Equal("<h1>Hello</h1><p>Rich HTML</p>", rich.BodyHtml);
+            var rich = await store.GetMessageAsync("m-rich");
+            Assert.NotNull(rich);
+            Assert.Equal("<h1>Hello</h1><p>Rich HTML</p>", rich.BodyHtml);
 
-                var plain = await store.GetMessageAsync("m-plain");
-                Assert.NotNull(plain);
-                Assert.Null(plain.BodyHtml);
-            }
+            var plain = await store.GetMessageAsync("m-plain");
+            Assert.NotNull(plain);
+            Assert.Null(plain.BodyHtml);
         }
         finally
         {
@@ -1051,9 +1044,9 @@ public sealed class SchemaMigrationTests
     [Fact]
     public async Task LegacyV0MigratedToV2_WithLeftoverLegacyTables_UpgradesToV3ViaCanonicalPathAndBackfillsBodyHtml()
     {
-        var dir = CreateTempDir();
-        var dbPath = Path.Combine(dir, "mailien.db");
-        var backupPath = $"{dbPath}.pre-migration-v0.bak";
+        string dir = CreateTempDir();
+        string dbPath = Path.Combine(dir, "mailien.db");
+        string backupPath = $"{dbPath}.pre-migration-v0.bak";
         try
         {
             await using (var bak = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = backupPath, Pooling = false }.ToString()))
@@ -1122,23 +1115,21 @@ public sealed class SchemaMigrationTests
                     """);
             }
 
-            await using (var store = new LocalDbStore(dbPath))
-            {
-                await store.InitializeAsync();
-                Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            await using var store = new LocalDbStore(dbPath);
+            await store.InitializeAsync();
+            Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
-                var v5Desc = await store.ExecuteReadAsync((conn, _) =>
-                    QueryStringAsync(conn, "SELECT description FROM schema_migrations WHERE version = 5;"));
-                Assert.Equal("Upgrade canonical schema to v5", v5Desc);
+            string? v5Desc = await store.ExecuteReadAsync((conn, _) =>
+                QueryStringAsync(conn, "SELECT description FROM schema_migrations WHERE version = 5;"));
+            Assert.Equal("Upgrade canonical schema to v5", v5Desc);
 
-                var msg = await store.GetMessageAsync("m-html-1");
-                Assert.NotNull(msg);
-                Assert.Equal("<h1>Newsletter</h1><p>Body</p>", msg.BodyHtml);
+            var msg = await store.GetMessageAsync("m-html-1");
+            Assert.NotNull(msg);
+            Assert.Equal("<h1>Newsletter</h1><p>Body</p>", msg.BodyHtml);
 
-                var evTitle = await store.ExecuteReadAsync((conn, _) =>
-                    QueryStringAsync(conn, "SELECT title FROM events WHERE id = 'ev-canonical';"));
-                Assert.Equal("Post-v2 canonical event", evTitle);
-            }
+            string? evTitle = await store.ExecuteReadAsync((conn, _) =>
+                QueryStringAsync(conn, "SELECT title FROM events WHERE id = 'ev-canonical';"));
+            Assert.Equal("Post-v2 canonical event", evTitle);
         }
         finally
         {
@@ -1149,8 +1140,8 @@ public sealed class SchemaMigrationTests
     [Fact]
     public async Task SchemaV3ToV4_BackfillsEventMetadata_ReturnsRecurringEvents_AndReconcilesLegacyCalendarIds()
     {
-        var dir = CreateTempDir();
-        var dbPath = Path.Combine(dir, "mailien.db");
+        string dir = CreateTempDir();
+        string dbPath = Path.Combine(dir, "mailien.db");
         try
         {
             await using (var seed = new LocalDbStore(dbPath))
@@ -1190,33 +1181,31 @@ public sealed class SchemaMigrationTests
                     """);
             }
 
-            await using (var store = new LocalDbStore(dbPath))
-            {
-                await store.InitializeAsync();
-                Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            await using var store = new LocalDbStore(dbPath);
+            await store.InitializeAsync();
+            Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
-                var calendars = await store.GetCalendarsAsync("gm_1");
-                Assert.Equal(2, calendars.Count);
+            var calendars = await store.GetCalendarsAsync("gm_1");
+            Assert.Equal(2, calendars.Count);
 
-                // Duplicate legacy calendar removed while preserving hidden IsVisible = false on canonical ID.
-                var dupCal = Assert.Single(calendars, c => c.Id == "cal_dup");
-                Assert.False(dupCal.IsVisible);
+            // Duplicate legacy calendar removed while preserving hidden IsVisible = false on canonical ID.
+            var dupCal = Assert.Single(calendars, c => c.Id == "cal_dup");
+            Assert.False(dupCal.IsVisible);
 
-                // Legacy-only calendar migrated cleanly to canonical ID and carried its events over.
-                var movedCal = Assert.Single(calendars, c => c.Id == "cal_only_legacy");
-                Assert.True(movedCal.IsVisible);
+            // Legacy-only calendar migrated cleanly to canonical ID and carried its events over.
+            var movedCal = Assert.Single(calendars, c => c.Id == "cal_only_legacy");
+            Assert.True(movedCal.IsVisible);
 
-                // Recurring event from 2024 is returned when querying 2026 because rrule was backfilled.
-                var events2026 = await store.GetCalendarEventsAsync(
-                    new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero),
-                    new DateTimeOffset(2026, 12, 31, 0, 0, 0, TimeSpan.Zero),
-                    "cal_only_legacy");
-                var rec = Assert.Single(events2026);
-                Assert.Equal("ev_recurring", rec.Id);
-                Assert.Equal("Room 101", rec.Location);
-                Assert.Equal("Weekly sync", rec.Description);
-                Assert.Equal("FREQ=WEEKLY", rec.RRule);
-            }
+            // Recurring event from 2024 is returned when querying 2026 because rrule was backfilled.
+            var events2026 = await store.GetCalendarEventsAsync(
+                new DateTimeOffset(2026, 12, 1, 0, 0, 0, TimeSpan.Zero),
+                new DateTimeOffset(2026, 12, 31, 0, 0, 0, TimeSpan.Zero),
+                "cal_only_legacy");
+            var rec = Assert.Single(events2026);
+            Assert.Equal("ev_recurring", rec.Id);
+            Assert.Equal("Room 101", rec.Location);
+            Assert.Equal("Weekly sync", rec.Description);
+            Assert.Equal("FREQ=WEEKLY", rec.RRule);
         }
         finally
         {
@@ -1227,8 +1216,8 @@ public sealed class SchemaMigrationTests
     [Fact]
     public async Task SchemaV4ToV5_ResetsUnscopedSyncedCalendarEventsAndCursor_WhilePreservingLocalEventsAndVisibility()
     {
-        var dir = CreateTempDir();
-        var dbPath = Path.Combine(dir, "mailien-v4.db");
+        string dir = CreateTempDir();
+        string dbPath = Path.Combine(dir, "mailien-v4.db");
         try
         {
             await using (var seed = new LocalDbStore(dbPath))
@@ -1244,7 +1233,7 @@ public sealed class SchemaMigrationTests
                 await seed.UpsertCalendarAsync(new CalendarRecord("school_cal", "gm_1", "School", "#fbe983", false, true, IsVisible: false));
                 await seed.UpsertCalendarAsync(new CalendarRecord("local_cal", "local_1", "Local Cal", "#112233", true, false, IsVisible: true));
 
-                await seed.SetSyncCursorAsync("gm_1", "calendar", """{"v":1,"tokens":{"rob@gmail.com":"tok-r"}}""");
+                await seed.SetSyncCursorAsync("gm_1", "calendar", /*lang=json,strict*/ """{"v":1,"tokens":{"rob@gmail.com":"tok-r"}}""");
                 await seed.SetSyncCursorAsync("gm_1", "mail", "mail-hist-1");
 
                 await seed.UpsertCalendarEventsAsync([
@@ -1268,23 +1257,21 @@ public sealed class SchemaMigrationTests
                     """);
             }
 
-            await using (var store = new LocalDbStore(dbPath))
-            {
-                await store.InitializeAsync();
-                Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            await using var store = new LocalDbStore(dbPath);
+            await store.InitializeAsync();
+            Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
-                Assert.Null(await store.GetSyncCursorAsync("gm_1", "calendar"));
-                Assert.Equal("mail-hist-1", await store.GetSyncCursorAsync("gm_1", "mail"));
+            Assert.Null(await store.GetSyncCursorAsync("gm_1", "calendar"));
+            Assert.Equal("mail-hist-1", await store.GetSyncCursorAsync("gm_1", "mail"));
 
-                var cals = await store.GetCalendarsAsync("gm_1");
-                Assert.False(Assert.Single(cals, c => c.Id == "school_cal").IsVisible);
+            var cals = await store.GetCalendarsAsync("gm_1");
+            Assert.False(Assert.Single(cals, c => c.Id == "school_cal").IsVisible);
 
-                var remaining = await store.GetCalendarEventsAsync(T0.AddDays(-1), T0.AddDays(1));
-                var ids = remaining.Select(e => e.Id).OrderBy(id => id, StringComparer.Ordinal).ToList();
-                Assert.Equal(
-                    ["ev-local-1", "raw-local-1", "rob@gmail.com::ev::already", "school_cal::ev::keep"],
-                    ids);
-            }
+            var remaining = await store.GetCalendarEventsAsync(T0.AddDays(-1), T0.AddDays(1));
+            var ids = remaining.Select(e => e.Id).OrderBy(id => id, StringComparer.Ordinal).ToList();
+            Assert.Equal(
+                ["ev-local-1", "raw-local-1", "rob@gmail.com::ev::already", "school_cal::ev::keep"],
+                ids);
         }
         finally
         {

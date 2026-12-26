@@ -39,20 +39,20 @@ public static partial class IcalCodec
         if (string.IsNullOrEmpty(ics))
             return [];
 
-        var clean = ics.TrimStart('\uFEFF').Replace("\r\n", "\n").Replace('\r', '\n');
+        string clean = ics.TrimStart('\uFEFF').Replace("\r\n", "\n").Replace('\r', '\n');
         var unfolded = new StringBuilder(clean.Length);
-        for (var i = 0; i < clean.Length; i++)
+        for (int i = 0; i < clean.Length; i++)
         {
             if (clean[i] == '\n' && i + 1 < clean.Length && (clean[i + 1] == ' ' || clean[i + 1] == '\t'))
             {
                 i++;
                 continue;
             }
-            unfolded.Append(clean[i]);
+            _ = unfolded.Append(clean[i]);
         }
 
         var lines = new List<string>();
-        foreach (var line in unfolded.ToString().Split('\n'))
+        foreach (string line in unfolded.ToString().Split('\n'))
         {
             if (line.Length > 0)
                 lines.Add(line);
@@ -62,18 +62,18 @@ public static partial class IcalCodec
 
     public static string FoldLine(string line, int maxOctets = 75)
     {
-        var clean = line.Replace("\r", string.Empty).Replace("\n", string.Empty);
-        var bytes = Encoding.UTF8.GetBytes(clean);
+        string clean = line.Replace("\r", string.Empty).Replace("\n", string.Empty);
+        byte[] bytes = Encoding.UTF8.GetBytes(clean);
         if (maxOctets < 4 || bytes.Length <= maxOctets)
             return clean;
 
         var sb = new StringBuilder(clean.Length + 16);
-        var pos = 0;
-        var first = true;
+        int pos = 0;
+        bool first = true;
         while (pos < bytes.Length)
         {
-            var limit = first ? maxOctets : maxOctets - 1;
-            var take = Math.Min(limit, bytes.Length - pos);
+            int limit = first ? maxOctets : maxOctets - 1;
+            int take = Math.Min(limit, bytes.Length - pos);
             if (pos + take < bytes.Length)
             {
                 // Avoid splitting a multi-byte UTF-8 sequence.
@@ -81,8 +81,8 @@ public static partial class IcalCodec
                     take--;
             }
             if (!first)
-                sb.Append("\r\n ");
-            sb.Append(Encoding.UTF8.GetString(bytes, pos, take));
+                _ = sb.Append("\r\n ");
+            _ = sb.Append(Encoding.UTF8.GetString(bytes, pos, take));
             pos += take;
             first = false;
         }
@@ -93,23 +93,23 @@ public static partial class IcalCodec
     {
         var lines = UnfoldLines(ics);
         var events = new List<IcalEventData>();
-        var inEvent = false;
-        var nestedDepth = 0;
+        bool inEvent = false;
+        int nestedDepth = 0;
         string? calMethod = null;
 
-        var uid = string.Empty;
-        var title = string.Empty;
+        string uid = string.Empty;
+        string title = string.Empty;
         string? description = null;
         string? location = null;
         string? rrule = null;
         string? tzId = null;
-        var status = "CONFIRMED";
-        var sequence = 0;
+        string status = "CONFIRMED";
+        int sequence = 0;
         DateTimeOffset start = default;
         DateTimeOffset end = default;
-        var hasStart = false;
-        var hasEnd = false;
-        var isAllDay = false;
+        bool hasStart = false;
+        bool hasEnd = false;
+        bool isAllDay = false;
         TimeSpan? duration = null;
         string? organizerEmail = null;
         string? organizerName = null;
@@ -139,7 +139,7 @@ public static partial class IcalCodec
             exDates = [];
         }
 
-        foreach (var line in lines)
+        foreach (string line in lines)
         {
             var cl = ParseContentLine(line);
             if (!cl.Valid)
@@ -148,7 +148,9 @@ public static partial class IcalCodec
             if (!inEvent)
             {
                 if (cl.Name == "METHOD")
+                {
                     calMethod = cl.Value.Trim().ToUpperInvariant();
+                }
                 else if (cl.Name == "BEGIN" && cl.Value.Equals("VEVENT", StringComparison.OrdinalIgnoreCase))
                 {
                     inEvent = true;
@@ -232,66 +234,69 @@ public static partial class IcalCodec
                     status = cl.Value.Trim().ToUpperInvariant();
                     break;
                 case "SEQUENCE":
-                    if (int.TryParse(cl.Value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var seq))
+                    if (int.TryParse(cl.Value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out int seq))
                         sequence = seq;
                     break;
                 case "DTSTART":
-                {
-                    var paramTz = cl.Params.GetValueOrDefault("TZID");
-                    var forceDate = string.Equals(cl.Params.GetValueOrDefault("VALUE"), "DATE", StringComparison.OrdinalIgnoreCase);
-                    if (TryParseIcalDateTime(cl.Value, paramTz, forceDate, out var dt, out var dateOnly))
                     {
-                        start = dt;
-                        hasStart = true;
-                        isAllDay = dateOnly;
-                        tzId = paramTz ?? tzId;
+                        string? paramTz = cl.Params.GetValueOrDefault("TZID");
+                        bool forceDate = string.Equals(cl.Params.GetValueOrDefault("VALUE"), "DATE", StringComparison.OrdinalIgnoreCase);
+                        if (TryParseIcalDateTime(cl.Value, paramTz, forceDate, out var dt, out bool dateOnly))
+                        {
+                            start = dt;
+                            hasStart = true;
+                            isAllDay = dateOnly;
+                            tzId = paramTz ?? tzId;
+                        }
+                        break;
                     }
-                    break;
-                }
                 case "DTEND":
-                {
-                    var paramTz = cl.Params.GetValueOrDefault("TZID");
-                    var forceDate = string.Equals(cl.Params.GetValueOrDefault("VALUE"), "DATE", StringComparison.OrdinalIgnoreCase);
-                    if (TryParseIcalDateTime(cl.Value, paramTz, forceDate, out var dt, out _))
                     {
-                        end = dt;
-                        hasEnd = true;
+                        string? paramTz = cl.Params.GetValueOrDefault("TZID");
+                        bool forceDate = string.Equals(cl.Params.GetValueOrDefault("VALUE"), "DATE", StringComparison.OrdinalIgnoreCase);
+                        if (TryParseIcalDateTime(cl.Value, paramTz, forceDate, out var dt, out _))
+                        {
+                            end = dt;
+                            hasEnd = true;
+                        }
+                        break;
                     }
-                    break;
-                }
                 case "DURATION":
                     if (TryParseIsoDuration(cl.Value, out var dur))
                         duration = dur;
                     break;
                 case "EXDATE":
-                {
-                    var paramTz = cl.Params.GetValueOrDefault("TZID");
-                    var forceDate = string.Equals(cl.Params.GetValueOrDefault("VALUE"), "DATE", StringComparison.OrdinalIgnoreCase);
-                    foreach (var tok in cl.Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
-                        if (TryParseIcalDateTime(tok, paramTz, forceDate, out var exDt, out _))
-                            exDates.Add(exDt);
+                        string? paramTz = cl.Params.GetValueOrDefault("TZID");
+                        bool forceDate = string.Equals(cl.Params.GetValueOrDefault("VALUE"), "DATE", StringComparison.OrdinalIgnoreCase);
+                        foreach (string tok in cl.Value.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                        {
+                            if (TryParseIcalDateTime(tok, paramTz, forceDate, out var exDt, out _))
+                                exDates.Add(exDt);
+                        }
+                        break;
                     }
-                    break;
-                }
                 case "ORGANIZER":
                     organizerEmail = StripMailto(cl.Value);
                     organizerName = cl.Params.GetValueOrDefault("CN");
                     break;
                 case "ATTENDEE":
-                {
-                    var email = StripMailto(cl.Value);
-                    if (!string.IsNullOrWhiteSpace(email))
                     {
-                        attendees.Add(new IcalAttendee(
-                            Email: email,
-                            Name: cl.Params.GetValueOrDefault("CN") ?? string.Empty,
-                            PartStat: (cl.Params.GetValueOrDefault("PARTSTAT") ?? "NEEDS-ACTION").ToUpperInvariant(),
-                            Role: (cl.Params.GetValueOrDefault("ROLE") ?? "REQ-PARTICIPANT").ToUpperInvariant(),
-                            Rsvp: string.Equals(cl.Params.GetValueOrDefault("RSVP"), "TRUE", StringComparison.OrdinalIgnoreCase)));
+                        string email = StripMailto(cl.Value);
+                        if (!string.IsNullOrWhiteSpace(email))
+                        {
+                            attendees.Add(new IcalAttendee(
+                                Email: email,
+                                Name: cl.Params.GetValueOrDefault("CN") ?? string.Empty,
+                                PartStat: (cl.Params.GetValueOrDefault("PARTSTAT") ?? "NEEDS-ACTION").ToUpperInvariant(),
+                                Role: (cl.Params.GetValueOrDefault("ROLE") ?? "REQ-PARTICIPANT").ToUpperInvariant(),
+                                Rsvp: string.Equals(cl.Params.GetValueOrDefault("RSVP"), "TRUE", StringComparison.OrdinalIgnoreCase)));
+                        }
+                        break;
                     }
+
+                default:
                     break;
-                }
             }
         }
 
@@ -299,7 +304,7 @@ public static partial class IcalCodec
     }
 
     public static IReadOnlyList<CalendarEventRecord> ParseCalendarEvents(string ics, string calendarId = "") =>
-        ParseEvents(ics, calendarId).Select(ToCalendarEventRecord).ToList();
+        [.. ParseEvents(ics, calendarId).Select(ToCalendarEventRecord)];
 
     public static CalendarEventRecord ToCalendarEventRecord(IcalEventData ev) =>
         new(
@@ -308,7 +313,7 @@ public static partial class IcalCodec
             Title: ev.Title,
             Start: ev.Start,
             End: ev.End,
-            AttendeeEmails: (ev.Attendees ?? []).Select(a => a.Email).ToList(),
+            AttendeeEmails: [.. (ev.Attendees ?? []).Select(a => a.Email)],
             IsAllDay: ev.IsAllDay,
             Location: ev.Location,
             Description: ev.Description,
@@ -347,14 +352,14 @@ public static partial class IcalCodec
             AppendLine(sb, $"LOCATION:{EscapeText(ev.Location)}");
         if (!string.IsNullOrWhiteSpace(ev.RRule))
         {
-            var r = ev.RRule.Trim();
+            string r = ev.RRule.Trim();
             if (r.StartsWith("RRULE:", StringComparison.OrdinalIgnoreCase))
                 r = r[6..].Trim();
             AppendLine(sb, $"RRULE:{r}");
         }
         if (ev.ExDates is { Count: > 0 })
         {
-            var formatted = ev.IsAllDay
+            string formatted = ev.IsAllDay
                 ? string.Join(',', ev.ExDates.Select(d => d.ToString("yyyyMMdd", CultureInfo.InvariantCulture)))
                 : string.Join(',', ev.ExDates.Select(d => d.ToUniversalTime().ToString("yyyyMMdd'T'HHmmss'Z'", CultureInfo.InvariantCulture)));
             AppendLine(sb, ev.IsAllDay ? $"EXDATE;VALUE=DATE:{formatted}" : $"EXDATE:{formatted}");
@@ -366,7 +371,7 @@ public static partial class IcalCodec
 
         if (!string.IsNullOrWhiteSpace(ev.OrganizerEmail))
         {
-            var cn = !string.IsNullOrWhiteSpace(ev.OrganizerName)
+            string cn = !string.IsNullOrWhiteSpace(ev.OrganizerName)
                 ? $";CN={QuoteParamIfNeeded(ev.OrganizerName)}"
                 : string.Empty;
             AppendLine(sb, $"ORGANIZER{cn}:mailto:{ev.OrganizerEmail.Trim()}");
@@ -378,13 +383,13 @@ public static partial class IcalCodec
             {
                 var p = new StringBuilder();
                 if (!string.IsNullOrWhiteSpace(att.Name))
-                    p.Append($";CN={QuoteParamIfNeeded(att.Name)}");
+                    _ = p.Append(CultureInfo.InvariantCulture, $";CN={QuoteParamIfNeeded(att.Name)}");
                 if (!string.IsNullOrWhiteSpace(att.Role))
-                    p.Append($";ROLE={att.Role.Trim().ToUpperInvariant()}");
+                    _ = p.Append(CultureInfo.InvariantCulture, $";ROLE={att.Role.Trim().ToUpperInvariant()}");
                 if (!string.IsNullOrWhiteSpace(att.PartStat))
-                    p.Append($";PARTSTAT={att.PartStat.Trim().ToUpperInvariant()}");
+                    _ = p.Append(CultureInfo.InvariantCulture, $";PARTSTAT={att.PartStat.Trim().ToUpperInvariant()}");
                 if (att.Rsvp)
-                    p.Append(";RSVP=TRUE");
+                    _ = p.Append(";RSVP=TRUE");
                 AppendLine(sb, $"ATTENDEE{p}:mailto:{att.Email.Trim()}");
             }
         }
@@ -432,9 +437,7 @@ public static partial class IcalCodec
 
         if (string.IsNullOrWhiteSpace(ev.RRule))
         {
-            if (ev.End >= rangeStart && ev.Start <= rangeEnd)
-                return [ToCalendarEventRecord(ev)];
-            return [];
+            return ev.End >= rangeStart && ev.Start <= rangeEnd ? [ToCalendarEventRecord(ev)] : [];
         }
 
         var rule = ParseRRule(ev.RRule, ev.Start.Offset);
@@ -452,10 +455,7 @@ public static partial class IcalCodec
         {
             foreach (var ex in ev.ExDates)
             {
-                if (ev.IsAllDay)
-                    exDates.Add(DateOnly.FromDateTime(ex.Date));
-                else
-                    exInstants.Add(ex.ToUniversalTime());
+                _ = ev.IsAllDay ? exDates.Add(DateOnly.FromDateTime(ex.Date)) : exInstants.Add(ex.ToUniversalTime());
             }
         }
 
@@ -463,7 +463,7 @@ public static partial class IcalCodec
         var startOffset = ev.Start.Offset;
         var startDate = DateOnly.FromDateTime(ev.Start.DateTime);
         var results = new List<CalendarEventRecord>();
-        var emitted = 0;
+        int emitted = 0;
 
         bool TryEmit(DateOnly date)
         {
@@ -486,7 +486,7 @@ public static partial class IcalCodec
                 return false;
 
             emitted++;
-            var excluded = ev.IsAllDay
+            bool excluded = ev.IsAllDay
                 ? exDates.Contains(date)
                 : exInstants.Contains(occStart.ToUniversalTime());
             if (excluded)
@@ -495,7 +495,7 @@ public static partial class IcalCodec
             var occEnd = occStart + duration;
             if (occEnd >= rangeStart && occStart <= rangeEnd)
             {
-                var occId = occStart == ev.Start
+                string occId = occStart == ev.Start
                     ? ev.Uid
                     : $"{ev.Uid}::{occStart.ToUniversalTime():yyyyMMdd'T'HHmmss'Z'}";
                 results.Add(new CalendarEventRecord(
@@ -504,7 +504,7 @@ public static partial class IcalCodec
                     Title: ev.Title,
                     Start: occStart,
                     End: occEnd,
-                    AttendeeEmails: (ev.Attendees ?? []).Select(a => a.Email).ToList(),
+                    AttendeeEmails: [.. (ev.Attendees ?? []).Select(a => a.Email)],
                     IsAllDay: ev.IsAllDay,
                     Location: ev.Location,
                     Description: ev.Description,
@@ -517,7 +517,7 @@ public static partial class IcalCodec
         const int maxIterations = 2000;
         if (rule.Freq == "DAILY")
         {
-            for (var i = 0; i < maxIterations; i++)
+            for (int i = 0; i < maxIterations; i++)
             {
                 var d = startDate.AddDays(i * rule.Interval);
                 if (!TryEmit(d))
@@ -530,18 +530,18 @@ public static partial class IcalCodec
                 ? rule.ByDay.Select(b => b.DayOfWeek).Distinct().ToList()
                 : [startDate.DayOfWeek];
             var weekStart = StartOfWeek(startDate, rule.WeekStart);
-            for (var w = 0; w < maxIterations; w++)
+            for (int w = 0; w < maxIterations; w++)
             {
                 var curWeek = weekStart.AddDays(w * 7 * rule.Interval);
                 var dates = new List<DateOnly>(7);
-                for (var d = 0; d < 7; d++)
+                for (int d = 0; d < 7; d++)
                 {
                     var cand = curWeek.AddDays(d);
                     if (weekDays.Contains(cand.DayOfWeek))
                         dates.Add(cand);
                 }
                 dates.Sort();
-                var keepGoing = true;
+                bool keepGoing = true;
                 foreach (var d in dates)
                 {
                     if (!TryEmit(d))
@@ -556,7 +556,7 @@ public static partial class IcalCodec
         }
         else if (rule.Freq == "MONTHLY")
         {
-            for (var m = 0; m < maxIterations; m++)
+            for (int m = 0; m < maxIterations; m++)
             {
                 var baseMonth = new DateOnly(startDate.Year, startDate.Month, 1).AddMonths(m * rule.Interval);
                 var candidates = new List<DateOnly>();
@@ -570,12 +570,12 @@ public static partial class IcalCodec
                 }
                 else
                 {
-                    var dim = DateTime.DaysInMonth(baseMonth.Year, baseMonth.Month);
+                    int dim = DateTime.DaysInMonth(baseMonth.Year, baseMonth.Month);
                     if (startDate.Day <= dim)
                         candidates.Add(new DateOnly(baseMonth.Year, baseMonth.Month, startDate.Day));
                 }
                 candidates.Sort();
-                var keepGoing = true;
+                bool keepGoing = true;
                 foreach (var d in candidates.Distinct())
                 {
                     if (!TryEmit(d))
@@ -590,28 +590,32 @@ public static partial class IcalCodec
         }
         else if (rule.Freq == "YEARLY")
         {
-            for (var y = 0; y < maxIterations; y++)
+            for (int y = 0; y < maxIterations; y++)
             {
-                var year = startDate.Year + y * rule.Interval;
+                int year = startDate.Year + (y * rule.Interval);
                 if (year > 9999)
                     break;
                 var months = rule.ByMonth.Count > 0 ? rule.ByMonth : [startDate.Month];
                 var candidates = new List<DateOnly>();
-                foreach (var month in months)
+                foreach (int month in months)
                 {
                     if (rule.ByDay.Count > 0)
+                    {
                         candidates.AddRange(MatchByDayInMonth(year, month, rule.ByDay));
+                    }
                     else if (rule.ByMonthDay.Count > 0)
+                    {
                         candidates.AddRange(MatchMonthDays(year, month, rule.ByMonthDay));
+                    }
                     else
                     {
-                        var dim = DateTime.DaysInMonth(year, month);
+                        int dim = DateTime.DaysInMonth(year, month);
                         if (startDate.Day <= dim)
                             candidates.Add(new DateOnly(year, month, startDate.Day));
                     }
                 }
                 candidates.Sort();
-                var keepGoing = true;
+                bool keepGoing = true;
                 foreach (var d in candidates.Distinct())
                 {
                     if (!TryEmit(d))
@@ -637,7 +641,7 @@ public static partial class IcalCodec
         ArgumentNullException.ThrowIfNull(invite);
         ArgumentException.ThrowIfNullOrWhiteSpace(attendeeEmail);
 
-        var normStat = partStat.Trim().ToUpperInvariant() switch
+        string normStat = partStat.Trim().ToUpperInvariant() switch
         {
             "ACCEPTED" or "ACCEPT" => "ACCEPTED",
             "DECLINED" or "DECLINE" => "DECLINED",
@@ -665,7 +669,7 @@ public static partial class IcalCodec
     {
         result = default;
         isDateOnly = false;
-        var s = raw.Trim();
+        string s = raw.Trim();
         if (s.Length == 0)
             return false;
 
@@ -706,15 +710,18 @@ public static partial class IcalCodec
         return DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out result);
     }
 
-    private static TimeZoneInfo? ResolveTimeZone(string? tzId)
+    static TimeZoneInfo? ResolveTimeZone(string? tzId)
     {
         if (string.IsNullOrWhiteSpace(tzId))
             return null;
-        var trimmed = tzId.Trim();
+        string trimmed = tzId.Trim();
         if (trimmed.Equals("UTC", StringComparison.OrdinalIgnoreCase)
             || trimmed.Equals("GMT", StringComparison.OrdinalIgnoreCase)
             || trimmed.Equals("Z", StringComparison.OrdinalIgnoreCase))
+        {
             return TimeZoneInfo.Utc;
+        }
+
         try
         {
             return TimeZoneInfo.FindSystemTimeZoneById(trimmed);
@@ -729,14 +736,14 @@ public static partial class IcalCodec
         }
     }
 
-    private static bool TryParseIsoDuration(string raw, out TimeSpan duration)
+    static bool TryParseIsoDuration(string raw, out TimeSpan duration)
     {
         duration = default;
         var m = IsoDurationRegex().Match(raw.Trim());
         if (!m.Success)
             return false;
-        var any = false;
-        for (var g = 2; g <= 7; g++)
+        bool any = false;
+        for (int g = 2; g <= 7; g++)
         {
             if (m.Groups[g].Success && m.Groups[g].Length > 0)
             {
@@ -747,86 +754,90 @@ public static partial class IcalCodec
         if (!any)
             return false;
 
-        var sign = m.Groups[1].Value == "-" ? -1 : 1;
-        long Parse(int idx) => m.Groups[idx].Success && long.TryParse(m.Groups[idx].Value, out var v) ? v : 0;
-        var totalSecs = (Parse(2) * 7 + Parse(3)) * 86400 + Parse(4) * 3600 + Parse(5) * 60 + Parse(6);
+        int sign = m.Groups[1].Value == "-" ? -1 : 1;
+        long Parse(int idx) => m.Groups[idx].Success && long.TryParse(m.Groups[idx].Value, out long v) ? v : 0;
+        long totalSecs = (((Parse(2) * 7) + Parse(3)) * 86400) + (Parse(4) * 3600) + (Parse(5) * 60) + Parse(6);
         duration = TimeSpan.FromSeconds(sign * totalSecs);
         return true;
     }
 
-    private static DateOnly StartOfWeek(DateOnly date, DayOfWeek weekStart)
+    static DateOnly StartOfWeek(DateOnly date, DayOfWeek weekStart)
     {
-        var diff = (7 + (date.DayOfWeek - weekStart)) % 7;
+        int diff = (7 + (date.DayOfWeek - weekStart)) % 7;
         return date.AddDays(-diff);
     }
 
-    private static IReadOnlyList<DateOnly> MatchByDayInMonth(int year, int month, IReadOnlyList<ByDayRule> specs)
+    static IReadOnlyList<DateOnly> MatchByDayInMonth(int year, int month, IReadOnlyList<ByDayRule> specs)
     {
-        var dim = DateTime.DaysInMonth(year, month);
+        int dim = DateTime.DaysInMonth(year, month);
         var result = new List<DateOnly>();
         foreach (var spec in specs)
         {
             var matching = new List<DateOnly>();
-            for (var day = 1; day <= dim; day++)
+            for (int day = 1; day <= dim; day++)
             {
                 var d = new DateOnly(year, month, day);
                 if (d.DayOfWeek == spec.DayOfWeek)
                     matching.Add(d);
             }
             if (spec.Nth == 0)
+            {
                 result.AddRange(matching);
+            }
             else if (spec.Nth > 0 && spec.Nth <= matching.Count)
+            {
                 result.Add(matching[spec.Nth - 1]);
+            }
             else if (spec.Nth < 0)
             {
-                var idx = matching.Count + spec.Nth;
+                int idx = matching.Count + spec.Nth;
                 if (idx >= 0 && idx < matching.Count)
                     result.Add(matching[idx]);
             }
         }
         result.Sort();
-        return result.Distinct().ToList();
+        return [.. result.Distinct()];
     }
 
-    private static IReadOnlyList<DateOnly> MatchMonthDays(int year, int month, IReadOnlyList<int> monthDays)
+    static IReadOnlyList<DateOnly> MatchMonthDays(int year, int month, IReadOnlyList<int> monthDays)
     {
-        var dim = DateTime.DaysInMonth(year, month);
+        int dim = DateTime.DaysInMonth(year, month);
         var result = new List<DateOnly>();
-        foreach (var md in monthDays)
+        foreach (int md in monthDays)
         {
-            var day = md > 0 ? md : dim + 1 + md;
+            int day = md > 0 ? md : dim + 1 + md;
             if (day >= 1 && day <= dim)
                 result.Add(new DateOnly(year, month, day));
         }
         result.Sort();
-        return result.Distinct().ToList();
+        return [.. result.Distinct()];
     }
 
-    private static ParsedRRule ParseRRule(string rruleStr, TimeSpan defaultOffset)
+    static ParsedRRule ParseRRule(string rruleStr, TimeSpan defaultOffset)
     {
-        var clean = rruleStr.Trim();
+        string clean = rruleStr.Trim();
         if (clean.StartsWith("RRULE:", StringComparison.OrdinalIgnoreCase))
             clean = clean[6..].Trim();
 
         var rule = new ParsedRRule();
-        foreach (var part in clean.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        foreach (string part in clean.Split(';', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
         {
-            var eq = part.IndexOf('=');
+            int eq = part.IndexOf('=');
             if (eq <= 0)
                 continue;
-            var key = part[..eq].Trim().ToUpperInvariant();
-            var val = part[(eq + 1)..].Trim();
+            string key = part[..eq].Trim().ToUpperInvariant();
+            string val = part[(eq + 1)..].Trim();
             switch (key)
             {
                 case "FREQ":
                     rule.Freq = val.ToUpperInvariant();
                     break;
                 case "INTERVAL":
-                    if (int.TryParse(val, out var iv))
+                    if (int.TryParse(val, out int iv))
                         rule.Interval = Math.Max(1, iv);
                     break;
                 case "COUNT":
-                    if (int.TryParse(val, out var cnt))
+                    if (int.TryParse(val, out int cnt))
                         rule.Count = Math.Max(0, cnt);
                     break;
                 case "WKST":
@@ -834,7 +845,7 @@ public static partial class IcalCodec
                         rule.WeekStart = ws;
                     break;
                 case "UNTIL":
-                    if (TryParseIcalDateTime(val, null, false, out var untilDt, out var dateOnly))
+                    if (TryParseIcalDateTime(val, null, false, out var untilDt, out bool dateOnly))
                     {
                         rule.HasUntil = true;
                         rule.UntilIsDateOnly = dateOnly;
@@ -843,30 +854,32 @@ public static partial class IcalCodec
                     }
                     break;
                 case "BYDAY":
-                    foreach (var tok in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    foreach (string tok in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
                         var m = ByDayRegex().Match(tok);
                         if (m.Success && TryParseDayToken(m.Groups[2].Value, out var dow))
                         {
-                            var nth = m.Groups[1].Success && int.TryParse(m.Groups[1].Value, out var n) ? n : 0;
+                            int nth = m.Groups[1].Success && int.TryParse(m.Groups[1].Value, out int n) ? n : 0;
                             rule.ByDay.Add(new ByDayRule(nth, dow));
                         }
                     }
                     break;
                 case "BYMONTH":
-                    foreach (var tok in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    foreach (string tok in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
-                        if (int.TryParse(tok, out var mo) && mo is >= 1 and <= 12)
+                        if (int.TryParse(tok, out int mo) && mo is >= 1 and <= 12)
                             rule.ByMonth.Add(mo);
                     }
                     rule.ByMonth.Sort();
                     break;
                 case "BYMONTHDAY":
-                    foreach (var tok in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    foreach (string tok in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
-                        if (int.TryParse(tok, out var md) && md is not 0 and >= -31 and <= 31)
+                        if (int.TryParse(tok, out int md) && md is not 0 and >= -31 and <= 31)
                             rule.ByMonthDay.Add(md);
                     }
+                    break;
+                default:
                     break;
             }
         }
@@ -875,7 +888,7 @@ public static partial class IcalCodec
         return rule;
     }
 
-    private static bool TryParseDayToken(string token, out DayOfWeek dow)
+    static bool TryParseDayToken(string token, out DayOfWeek dow)
     {
         switch (token.Trim().ToUpperInvariant())
         {
@@ -890,13 +903,13 @@ public static partial class IcalCodec
         }
     }
 
-    private static void AppendLine(StringBuilder sb, string line)
+    static void AppendLine(StringBuilder sb, string line)
     {
-        sb.Append(FoldLine(line));
-        sb.Append("\r\n");
+        _ = sb.Append(FoldLine(line));
+        _ = sb.Append("\r\n");
     }
 
-    private static string EscapeText(string s) =>
+    static string EscapeText(string s) =>
         s.Replace("\\", "\\\\")
          .Replace("\r\n", "\\n")
          .Replace("\r", "\\n")
@@ -904,88 +917,89 @@ public static partial class IcalCodec
          .Replace(";", "\\;")
          .Replace(",", "\\,");
 
-    private static string UnescapeText(string s)
+    static string UnescapeText(string s)
     {
         var sb = new StringBuilder(s.Length);
-        for (var i = 0; i < s.Length; i++)
+        for (int i = 0; i < s.Length; i++)
         {
             if (s[i] == '\\' && i + 1 < s.Length)
             {
-                var next = s[i + 1];
-                if (next is 'n' or 'N') { sb.Append('\n'); i++; continue; }
-                if (next is '\\' or ';' or ',') { sb.Append(next); i++; continue; }
+                char next = s[i + 1];
+                if (next is 'n' or 'N') { _ = sb.Append('\n'); i++; continue; }
+                if (next is '\\' or ';' or ',') { _ = sb.Append(next); i++; continue; }
             }
-            sb.Append(s[i]);
+            _ = sb.Append(s[i]);
         }
         return sb.ToString();
     }
 
-    private static string StripMailto(string value)
+    static string StripMailto(string value)
     {
-        var trimmed = value.Trim();
+        string trimmed = value.Trim();
         return trimmed.StartsWith("mailto:", StringComparison.OrdinalIgnoreCase)
             ? trimmed[7..].Trim()
             : trimmed;
     }
 
-    private static string QuoteParamIfNeeded(string s)
-    {
-        if (s.IndexOfAny([':', ';', ',', '"']) >= 0)
-            return "\"" + s.Replace("^", "^^").Replace("\n", "^n").Replace("\"", "^'") + "\"";
-        return s;
-    }
+    static string QuoteParamIfNeeded(string s) => s.IndexOfAny([':', ';', ',', '"']) >= 0 ? "\"" + s.Replace("^", "^^").Replace("\n", "^n").Replace("\"", "^'") + "\"" : s;
 
-    private static string UnquoteParam(string s)
+    static string UnquoteParam(string s)
     {
-        var trimmed = s.Trim();
+        string trimmed = s.Trim();
         if (trimmed.Length >= 2 && trimmed[0] == '"' && trimmed[^1] == '"')
             trimmed = trimmed[1..^1];
         return trimmed.Replace("^^", "^").Replace("^n", "\n").Replace("^'", "\"");
     }
 
-    private static ContentLine ParseContentLine(string line)
+    static ContentLine ParseContentLine(string line)
     {
-        var inQuotes = false;
-        var colon = -1;
-        for (var i = 0; i < line.Length; i++)
+        bool inQuotes = false;
+        int colon = -1;
+        for (int i = 0; i < line.Length; i++)
         {
-            if (line[i] == '"') inQuotes = !inQuotes;
+            if (line[i] == '"')
+            {
+                inQuotes = !inQuotes;
+            }
             else if (line[i] == ':' && !inQuotes) { colon = i; break; }
         }
         if (colon <= 0)
             return default;
 
-        var propPart = line[..colon];
-        var value = line[(colon + 1)..];
+        string propPart = line[..colon];
+        string value = line[(colon + 1)..];
         var segments = new List<string>();
         var cur = new StringBuilder();
         inQuotes = false;
-        for (var i = 0; i < propPart.Length; i++)
+        for (int i = 0; i < propPart.Length; i++)
         {
-            var c = propPart[i];
-            if (c == '"') { inQuotes = !inQuotes; cur.Append(c); }
-            else if (c == ';' && !inQuotes) { segments.Add(cur.ToString()); cur.Clear(); }
-            else cur.Append(c);
+            char c = propPart[i];
+            if (c == '"') { inQuotes = !inQuotes; _ = cur.Append(c); }
+            else if (c == ';' && !inQuotes) { segments.Add(cur.ToString()); _ = cur.Clear(); }
+            else
+            {
+                _ = cur.Append(c);
+            }
         }
         segments.Add(cur.ToString());
         if (segments.Count == 0 || string.IsNullOrWhiteSpace(segments[0]))
             return default;
 
-        var name = segments[0].Trim().ToUpperInvariant();
+        string name = segments[0].Trim().ToUpperInvariant();
         var prms = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        for (var i = 1; i < segments.Count; i++)
+        for (int i = 1; i < segments.Count; i++)
         {
-            var eq = segments[i].IndexOf('=');
+            int eq = segments[i].IndexOf('=');
             if (eq > 0)
                 prms[segments[i][..eq].Trim().ToUpperInvariant()] = UnquoteParam(segments[i][(eq + 1)..]);
         }
         return new ContentLine(true, name, prms, value);
     }
 
-    private readonly record struct ContentLine(bool Valid, string Name, Dictionary<string, string> Params, string Value);
-    private readonly record struct ByDayRule(int Nth, DayOfWeek DayOfWeek);
+    readonly record struct ContentLine(bool Valid, string Name, Dictionary<string, string> Params, string Value);
+    readonly record struct ByDayRule(int Nth, DayOfWeek DayOfWeek);
 
-    private sealed class ParsedRRule
+    sealed class ParsedRRule
     {
         public bool Valid { get; set; }
         public string Freq { get; set; } = string.Empty;

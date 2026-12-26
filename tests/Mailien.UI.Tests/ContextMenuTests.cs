@@ -13,13 +13,13 @@ public sealed class ContextMenuTests : BunitContext
     [Fact]
     public void RightClickThreadRow_OpensMenu_AndTogglesStarReadAndArchive()
     {
-        Services.AddMailienUiServices();
+        _ = Services.AddMailienUiServices();
         var data = Services.GetRequiredService<IMailienUiDataAdapter>();
         var cut = Render<MalleableShell>();
 
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll(".mln-thread-row")));
         var firstRow = cut.Find(".mln-thread-row");
-        var threadId = firstRow.GetAttribute("data-thread-id")!;
+        string threadId = firstRow.GetAttribute("data-thread-id")!;
 
         // Open context menu via right-click
         cut.Find($".mln-thread-row[data-thread-id='{threadId}']")
@@ -31,7 +31,7 @@ public sealed class ContextMenuTests : BunitContext
 
         // Star thread
         var starBtn = cut.Find("[data-menu-item-id='star']");
-        var initialStarLabel = starBtn.TextContent;
+        string initialStarLabel = starBtn.TextContent;
         starBtn.Click();
 
         cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[role='menu']")));
@@ -39,17 +39,17 @@ public sealed class ContextMenuTests : BunitContext
         // Re-open menu on same thread and verify AltLabel toggled (Star <-> Unstar)
         cut.Find($".mln-thread-row[data-thread-id='{threadId}']")
             .TriggerEvent("oncontextmenu", new MouseEventArgs { Button = 2, ClientX = 120, ClientY = 180 });
-        var toggledStarLabel = cut.Find("[data-menu-item-id='star']").TextContent;
+        string toggledStarLabel = cut.Find("[data-menu-item-id='star']").TextContent;
         Assert.NotEqual(initialStarLabel, toggledStarLabel);
 
         // Toggle read state
         var readBtn = cut.Find("[data-menu-item-id='read']");
-        var initialReadLabel = readBtn.TextContent;
+        string initialReadLabel = readBtn.TextContent;
         readBtn.Click();
 
         cut.Find($".mln-thread-row[data-thread-id='{threadId}']")
             .TriggerEvent("oncontextmenu", new MouseEventArgs { Button = 2, ClientX = 120, ClientY = 180 });
-        var toggledReadLabel = cut.Find("[data-menu-item-id='read']").TextContent;
+        string toggledReadLabel = cut.Find("[data-menu-item-id='read']").TextContent;
         Assert.NotEqual(initialReadLabel, toggledReadLabel);
 
         // Archive thread and verify it leaves inbox
@@ -64,7 +64,7 @@ public sealed class ContextMenuTests : BunitContext
     [Fact]
     public async Task CustomContextMenuMacro_ExecutesAllStepsOnRightClickedThread()
     {
-        Services.AddMailienUiServices();
+        _ = Services.AddMailienUiServices();
         var state = Services.GetRequiredService<WorkspaceStateService>();
         var data = Services.GetRequiredService<IMailienUiDataAdapter>();
 
@@ -82,7 +82,7 @@ public sealed class ContextMenuTests : BunitContext
 
         var cut = Render<MalleableShell>();
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindAll(".mln-thread-row")));
-        var targetId = cut.Find(".mln-thread-row").GetAttribute("data-thread-id")!;
+        string targetId = cut.Find(".mln-thread-row").GetAttribute("data-thread-id")!;
 
         cut.Find($".mln-thread-row[data-thread-id='{targetId}']")
             .TriggerEvent("oncontextmenu", new MouseEventArgs { Button = 2, ClientX = 90, ClientY = 90 });

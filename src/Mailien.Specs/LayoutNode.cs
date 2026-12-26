@@ -8,6 +8,6 @@ public sealed class LayoutNode
     public double? Ratio { get; set; }
     public int? MinWidth { get; set; }
     public string Breakpoint { get; set; } = "all";
-    public Dictionary<string, object?> Props { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, object?> Props { get; set; } = [with(StringComparer.Ordinal)];
     public List<LayoutNode> Children { get; set; } = [];
 }

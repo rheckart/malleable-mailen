@@ -17,66 +17,64 @@ public interface IBuiltInLens
 
 public static partial class OtpLensDetector
 {
-    private const int MaxScanChars = 32768;
-    private const int NearBefore = 32;
-    private const int NearAfter = 140;
+    const int MaxScanChars = 32768;
+    const int NearBefore = 32;
+    const int NearAfter = 140;
 
-    private static readonly HashSet<string> RejectedPrefixWords = new(StringComparer.OrdinalIgnoreCase)
-    {
+    static readonly HashSet<string> RejectedPrefixWords =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "zip", "postal", "area", "promo", "promotional", "coupon", "discount", "voucher",
         "offer", "referral", "gift", "error", "status", "exit", "return", "http",
         "color", "colour", "hex", "source", "vs", "claude", "qr", "bar", "dress",
         "country", "routing", "swift", "iban", "sort", "tracking", "order", "booking",
         "reservation", "flight", "product", "item", "sku", "hs", "tax", "building",
         "penal", "civil", "airport", "currency", "language", "branch", "merchant"
-    };
+    ];
 
     public static string ExtractCode(string subject, string bodyText, string snippet = "")
     {
-        var normSubj = NormalizeText(subject);
-        var normBody = NormalizeText(bodyText);
-        var candidate = Scan(normSubj, normBody);
-        if (!string.IsNullOrEmpty(candidate))
-            return candidate;
-        return string.IsNullOrWhiteSpace(snippet) ? string.Empty : Scan(normSubj, NormalizeText(snippet));
+        string normSubj = NormalizeText(subject);
+        string normBody = NormalizeText(bodyText);
+        string candidate = Scan(normSubj, normBody);
+        return !string.IsNullOrEmpty(candidate)
+            ? candidate
+            : string.IsNullOrWhiteSpace(snippet) ? string.Empty : Scan(normSubj, NormalizeText(snippet));
     }
 
-    private static string Scan(string subject, string body)
+    static string Scan(string subject, string body)
     {
-        var combined = !string.IsNullOrEmpty(subject) && !string.IsNullOrEmpty(body)
+        string combined = !string.IsNullOrEmpty(subject) && !string.IsNullOrEmpty(body)
             ? $"{subject}\n{body}"
             : !string.IsNullOrEmpty(body) ? body : subject;
         if (string.IsNullOrWhiteSpace(combined))
             return string.Empty;
 
-        var maskedSubj = MaskNoise(subject);
-        var subjHasKw = FindKeywordSpans(maskedSubj).Count > 0;
-        var masked = MaskNoise(combined);
+        string maskedSubj = MaskNoise(subject);
+        bool subjHasKw = FindKeywordSpans(maskedSubj).Count > 0;
+        string masked = MaskNoise(combined);
         var spans = FindKeywordSpans(masked);
-        if (spans.Count == 0 && !subjHasKw)
-            return string.Empty;
-
-        return PickBestCode(masked, spans, subjHasKw);
+        return spans.Count == 0 && !subjHasKw ? string.Empty : PickBestCode(masked, spans, subjHasKw);
     }
 
-    private static string NormalizeText(string? raw)
+    static string NormalizeText(string? raw)
     {
         if (string.IsNullOrEmpty(raw))
             return string.Empty;
-        var t = raw.Length > MaxScanChars ? raw[..MaxScanChars] : raw;
+        string t = raw.Length > MaxScanChars ? raw[..MaxScanChars] : raw;
         return t.Replace("\r\n", "\n", StringComparison.Ordinal)
                 .Replace('\r', '\n')
                 .Replace('\u00A0', ' ');
     }
 
-    private static string MaskNoise(string input)
+    static string MaskNoise(string input)
     {
-        var chars = input.ToCharArray();
+        char[] chars = input.ToCharArray();
         void Blank(Regex re)
         {
             foreach (Match m in re.Matches(input))
             {
-                for (var i = m.Index; i < m.Index + m.Length && i < chars.Length; i++)
+                for (int i = m.Index; i < m.Index + m.Length && i < chars.Length; i++)
                 {
                     if (chars[i] != '\n')
                         chars[i] = ' ';
@@ -92,9 +90,9 @@ public static partial class OtpLensDetector
         return new string(chars);
     }
 
-    private readonly record struct KeywordSpan(int Start, int End, int KwStart, int KwEnd, bool Strong);
+    readonly record struct KeywordSpan(int Start, int End, int KwStart, int KwEnd, bool Strong);
 
-    private static List<KeywordSpan> FindKeywordSpans(string t)
+    static List<KeywordSpan> FindKeywordSpans(string t)
     {
         var spans = new List<KeywordSpan>();
         foreach (Match m in KeywordRegex().Matches(t))
@@ -103,8 +101,8 @@ public static partial class OtpLensDetector
                 break;
             if (IsProductNameCode(t, m.Index, m.Value))
                 continue;
-            var low = m.Value.ToLowerInvariant();
-            var strong = low.Contains("one", StringComparison.Ordinal)
+            string low = m.Value.ToLowerInvariant();
+            bool strong = low.Contains("one", StringComparison.Ordinal)
                          || low.Contains("passcode", StringComparison.Ordinal)
                          || low.Contains("otp", StringComparison.Ordinal)
                          || low.Contains("2fa", StringComparison.Ordinal)
@@ -128,28 +126,26 @@ public static partial class OtpLensDetector
         return spans;
     }
 
-    private static bool IsProductNameCode(string t, int at, string word)
+    static bool IsProductNameCode(string t, int at, string word)
     {
         if (!word.Equals("code", StringComparison.OrdinalIgnoreCase))
             return false;
-        var sliceStart = Math.Max(0, at - 24);
-        var before = t[sliceStart..at];
+        int sliceStart = Math.Max(0, at - 24);
+        string before = t[sliceStart..at];
         var m = PrevWordRegex().Match(before);
         if (!m.Success)
             return false;
-        var prev = m.Groups[1].Value;
+        string prev = m.Groups[1].Value;
         if (RejectedPrefixWords.Contains(prev))
             return true;
-        if (word.Length > 0 && char.IsUpper(word[0]) && CapWordRegex().IsMatch(prev) && !AuthPrefixRegex().IsMatch(prev))
-            return true;
-        return false;
+        return word.Length > 0 && char.IsUpper(word[0]) && CapWordRegex().IsMatch(prev) && !AuthPrefixRegex().IsMatch(prev);
     }
 
-    private static bool IsRejectedAround(string t, int start, int end)
+    static bool IsRejectedAround(string t, int start, int end)
     {
         if (start > 0)
         {
-            var prev = t[start - 1];
+            char prev = t[start - 1];
             if (prev is '$' or '€' or '£' or '¥' or '+' or '(')
                 return true;
             if (prev == '.' && start >= 2 && char.IsAsciiDigit(t[start - 2]))
@@ -157,61 +153,68 @@ public static partial class OtpLensDetector
         }
         if (end < t.Length)
         {
-            var tail = t[end..Math.Min(t.Length, end + 12)];
+            string tail = t[end..Math.Min(t.Length, end + 12)];
             if (UnitSuffixRegex().IsMatch(tail))
                 return true;
             if (tail.StartsWith('.') && tail.Length >= 2 && char.IsAsciiDigit(tail[1]))
                 return true;
         }
-        var lbStart = Math.Max(0, start - 28);
+        int lbStart = Math.Max(0, start - 28);
         return NonOtpPrefixRegex().IsMatch(t[lbStart..start]);
     }
 
-    private static bool IsStandaloneLine(string t, int start, int end)
+    static bool IsStandaloneLine(string t, int start, int end)
     {
-        var ls = start;
+        int ls = start;
         while (ls > 0 && t[ls - 1] != '\n') ls--;
-        var le = end;
+        int le = end;
         while (le < t.Length && t[le] != '\n') le++;
         return string.IsNullOrWhiteSpace(t[ls..start]) && string.IsNullOrWhiteSpace(t[end..le]);
     }
 
-    private static int ScoreCandidate(string t, string code, int start, int end, List<KeywordSpan> spans, bool subjHasKw, bool isNumeric)
+    static int ScoreCandidate(string t, string code, int start, int end, List<KeywordSpan> spans, bool subjHasKw, bool isNumeric)
     {
-        var bestDist = 10000;
-        var afterKw = false;
-        var nearStrong = false;
+        int bestDist = 10000;
+        bool afterKw = false;
+        bool nearStrong = false;
         foreach (var sp in spans)
         {
             if (start >= sp.Start && start < sp.End)
             {
-                var dist = 0;
+                int dist = 0;
                 if (start >= sp.KwEnd) { dist = start - sp.KwEnd; afterKw = true; }
-                else if (end <= sp.KwStart) dist = sp.KwStart - end;
+                else if (end <= sp.KwStart)
+                {
+                    dist = sp.KwStart - end;
+                }
+
                 if (dist < bestDist) { bestDist = dist; nearStrong = sp.Strong; }
-                else if (dist == bestDist && sp.Strong) nearStrong = true;
+                else if (dist == bestDist && sp.Strong)
+                {
+                    nearStrong = true;
+                }
             }
         }
-        var score = (isNumeric ? 40 : 0) + (nearStrong ? 25 : 0) + (subjHasKw ? 10 : 0) + (afterKw ? 12 : 0) + (IsStandaloneLine(t, start, end) ? 20 : 0);
+        int score = (isNumeric ? 40 : 0) + (nearStrong ? 25 : 0) + (subjHasKw ? 10 : 0) + (afterKw ? 12 : 0) + (IsStandaloneLine(t, start, end) ? 20 : 0);
         score += code.Length switch { 6 => 18, 5 or 7 or 8 => 10, 4 => 4, _ => 0 };
-        score += Math.Max(0, 30 - bestDist / 4);
+        score += Math.Max(0, 30 - (bestDist / 4));
         return score;
     }
 
-    private static string PickBestCode(string t, List<KeywordSpan> spans, bool subjHasKw)
+    static string PickBestCode(string t, List<KeywordSpan> spans, bool subjHasKw)
     {
         var candidates = new List<(string Code, int Score, int Pos)>();
         foreach (Match m in NumericCodeRegex().Matches(t))
         {
             var g = m.Groups[1];
-            var inside = spans.Any(sp => g.Index >= sp.Start && g.Index < sp.End);
-            var standalone = IsStandaloneLine(t, g.Index, g.Index + g.Length);
+            bool inside = spans.Any(sp => g.Index >= sp.Start && g.Index < sp.End);
+            bool standalone = IsStandaloneLine(t, g.Index, g.Index + g.Length);
             if (!inside && !(subjHasKw && standalone))
                 continue;
             if (IsRejectedAround(t, g.Index, g.Index + g.Length))
                 continue;
 
-            var value = LeadLetterRegex().Replace(g.Value, string.Empty);
+            string value = LeadLetterRegex().Replace(g.Value, string.Empty);
             value = SepRegex().Replace(value, string.Empty);
             if (value.Length is < 4 or > 8 || YearRegex().IsMatch(value))
                 continue;
@@ -232,7 +235,7 @@ public static partial class OtpLensDetector
                 continue;
             if (IsRejectedAround(t, g.Index, g.Index + g.Length))
                 continue;
-            var raw = g.Value;
+            string raw = g.Value;
             if (!raw.Any(char.IsAsciiDigit) || !raw.Any(c => c is >= 'A' and <= 'Z'))
                 continue;
             candidates.Add((raw, ScoreCandidate(t, raw, g.Index, g.Index + g.Length, spans, subjHasKw, false), g.Index));
@@ -298,11 +301,10 @@ public sealed class OtpLens : IBuiltInLens
 
     public LensEvaluationResult Evaluate(MessageRecord message)
     {
-        var code = OtpLensDetector.ExtractCode(message.Subject, message.BodyText, message.Snippet);
-        if (string.IsNullOrEmpty(code))
-            return new LensEvaluationResult(Id, message.Id, false, new Dictionary<string, string>());
-
-        return new LensEvaluationResult(
+        string code = OtpLensDetector.ExtractCode(message.Subject, message.BodyText, message.Snippet);
+        return string.IsNullOrEmpty(code)
+            ? new LensEvaluationResult(Id, message.Id, false, new Dictionary<string, string>())
+            : new LensEvaluationResult(
             LensId: Id,
             MessageId: message.Id,
             Matched: true,
@@ -359,10 +361,10 @@ public sealed partial class IcsInviteLens : IBuiltInLens
 
     public LensEvaluationResult Evaluate(MessageRecord message)
     {
-        var hasIcsAttachment = message.Attachments.Any(a =>
+        bool hasIcsAttachment = message.Attachments.Any(a =>
             a.Filename.EndsWith(".ics", StringComparison.OrdinalIgnoreCase)
             || a.MimeType.Contains("text/calendar", StringComparison.OrdinalIgnoreCase));
-        var bodyHasVevent = (message.BodyText ?? string.Empty).Contains("BEGIN:VEVENT", StringComparison.OrdinalIgnoreCase);
+        bool bodyHasVevent = (message.BodyText ?? string.Empty).Contains("BEGIN:VEVENT", StringComparison.OrdinalIgnoreCase);
 
         if (!hasIcsAttachment && !bodyHasVevent)
             return new LensEvaluationResult(Id, message.Id, false, new Dictionary<string, string>());
@@ -378,7 +380,7 @@ public sealed partial class IcsInviteLens : IBuiltInLens
 
         if (bodyHasVevent)
         {
-            var body = message.BodyText ?? string.Empty;
+            string body = message.BodyText ?? string.Empty;
             SetIfMatch(fields, "uid", UidRegex().Match(body));
             SetIfMatch(fields, "title", SummaryRegex().Match(body));
             SetIfMatch(fields, "start", DtStartRegex().Match(body));
@@ -394,7 +396,7 @@ public sealed partial class IcsInviteLens : IBuiltInLens
         return new LensEvaluationResult(Id, message.Id, true, fields, types);
     }
 
-    private static void SetIfMatch(Dictionary<string, string> fields, string key, Match m)
+    static void SetIfMatch(Dictionary<string, string> fields, string key, Match m)
     {
         if (m.Success)
             fields[key] = m.Groups[1].Value.Trim();
@@ -454,7 +456,7 @@ public sealed partial class ScamCheckLens : IBuiltInLens
 
     public LensEvaluationResult Evaluate(MessageRecord message)
     {
-        var score = message.LocalScamScore;
+        int score = message.LocalScamScore;
         var flags = new List<string>();
 
         var auth = ScamShieldEngine.ParseAuthenticationResults(message.AuthResults);
@@ -462,7 +464,7 @@ public sealed partial class ScamCheckLens : IBuiltInLens
         if (auth.SpfFailed) { score = Math.Max(score, score + 20); flags.Add("spf_fail"); }
         if (auth.DkimFailed) { score = Math.Max(score, score + 20); flags.Add("dkim_fail"); }
 
-        var hay = $"{message.Subject}\n{message.BodyText}".ToLowerInvariant();
+        string hay = $"{message.Subject}\n{message.BodyText}".ToLowerInvariant();
         if (GiftRegex().IsMatch(hay)) { score += 40; flags.Add("gift_card_language"); }
         if (WireRegex().IsMatch(hay)) { score += 25; flags.Add("wire_crypto_language"); }
         if (UrgencyRegex().IsMatch(hay)) { score += 20; flags.Add("urgency_language"); }
@@ -472,7 +474,7 @@ public sealed partial class ScamCheckLens : IBuiltInLens
         if (score < 25)
             return new LensEvaluationResult(Id, message.Id, false, new Dictionary<string, string>());
 
-        var riskLevel = score >= 60 ? "likely_scam" : "suspicious";
+        string riskLevel = score >= 60 ? "likely_scam" : "suspicious";
         return new LensEvaluationResult(
             LensId: Id,
             MessageId: message.Id,
@@ -547,8 +549,8 @@ public sealed partial class NewsletterLens : IBuiltInLens
         if (!message.HasListUnsubscribe)
             return new LensEvaluationResult(Id, message.Id, false, new Dictionary<string, string>());
 
-        var subjAndBody = $"{message.Subject}\n{message.BodyText}";
-        var senderDom = DomainIntelChecker.RegistrableDomain(message.From.Email);
+        string subjAndBody = $"{message.Subject}\n{message.BodyText}";
+        string senderDom = DomainIntelChecker.RegistrableDomain(message.From.Email);
         var cadence = CadenceRegex().Match(subjAndBody);
         var fields = new Dictionary<string, string>(StringComparer.Ordinal)
         {

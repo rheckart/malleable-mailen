@@ -9,7 +9,7 @@ namespace Mailien.Providers.Tests;
 
 public sealed class LiveProviderWiringTests
 {
-    private static AccountRecord MakeAccount(
+    static AccountRecord MakeAccount(
         string id,
         string provider,
         string email = "maya@example.com",
@@ -30,7 +30,7 @@ public sealed class LiveProviderWiringTests
             SupportsCalDav: supportsCalDav,
             SupportsCardDav: supportsCardDav);
 
-    private static MessageRecord MakeMessage(string id, string accountId, string threadId, string subject = "Hello") =>
+    static MessageRecord MakeMessage(string id, string accountId, string threadId, string subject = "Hello") =>
         new(
             id,
             accountId,
@@ -108,10 +108,10 @@ public sealed class LiveProviderWiringTests
 
         var handler = new MockHttpMessageHandler((req, _) =>
         {
-            var host = req.RequestUri!.Host;
+            string host = req.RequestUri!.Host;
             if (host == "api.fastmail.com" && req.RequestUri.AbsolutePath == "/jmap/session")
             {
-                return MockHttpMessageHandler.JsonResponse("""
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                 {
                   "apiUrl": "https://api.fastmail.com/jmap/api/",
                   "primaryAccounts": { "urn:ietf:params:jmap:mail": "u1" },
@@ -124,10 +124,10 @@ public sealed class LiveProviderWiringTests
             if (host == "carddav.fastmail.com" && req.Method.Method == "PROPFIND")
                 return MockHttpMessageHandler.XmlResponse("""<d:multistatus xmlns:d="DAV:"/>""");
             if (host == "www.googleapis.com")
-                return MockHttpMessageHandler.JsonResponse("""{"items":[]}""");
-            if (host == "people.googleapis.com")
-                return MockHttpMessageHandler.JsonResponse("""{"connections":[]}""");
-            return MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"items":[]}""");
+            return host == "people.googleapis.com"
+                ? MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"connections":[]}""")
+                : MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
         });
 
         using var http = new HttpClient(handler);
@@ -138,20 +138,20 @@ public sealed class LiveProviderWiringTests
 
         // Even with ServerUrl pointing to JMAP session, CalDAV/CardDAV derive Fastmail DAV URLs.
         var calDav = new CalDavProvider(http, secrets);
-        await calDav.SyncCalendarsAsync(fmAcc, null);
+        _ = await calDav.SyncCalendarsAsync(fmAcc, null);
         Assert.Equal("caldav.fastmail.com", handler.Requests[1].Uri.Host);
         Assert.StartsWith("Basic ", handler.Requests[1].AuthHeader);
 
         var cardDav = new CardDavProvider(http, secrets);
-        await cardDav.SyncContactsAsync(fmAcc, null);
+        _ = await cardDav.SyncContactsAsync(fmAcc, null);
         Assert.Equal("carddav.fastmail.com", handler.Requests[2].Uri.Host);
         Assert.StartsWith("Basic ", handler.Requests[2].AuthHeader);
 
         var gmAcc = MakeAccount("gm1", "gmail_oauth", "maya@gmail.com");
-        await new GoogleCalendarProvider(http, secrets).SyncCalendarsAsync(gmAcc, null);
+        _ = await new GoogleCalendarProvider(http, secrets).SyncCalendarsAsync(gmAcc, null);
         Assert.Equal("Bearer desktop-google-tok", handler.Requests[3].AuthHeader);
 
-        await new GoogleContactsProvider(http, secrets).SyncContactsAsync(gmAcc, null);
+        _ = await new GoogleContactsProvider(http, secrets).SyncContactsAsync(gmAcc, null);
         Assert.Equal("Bearer desktop-google-tok", handler.Requests[4].AuthHeader);
     }
 
@@ -224,10 +224,10 @@ public sealed class LiveProviderWiringTests
         var eventsOrder = new List<string>();
         var handler = new MockHttpMessageHandler((req, body) =>
         {
-            var host = req.RequestUri!.Host;
+            string host = req.RequestUri!.Host;
             if (host == "api.fastmail.com" && req.RequestUri.AbsolutePath == "/jmap/session")
             {
-                return MockHttpMessageHandler.JsonResponse("""
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                 {
                   "apiUrl": "https://api.fastmail.com/jmap/api/",
                   "primaryAccounts": { "urn:ietf:params:jmap:mail": "u1" },
@@ -242,8 +242,8 @@ public sealed class LiveProviderWiringTests
                 var responses = new JsonArray();
                 foreach (var c in calls.EnumerateArray())
                 {
-                    var name = c[0].GetString()!;
-                    var callId = c[2].GetString()!;
+                    string name = c[0].GetString()!;
+                    string callId = c[2].GetString()!;
                     if (name == "Email/set")
                     {
                         eventsOrder.Add("outbox_flushed");
@@ -281,9 +281,9 @@ public sealed class LiveProviderWiringTests
                 }
                 return MockHttpMessageHandler.JsonResponse(new JsonObject { ["methodResponses"] = responses }.ToJsonString());
             }
-            if (host is "caldav.fastmail.com" or "carddav.fastmail.com")
-                return MockHttpMessageHandler.XmlResponse("<error/>", HttpStatusCode.Unauthorized);
-            return MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
+            return host is "caldav.fastmail.com" or "carddav.fastmail.com"
+                ? MockHttpMessageHandler.XmlResponse("<error/>", HttpStatusCode.Unauthorized)
+                : MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
         });
 
         using var http = new HttpClient(handler);
@@ -326,23 +326,23 @@ public sealed class LiveProviderWiringTests
 
         // Fastmail sync: pre-flushes outbox, syncs mail + identity, logs warnings (not errors) for 401 DAV.
         var fmResult = await engine.SyncAccountAsync(fmAcc.Id);
-        Assert.Single(fmResult.Messages);
+        _ = Assert.Single(fmResult.Messages);
         Assert.Equal(["outbox_flushed", "mail_synced"], eventsOrder);
         Assert.Empty(await store.GetPendingOutboxOpsAsync(fmAcc.Id));
-        Assert.Single(await store.GetIdentitiesAsync(fmAcc.Id));
-        Assert.NotNull((await store.GetAccountAsync(fmAcc.Id))!.LastSyncedAt);
+        _ = Assert.Single(await store.GetIdentitiesAsync(fmAcc.Id));
+        _ = Assert.NotNull((await store.GetAccountAsync(fmAcc.Id))!.LastSyncedAt);
         Assert.Null((await store.GetAccountAsync(fmAcc.Id))!.LastError);
         Assert.Contains(store.Errors, e => e.AccountId == fmAcc.Id && e.Scope == "calendar_sync" && e.Severity == "warning");
         Assert.Contains(store.Errors, e => e.AccountId == fmAcc.Id && e.Scope == "contacts_sync" && e.Severity == "warning");
 
         // Gmail sync: persists mail + calendar + events + address book + contacts + cursors.
-        await engine.SyncAccountAsync(gmAcc.Id);
+        _ = await engine.SyncAccountAsync(gmAcc.Id);
         Assert.NotNull(await store.GetMessageAsync("m_gm_1"));
-        Assert.Single(await store.GetCalendarsAsync(gmAcc.Id));
-        Assert.Single(await store.GetCalendarEventsAsync(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1), "cal_1"));
+        _ = Assert.Single(await store.GetCalendarsAsync(gmAcc.Id));
+        _ = Assert.Single(await store.GetCalendarEventsAsync(DateTimeOffset.UtcNow.AddDays(-1), DateTimeOffset.UtcNow.AddDays(1), "cal_1"));
         Assert.Equal("cal_tok_1", await store.GetSyncCursorAsync(gmAcc.Id, "calendar"));
-        Assert.Single(await store.GetAddressBooksAsync(gmAcc.Id));
-        Assert.Single(await store.GetContactsAsync());
+        _ = Assert.Single(await store.GetAddressBooksAsync(gmAcc.Id));
+        _ = Assert.Single(await store.GetContactsAsync());
         Assert.Equal("con_tok_1", await store.GetSyncCursorAsync(gmAcc.Id, "contacts"));
     }
 
@@ -356,7 +356,7 @@ public sealed class LiveProviderWiringTests
         await secrets.SetAsync("account_secret:gm1:oauth_client_id", "client-id-1");
         await secrets.SetAsync("account_secret:gm1:oauth_client_secret", "client-sec-1");
 
-        var refreshCount = 0;
+        int refreshCount = 0;
         var postBodies = new List<string>();
         var handler = new MockHttpMessageHandler((req, body) =>
         {
@@ -365,28 +365,28 @@ public sealed class LiveProviderWiringTests
                 refreshCount++;
                 Assert.Contains("refresh_token=refresh-tok", body);
                 Assert.Contains("client_id=client-id-1", body);
-                var tok = refreshCount == 1 ? "fresh-tok-1" : "fresh-tok-2";
+                string tok = refreshCount == 1 ? "fresh-tok-1" : "fresh-tok-2";
                 return MockHttpMessageHandler.JsonResponse($$"""{"access_token":"{{tok}}","expires_in":3600}""");
             }
 
-            if (req.RequestUri.AbsolutePath.EndsWith("/labels"))
+            if (req.RequestUri.AbsolutePath.EndsWith("/labels", StringComparison.Ordinal))
             {
                 if (req.Headers.Authorization?.Parameter == "expired-tok")
-                    return MockHttpMessageHandler.JsonResponse("""{"error":"invalid_token"}""", HttpStatusCode.Unauthorized);
+                    return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"error":"invalid_token"}""", HttpStatusCode.Unauthorized);
                 Assert.Equal("fresh-tok-1", req.Headers.Authorization?.Parameter);
-                return MockHttpMessageHandler.JsonResponse("""{"labels":[{"id":"INBOX","name":"INBOX"}]}""");
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"labels":[{"id":"INBOX","name":"INBOX"}]}""");
             }
 
-            if (req.RequestUri.AbsolutePath.EndsWith("/messages") && req.Method == HttpMethod.Get)
-                return MockHttpMessageHandler.JsonResponse("""{"messages":[],"historyId":"h9"}""");
+            if (req.RequestUri.AbsolutePath.EndsWith("/messages", StringComparison.Ordinal) && req.Method == HttpMethod.Get)
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"messages":[],"historyId":"h9"}""");
 
-            if (req.RequestUri.AbsolutePath.EndsWith("/modify"))
+            if (req.RequestUri.AbsolutePath.EndsWith("/modify", StringComparison.Ordinal))
             {
                 postBodies.Add(body);
                 if (req.Headers.Authorization?.Parameter == "fresh-tok-1")
-                    return MockHttpMessageHandler.JsonResponse("""{"error":"expired"}""", HttpStatusCode.Unauthorized);
+                    return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"error":"expired"}""", HttpStatusCode.Unauthorized);
                 Assert.Equal("fresh-tok-2", req.Headers.Authorization?.Parameter);
-                return MockHttpMessageHandler.JsonResponse("""{"id":"m1"}""");
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"id":"m1"}""");
             }
 
             return MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
@@ -426,7 +426,7 @@ public sealed class LiveProviderWiringTests
         var events = new List<SyncEngineEventArgs>();
         engine.DataChanged += (_, e) => events.Add(e);
 
-        var sentId = await engine.SendMessageAsync(fmAcc.Id, new SendMessageRequest(
+        string sentId = await engine.SendMessageAsync(fmAcc.Id, new SendMessageRequest(
             fmAcc.Id, null,
             new EmailAddress("Maya", fmAcc.Email),
             [new EmailAddress("Bob", "bob@example.org")], [], [],
@@ -455,21 +455,21 @@ public sealed class LiveProviderWiringTests
         await secrets.SetAsync("gm1:oauth_refresh_token", "refresh-tok");
         await secrets.SetAsync("gm1:oauth_client_id", "cid");
 
-        var cal1Attempt = 0;
+        int cal1Attempt = 0;
         var handler = new MockHttpMessageHandler((req, body) =>
         {
             var uri = req.RequestUri!;
             if (uri.Host == "oauth2.googleapis.com")
-                return MockHttpMessageHandler.JsonResponse("""{"access_token":"fresh-tok","expires_in":3600}""");
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"access_token":"fresh-tok","expires_in":3600}""");
 
             if (req.Headers.Authorization?.Parameter != "fresh-tok")
-                return MockHttpMessageHandler.JsonResponse("""{"error":"unauthorized"}""", HttpStatusCode.Unauthorized);
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"error":"unauthorized"}""", HttpStatusCode.Unauthorized);
 
-            if (uri.AbsolutePath.EndsWith("/calendarList"))
+            if (uri.AbsolutePath.EndsWith("/calendarList", StringComparison.Ordinal))
             {
-                if (!uri.Query.Contains("pageToken=p2"))
-                    return MockHttpMessageHandler.JsonResponse("""{"items":[{"id":"cal1","summary":"Primary","primary":true,"backgroundColor":"#14a434","accessRole":"owner","selected":true}],"nextPageToken":"p2"}""");
-                return MockHttpMessageHandler.JsonResponse("""{"items":[{"id":"cal2","summaryOverride":"Team Cal","backgroundColor":"#60a5fa","accessRole":"reader","selected":false}]}""");
+                return !uri.Query.Contains("pageToken=p2")
+                    ? MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"items":[{"id":"cal1","summary":"Primary","primary":true,"backgroundColor":"#14a434","accessRole":"owner","selected":true}],"nextPageToken":"p2"}""")
+                    : MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"items":[{"id":"cal2","summaryOverride":"Team Cal","backgroundColor":"#60a5fa","accessRole":"reader","selected":false}]}""");
             }
 
             if (uri.AbsolutePath.Contains("/calendars/cal1/events"))
@@ -477,9 +477,9 @@ public sealed class LiveProviderWiringTests
                 if (uri.Query.Contains("syncToken=stale-tok-1"))
                 {
                     cal1Attempt++;
-                    return MockHttpMessageHandler.JsonResponse("""{"error":{"code":410,"message":"Sync token is no longer valid."}}""", HttpStatusCode.Gone);
+                    return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"error":{"code":410,"message":"Sync token is no longer valid."}}""", HttpStatusCode.Gone);
                 }
-                return MockHttpMessageHandler.JsonResponse("""
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                 {
                   "items": [{
                     "id": "e1",
@@ -499,7 +499,7 @@ public sealed class LiveProviderWiringTests
             {
                 Assert.Contains("syncToken=good-tok-2", uri.Query);
                 Assert.DoesNotContain("stale-tok-1", uri.Query);
-                return MockHttpMessageHandler.JsonResponse("""
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                 {
                   "items": [{
                     "id": "e2",
@@ -520,7 +520,7 @@ public sealed class LiveProviderWiringTests
         var acc = MakeAccount("gm1", "gmail_oauth", "rob@gmail.com");
 
         // 1. Per-calendar cursor map handles 410 on cal1 while keeping incremental sync on cal2.
-        var initialCursor = GoogleCalendarProvider.SerializeCursorMap(new Dictionary<string, string>
+        string initialCursor = GoogleCalendarProvider.SerializeCursorMap(new Dictionary<string, string>
         {
             ["cal1"] = "stale-tok-1",
             ["cal2"] = "good-tok-2"
@@ -559,17 +559,16 @@ public sealed class LiveProviderWiringTests
         {
             var uri = req.RequestUri!;
             if (uri.Host == "oauth2.googleapis.com")
-                return MockHttpMessageHandler.JsonResponse("""{"access_token":"fresh-tok","expires_in":3600}""");
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"access_token":"fresh-tok","expires_in":3600}""");
             if (req.Headers.Authorization?.Parameter != "fresh-tok")
-                return MockHttpMessageHandler.JsonResponse("""{"error":"unauthorized"}""", HttpStatusCode.Unauthorized);
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"error":"unauthorized"}""", HttpStatusCode.Unauthorized);
 
             if (uri.Query.Contains("syncToken=expired-sync"))
-                return MockHttpMessageHandler.JsonResponse("""{"error":{"code":410}}""", HttpStatusCode.Gone);
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"error":{"code":410}}""", HttpStatusCode.Gone);
 
-            if (!uri.Query.Contains("pageToken=p2"))
-                return MockHttpMessageHandler.JsonResponse("""{"connections":[{"resourceName":"people/1","names":[{"displayName":"Ada"}],"emailAddresses":[{"value":"ada@example.org"}]}],"nextPageToken":"p2"}""");
-
-            return MockHttpMessageHandler.JsonResponse("""{"connections":[{"resourceName":"people/2","names":[{"displayName":"Grace"}],"emailAddresses":[{"value":"grace@example.org"}]}],"nextSyncToken":"tok-contacts-2"}""");
+            return !uri.Query.Contains("pageToken=p2")
+                ? MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"connections":[{"resourceName":"people/1","names":[{"displayName":"Ada"}],"emailAddresses":[{"value":"ada@example.org"}]}],"nextPageToken":"p2"}""")
+                : MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"connections":[{"resourceName":"people/2","names":[{"displayName":"Grace"}],"emailAddresses":[{"value":"grace@example.org"}]}],"nextSyncToken":"tok-contacts-2"}""");
         });
 
         using var http = new HttpClient(handler);
@@ -599,7 +598,7 @@ public sealed class LiveProviderWiringTests
         var secrets = new InMemorySecretStore();
         await secrets.SetAsync("fm1:fastmail_app_password", "app-pw");
 
-        var expectedGoodAuth = "Basic " + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("rob@heckart.me:app-pw"));
+        string expectedGoodAuth = "Basic " + Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes("rob@heckart.me:app-pw"));
 
         var handler = new MockHttpMessageHandler((req, _) =>
         {
@@ -681,10 +680,9 @@ public sealed class LiveProviderWiringTests
                     </d:multistatus>
                     """);
             }
-            if (uri.Host == "carddav.fastmail.com" && req.Method.Method == "REPORT")
-                return MockHttpMessageHandler.XmlResponse("""<d:multistatus xmlns:d="DAV:"/>""");
-
-            return MockHttpMessageHandler.XmlResponse("<notfound/>", HttpStatusCode.NotFound);
+            return uri.Host == "carddav.fastmail.com" && req.Method.Method == "REPORT"
+                ? MockHttpMessageHandler.XmlResponse("""<d:multistatus xmlns:d="DAV:"/>""")
+                : MockHttpMessageHandler.XmlResponse("<notfound/>", HttpStatusCode.NotFound);
         });
 
         using var http = new HttpClient(handler);
@@ -695,7 +693,7 @@ public sealed class LiveProviderWiringTests
         Assert.True(calRes.Calendars[1].IsReadOnly);
 
         var cardRes = await new CardDavProvider(http, secrets, store).SyncContactsAsync(acc, null);
-        Assert.Single(cardRes.AddressBooks);
+        _ = Assert.Single(cardRes.AddressBooks);
         Assert.Equal("Contacts", cardRes.AddressBooks[0].Name);
     }
 
@@ -722,7 +720,7 @@ public sealed class LiveProviderWiringTests
         };
 
         var engine = new SyncEngine(store, [fakeMail], calendarProviders: [fakeCal]);
-        await engine.SyncAccountAsync("gm1");
+        _ = await engine.SyncAccountAsync("gm1");
 
         var saved = Assert.Single(await store.GetCalendarsAsync("gm1"));
         Assert.Equal("Hidden Renamed", saved.Name);
@@ -739,12 +737,12 @@ public sealed class LiveProviderWiringTests
         var googleRequests = new List<(string Method, string Path, string Body)>();
         var googleHandler = new MockHttpMessageHandler((req, body) =>
         {
-            var path = req.RequestUri!.AbsolutePath;
+            string path = req.RequestUri!.AbsolutePath;
             googleRequests.Add((req.Method.Method, path, body));
 
-            if (path.EndsWith("/calendarList"))
+            if (path.EndsWith("/calendarList", StringComparison.Ordinal))
             {
-                return MockHttpMessageHandler.JsonResponse("""
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                 {
                   "items": [
                     { "id": "rob@gmail.com", "summary": "rob@gmail.com", "primary": true, "accessRole": "owner", "selected": true },
@@ -756,7 +754,7 @@ public sealed class LiveProviderWiringTests
 
             if (path.Contains("/calendars/rob%40gmail.com/events") && req.Method == HttpMethod.Get)
             {
-                return MockHttpMessageHandler.JsonResponse("""
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                 {
                   "items": [{
                     "id": "shared_ev_1",
@@ -771,7 +769,7 @@ public sealed class LiveProviderWiringTests
 
             if (path.Contains("/calendars/danielle%40gmail.com/events") && req.Method == HttpMethod.Get)
             {
-                return MockHttpMessageHandler.JsonResponse("""
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                 {
                   "items": [
                     {
@@ -792,7 +790,7 @@ public sealed class LiveProviderWiringTests
 
             if (req.Method == HttpMethod.Put)
             {
-                return MockHttpMessageHandler.JsonResponse("""
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                 {
                   "id": "shared_ev_1",
                   "summary": "Updated Title",
@@ -802,10 +800,9 @@ public sealed class LiveProviderWiringTests
                 """);
             }
 
-            if (req.Method == HttpMethod.Delete)
-                return new HttpResponseMessage(HttpStatusCode.NoContent);
-
-            return MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
+            return req.Method == HttpMethod.Delete
+                ? new HttpResponseMessage(HttpStatusCode.NoContent)
+                : MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
         });
 
         using var googleHttp = new HttpClient(googleHandler);
@@ -841,7 +838,7 @@ public sealed class LiveProviderWiringTests
 
         // CalDAV scoping across two calendars with identical UID.
         var davRequests = new List<(string Method, string Path, string Body)>();
-        var davXml = """
+        string davXml = """
             <d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
               <d:response><d:href>/cal/cal1/</d:href><d:propstat><d:prop>
                 <d:displayname>Cal 1</d:displayname>
@@ -853,7 +850,7 @@ public sealed class LiveProviderWiringTests
               </d:prop></d:propstat></d:response>
             </d:multistatus>
             """;
-        var davRpt = """
+        string davRpt = """
             <d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
               <d:response><d:propstat><d:prop><c:calendar-data>BEGIN:VCALENDAR
             VERSION:2.0
@@ -873,9 +870,9 @@ public sealed class LiveProviderWiringTests
                 return MockHttpMessageHandler.XmlResponse(davXml);
             if (req.Method.Method == "REPORT")
                 return MockHttpMessageHandler.XmlResponse(davRpt);
-            if (req.Method == HttpMethod.Put || req.Method == HttpMethod.Delete)
-                return new HttpResponseMessage(HttpStatusCode.NoContent);
-            return MockHttpMessageHandler.XmlResponse("<err/>", HttpStatusCode.NotFound);
+            return req.Method == HttpMethod.Put || req.Method == HttpMethod.Delete
+                ? new HttpResponseMessage(HttpStatusCode.NoContent)
+                : MockHttpMessageHandler.XmlResponse("<err/>", HttpStatusCode.NotFound);
         });
         using var davHttp = new HttpClient(davHandler);
         var davProvider = new CalDavProvider(davHttp, secrets);
@@ -889,10 +886,10 @@ public sealed class LiveProviderWiringTests
 
         var dStore = new FakeLocalStore();
         await dStore.UpsertCalendarEventsAsync(dRes.Events);
-        Assert.Single(await dStore.GetCalendarEventsAsync(start, end, "https://dav.example.org/cal/cal1/"));
-        Assert.Single(await dStore.GetCalendarEventsAsync(start, end, "https://dav.example.org/cal/cal2/"));
+        _ = Assert.Single(await dStore.GetCalendarEventsAsync(start, end, "https://dav.example.org/cal/cal1/"));
+        _ = Assert.Single(await dStore.GetCalendarEventsAsync(start, end, "https://dav.example.org/cal/cal2/"));
 
-        var cal1Ev = dRes.Events.First(e => e.CalendarId.EndsWith("/cal1/"));
+        var cal1Ev = dRes.Events.First(e => e.CalendarId.EndsWith("/cal1/", StringComparison.Ordinal));
         var dUpdated = await davProvider.UpsertEventAsync(davAcc, cal1Ev);
         Assert.Equal("https://dav.example.org/cal/cal1/::ev::shared-uid-1", dUpdated.Id);
         var dPut = Assert.Single(davRequests, r => r.Method == "PUT");
@@ -905,7 +902,7 @@ public sealed class LiveProviderWiringTests
         Assert.EndsWith("/cal/cal1/shared-uid-1.ics", dDel.Path);
     }
 
-    private sealed class FailingTestMailProvider(string kind) : IMailProvider
+    sealed class FailingTestMailProvider(string kind) : IMailProvider
     {
         public string ProviderKind => kind;
         public Task<ProviderSyncResult> SyncAsync(AccountRecord account, string? cursor, CancellationToken ct = default) => throw new NotSupportedException();
@@ -916,7 +913,7 @@ public sealed class LiveProviderWiringTests
         public Task<bool> TestConnectionAsync(AccountRecord account, CancellationToken ct = default) => throw new ProviderAuthException("boom");
     }
 
-    private sealed class FakeCalendarProvider(string kind) : ICalendarProvider
+    sealed class FakeCalendarProvider(string kind) : ICalendarProvider
     {
         public string ProviderKind => kind;
         public required CalendarSyncResult Result { get; init; }
@@ -925,7 +922,7 @@ public sealed class LiveProviderWiringTests
         public Task DeleteEventAsync(AccountRecord account, string calendarId, string eventId, CancellationToken ct = default) => Task.CompletedTask;
     }
 
-    private sealed class FakeContactsProvider(string kind) : IContactsProvider
+    sealed class FakeContactsProvider(string kind) : IContactsProvider
     {
         public string ProviderKind => kind;
         public required ContactsSyncResult Result { get; init; }

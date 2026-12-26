@@ -17,17 +17,12 @@ public interface IMcpStdioRunner
     Task<int> RunAsync(TextReader input, TextWriter output, CancellationToken ct = default);
 }
 
-public sealed class DelegateMcpStdioRunner : IMcpStdioRunner
+public sealed class DelegateMcpStdioRunner(Func<TextReader, TextWriter, CancellationToken, Task<int>> handler) : IMcpStdioRunner
 {
-    private readonly Func<TextReader, TextWriter, CancellationToken, Task<int>> _handler;
-
-    public DelegateMcpStdioRunner(Func<TextReader, TextWriter, CancellationToken, Task<int>> handler)
-    {
-        _handler = handler ?? throw new ArgumentNullException(nameof(handler));
-    }
+    readonly Func<TextReader, TextWriter, CancellationToken, Task<int>> handler = handler ?? throw new ArgumentNullException(nameof(handler));
 
     public Task<int> RunAsync(TextReader input, TextWriter output, CancellationToken ct = default) =>
-        _handler(input, output, ct);
+        this.handler(input, output, ct);
 }
 
 public sealed class DefaultMcpStdioRunner : IMcpStdioRunner
@@ -35,7 +30,9 @@ public sealed class DefaultMcpStdioRunner : IMcpStdioRunner
     public async Task<int> RunAsync(TextReader input, TextWriter output, CancellationToken ct = default)
     {
         await output.WriteLineAsync(
-            """{"jsonrpc":"2.0","error":{"code":-32000,"message":"MCP transport not registered in standalone desktop build."},"id":null}""");
+            /*lang=json,strict*/
+                                 """{"jsonrpc":"2.0","error":{"code":-32000,"message":"MCP transport not registered in standalone desktop build."},"id":null}""".AsMemory(),
+            ct);
         await output.FlushAsync(ct);
         return 1;
     }
@@ -48,7 +45,7 @@ public sealed record DesktopLaunchOptions(bool Demo, bool Mcp, bool Background)
         bool demo = false;
         bool mcp = false;
         bool background = false;
-        foreach (var arg in args)
+        foreach (string arg in args)
         {
             if (string.Equals(arg, "--demo", StringComparison.OrdinalIgnoreCase))
                 demo = true;
@@ -61,20 +58,19 @@ public sealed record DesktopLaunchOptions(bool Demo, bool Mcp, bool Background)
     }
 
     public static string[] FilterOutMailienFlags(string[] args) =>
-        args.Where(arg =>
+        [.. args.Where(arg =>
                 !string.Equals(arg, "--demo", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(arg, "--mcp", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase))
-            .ToArray();
+                !string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase))];
 }
 
-public static class DesktopCoreServices
+public static partial class DesktopCoreServices
 {
     public static string ResolveDataDirectory(DesktopLaunchOptions options)
     {
         ArgumentNullException.ThrowIfNull(options);
-        var xdgData = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
-        var baseDir = !string.IsNullOrWhiteSpace(xdgData)
+        string? xdgData = Environment.GetEnvironmentVariable("XDG_DATA_HOME");
+        string baseDir = !string.IsNullOrWhiteSpace(xdgData)
             ? xdgData
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "mailien");
 
@@ -87,8 +83,8 @@ public static class DesktopCoreServices
         if (options.Demo)
             return ":memory:";
 
-        var mailienDir = ResolveDataDirectory(options);
-        Directory.CreateDirectory(mailienDir);
+        string mailienDir = ResolveDataDirectory(options);
+        _ = Directory.CreateDirectory(mailienDir);
         return Path.Combine(mailienDir, "mailien.db");
     }
 
@@ -98,21 +94,18 @@ public static class DesktopCoreServices
         if (options.Demo)
             return null;
 
-        var packsDir = Path.Combine(ResolveDataDirectory(options), "packs");
-        Directory.CreateDirectory(packsDir);
+        string packsDir = Path.Combine(ResolveDataDirectory(options), "packs");
+        _ = Directory.CreateDirectory(packsDir);
         return packsDir;
     }
 
-    [DllImport("libc", EntryPoint = "setenv", ExactSpelling = true, SetLastError = true)]
-    private static extern int NativeSetEnv(
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string name,
-        [MarshalAs(UnmanagedType.LPUTF8Str)] string value,
-        int overwrite);
+    [LibraryImport("libc", EntryPoint = "setenv", SetLastError = true, StringMarshalling = StringMarshalling.Utf8)]
+    private static partial int NativeSetEnv(string name, string value, int overwrite);
 
-    [DllImport("libc", EntryPoint = "geteuid", ExactSpelling = true)]
-    private static extern uint NativeGetEuid();
+    [LibraryImport("libc", EntryPoint = "geteuid")]
+    private static partial uint NativeGetEuid();
 
-    private static void SetProcessEnvironmentVariable(string name, string value)
+    static void SetProcessEnvironmentVariable(string name, string value)
     {
         Environment.SetEnvironmentVariable(name, value);
         if (OperatingSystem.IsLinux())
@@ -146,7 +139,7 @@ public static class DesktopCoreServices
                 {
                     if (Directory.Exists(entry))
                         return false;
-                    var name = Path.GetFileName(entry);
+                    string name = Path.GetFileName(entry);
                     return !name.EndsWith(".lock", StringComparison.OrdinalIgnoreCase);
                 })
                 .Select(entry => (Name: Path.GetFileName(entry), HasLock: File.Exists($"{entry}.lock")))
@@ -164,11 +157,11 @@ public static class DesktopCoreServices
             Directory.Exists(x11SocketDir))
         {
             var x11Displays = new List<int>();
-            foreach (var entry in Directory.EnumerateFileSystemEntries(x11SocketDir, "X*"))
+            foreach (string entry in Directory.EnumerateFileSystemEntries(x11SocketDir, "X*"))
             {
                 if (Directory.Exists(entry))
                     continue;
-                var name = Path.GetFileName(entry);
+                string name = Path.GetFileName(entry);
                 if (name.Length < 2 || name[0] != 'X')
                     continue;
                 var suffix = name.AsSpan(1);
@@ -181,7 +174,7 @@ public static class DesktopCoreServices
                         break;
                     }
                 }
-                if (allDigits && int.TryParse(suffix, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var displayNum))
+                if (allDigits && int.TryParse(suffix, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int displayNum))
                     x11Displays.Add(displayNum);
             }
 
@@ -222,12 +215,12 @@ public static class DesktopCoreServices
         if (!OperatingSystem.IsLinux())
             return true;
 
-        var runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
+        string? runtimeDir = Environment.GetEnvironmentVariable("XDG_RUNTIME_DIR");
         if (string.IsNullOrWhiteSpace(runtimeDir))
         {
             try
             {
-                var candidate = $"/run/user/{NativeGetEuid()}";
+                string candidate = $"/run/user/{NativeGetEuid()}";
                 if (Directory.Exists(candidate))
                 {
                     runtimeDir = candidate;
@@ -242,8 +235,8 @@ public static class DesktopCoreServices
             }
         }
 
-        var wayland = Environment.GetEnvironmentVariable("WAYLAND_DISPLAY");
-        var display = Environment.GetEnvironmentVariable("DISPLAY");
+        string? wayland = Environment.GetEnvironmentVariable("WAYLAND_DISPLAY");
+        string? display = Environment.GetEnvironmentVariable("DISPLAY");
         if (string.IsNullOrWhiteSpace(wayland) && string.IsNullOrWhiteSpace(display))
         {
             var (waylandFallback, x11Fallback) = ResolveLinuxDisplayFallbacks(wayland, display, runtimeDir);
@@ -262,7 +255,7 @@ public static class DesktopCoreServices
         ArgumentNullException.ThrowIfNull(services);
         ArgumentNullException.ThrowIfNull(options);
 
-        services.AddSingleton(options);
+        _ = services.AddSingleton(options);
         services.TryAddSingleton(_ => new LocalDbStore(ResolveDatabasePath(options)));
         services.TryAddSingleton<ILocalStore>(sp => sp.GetRequiredService<LocalDbStore>());
         services.TryAddSingleton<IQueryEngine>(sp => new ReactiveQueryService(sp.GetRequiredService<LocalDbStore>()));
@@ -297,21 +290,21 @@ public static class DesktopCoreServices
 
         if (!services.Any(d => d.ServiceType == typeof(IMailProvider)))
         {
-            services.AddSingleton<IMailProvider>(sp => sp.GetRequiredService<FastmailJmapProvider>());
-            services.AddSingleton<IMailProvider>(sp => sp.GetRequiredService<GmailApiProvider>());
-            services.AddSingleton<IMailProvider>(sp => sp.GetRequiredService<ImapSmtpProvider>());
+            _ = services.AddSingleton<IMailProvider>(sp => sp.GetRequiredService<FastmailJmapProvider>());
+            _ = services.AddSingleton<IMailProvider>(sp => sp.GetRequiredService<GmailApiProvider>());
+            _ = services.AddSingleton<IMailProvider>(sp => sp.GetRequiredService<ImapSmtpProvider>());
         }
 
         if (!services.Any(d => d.ServiceType == typeof(ICalendarProvider)))
         {
-            services.AddSingleton<ICalendarProvider>(sp => sp.GetRequiredService<CalDavProvider>());
-            services.AddSingleton<ICalendarProvider>(sp => sp.GetRequiredService<GoogleCalendarProvider>());
+            _ = services.AddSingleton<ICalendarProvider>(sp => sp.GetRequiredService<CalDavProvider>());
+            _ = services.AddSingleton<ICalendarProvider>(sp => sp.GetRequiredService<GoogleCalendarProvider>());
         }
 
         if (!services.Any(d => d.ServiceType == typeof(IContactsProvider)))
         {
-            services.AddSingleton<IContactsProvider>(sp => sp.GetRequiredService<CardDavProvider>());
-            services.AddSingleton<IContactsProvider>(sp => sp.GetRequiredService<GoogleContactsProvider>());
+            _ = services.AddSingleton<IContactsProvider>(sp => sp.GetRequiredService<CardDavProvider>());
+            _ = services.AddSingleton<IContactsProvider>(sp => sp.GetRequiredService<GoogleContactsProvider>());
         }
 
         services.TryAddSingleton(sp => new SyncEngine(
@@ -349,13 +342,13 @@ public static class DesktopCoreServices
             sp.GetRequiredService<DesktopLaunchOptions>()));
         services.TryAddSingleton<ISettingsService>(sp => sp.GetRequiredService<LocalDesktopSettingsService>());
         services.TryAddSingleton<IMailienUiDataAdapter, LocalCoreUiDataAdapter>();
-        services.AddMailienUiServices();
+        _ = services.AddMailienUiServices();
         services.TryAddSingleton<IMcpStdioRunner, LocalCoreMcpStdioRunner>();
         services.TryAddSingleton<OmarchyThemeWatcher>();
         services.TryAddSingleton<LinuxDesktopBridge>();
     }
 
-    private static HttpClient CreateProviderHttpClient()
+    static HttpClient CreateProviderHttpClient()
     {
         var handler = new SocketsHttpHandler
         {

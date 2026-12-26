@@ -1,4 +1,3 @@
-using Mailien.Data;
 using Mailien.Domain;
 using Microsoft.Data.Sqlite;
 using Xunit;
@@ -7,13 +6,13 @@ namespace Mailien.Data.Tests;
 
 public sealed class LocalDbStoreTests
 {
-    private static readonly DateTimeOffset T0 = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000);
+    static readonly DateTimeOffset T0 = DateTimeOffset.FromUnixTimeMilliseconds(1_700_000_000_000);
 
-    private static AccountRecord MakeAccount(string id = "acc-1") => new(
+    static AccountRecord MakeAccount(string id = "acc-1") => new(
         id, "alice@example.com", "Alice", "jmap", "https://jmap.example.com", "alice",
         true, T0, T0, T0, null, SupportsJmap: true, SupportsCalDav: true, SupportsCardDav: true);
 
-    private static MessageRecord MakeMessage(
+    static MessageRecord MakeMessage(
         string id,
         string threadId = "thr-1",
         string accountId = "acc-1",
@@ -49,14 +48,14 @@ public sealed class LocalDbStoreTests
     [Fact]
     public async Task FileDb_EnablesWalAndForeignKeys()
     {
-        var dir = Path.Combine(Path.GetTempPath(), $"mailien-test-{Guid.NewGuid():N}");
-        var dbPath = Path.Combine(dir, "mail.db");
+        string dir = Path.Combine(Path.GetTempPath(), $"mailien-test-{Guid.NewGuid():N}");
+        string dbPath = Path.Combine(dir, "mail.db");
         try
         {
             await using var store = new LocalDbStore(dbPath);
             await store.InitializeAsync();
 
-            var journalMode = await store.ExecuteReadAsync(async (conn, ct) =>
+            string? journalMode = await store.ExecuteReadAsync(async (conn, ct) =>
             {
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = "PRAGMA journal_mode;";
@@ -64,7 +63,7 @@ public sealed class LocalDbStoreTests
             });
             Assert.Equal("wal", journalMode, ignoreCase: true);
 
-            var fkEnabled = await store.ExecuteReadAsync(async (conn, ct) =>
+            long? fkEnabled = await store.ExecuteReadAsync(async (conn, ct) =>
             {
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = "PRAGMA foreign_keys;";
@@ -73,7 +72,7 @@ public sealed class LocalDbStoreTests
             Assert.Equal(1L, fkEnabled);
 
             // Foreign key violation must throw for nonexistent account.
-            await Assert.ThrowsAsync<SqliteException>(() =>
+            _ = await Assert.ThrowsAsync<SqliteException>(() =>
                 store.UpsertIdentityAsync(new IdentityRecord("id-1", "missing-acc", "a@b.com", "A", null, "", true)));
         }
         finally
@@ -97,7 +96,7 @@ public sealed class LocalDbStoreTests
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT message_id FROM messages_fts WHERE messages_fts MATCH @q;";
-            cmd.Parameters.AddWithValue("@q", LocalDbStore.BuildFtsPrefixQuery("widget invoice"));
+            _ = cmd.Parameters.AddWithValue("@q", LocalDbStore.BuildFtsPrefixQuery("widget invoice"));
             using var r = await cmd.ExecuteReaderAsync(ct);
             var ids = new List<string>();
             while (await r.ReadAsync(ct)) ids.Add(r.GetString(0));
@@ -109,18 +108,18 @@ public sealed class LocalDbStoreTests
         await store.UpsertMessagesAsync([
             MakeMessage("m1", "t1", subject: "Quarterly Receipt", body: "Paid in full with gratitude.")
         ]);
-        var oldCount = await store.ExecuteReadAsync(async (conn, ct) =>
+        long oldCount = await store.ExecuteReadAsync(async (conn, ct) =>
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH @q;";
-            cmd.Parameters.AddWithValue("@q", LocalDbStore.BuildFtsPrefixQuery("widget"));
+            _ = cmd.Parameters.AddWithValue("@q", LocalDbStore.BuildFtsPrefixQuery("widget"));
             return (long)(await cmd.ExecuteScalarAsync(ct) ?? 0L);
         });
         Assert.Equal(0L, oldCount);
 
         // Delete message -> FTS5 removes row.
         await store.DeleteMessageAsync("m1");
-        var remainingFts = await store.ExecuteReadAsync(async (conn, ct) =>
+        long remainingFts = await store.ExecuteReadAsync(async (conn, ct) =>
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT COUNT(*) FROM messages_fts;";
@@ -169,28 +168,28 @@ public sealed class LocalDbStoreTests
     {
         await using var store = new LocalDbStore();
         await store.UpsertAnnotationAsync(new AnnotationRecord(
-            "message", "m1", "finance.receipt", """{"amount": 125.50, "vendor": "Acme"}""", T0.AddMinutes(10)));
+            "message", "m1", "finance.receipt", /*lang=json,strict*/ """{"amount": 125.50, "vendor": "Acme"}""", T0.AddMinutes(10)));
 
         // Older write must NOT overwrite newer annotation.
         await store.UpsertAnnotationAsync(new AnnotationRecord(
-            "message", "m1", "finance.receipt", """{"amount": 9.99, "vendor": "Old"}""", T0));
+            "message", "m1", "finance.receipt", /*lang=json,strict*/ """{"amount": 9.99, "vendor": "Old"}""", T0));
 
         var ann = await store.GetAnnotationAsync("message", "m1", "finance.receipt");
         Assert.NotNull(ann);
         Assert.Contains("Acme", ann.JsonPayload);
 
         // JSON1 json_extract works natively.
-        var amount = await store.ExecuteReadAsync(async (conn, ct) =>
+        double amount = await store.ExecuteReadAsync(async (conn, ct) =>
         {
             using var cmd = conn.CreateCommand();
             cmd.CommandText = "SELECT json_extract(json_payload, '$.amount') FROM annotations WHERE entity_id = @id;";
-            cmd.Parameters.AddWithValue("@id", "m1");
-            return Convert.ToDouble(await cmd.ExecuteScalarAsync(ct));
+            _ = cmd.Parameters.AddWithValue("@id", "m1");
+            return Convert.ToDouble(await cmd.ExecuteScalarAsync(ct), System.Globalization.CultureInfo.InvariantCulture);
         });
         Assert.Equal(125.50, amount);
 
         // Invalid JSON rejected.
-        await Assert.ThrowsAsync<ArgumentException>(() =>
+        _ = await Assert.ThrowsAsync<ArgumentException>(() =>
             store.UpsertAnnotationAsync(new AnnotationRecord("message", "m2", "bad", "{not json", T0)));
     }
 
@@ -212,22 +211,22 @@ public sealed class LocalDbStoreTests
         Assert.Equal("rev-1", (await store.GetActiveSpecRevisionAsync())?.Id);
 
         // Modifying spec_yaml must be aborted by SQLite trigger.
-        await Assert.ThrowsAsync<SqliteException>(async () =>
+        _ = await Assert.ThrowsAsync<SqliteException>(async () =>
             await store.ExecuteReadAsync(async (conn, ct) =>
             {
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = "UPDATE spec_revisions SET spec_yaml = 'tampered' WHERE id = 'rev-1';";
-                await cmd.ExecuteNonQueryAsync(ct);
+                _ = await cmd.ExecuteNonQueryAsync(ct);
                 return 0;
             }));
 
         // Deleting a revision must be aborted by SQLite trigger.
-        await Assert.ThrowsAsync<SqliteException>(async () =>
+        _ = await Assert.ThrowsAsync<SqliteException>(async () =>
             await store.ExecuteReadAsync(async (conn, ct) =>
             {
                 using var cmd = conn.CreateCommand();
                 cmd.CommandText = "DELETE FROM spec_revisions WHERE id = 'rev-1';";
-                await cmd.ExecuteNonQueryAsync(ct);
+                _ = await cmd.ExecuteNonQueryAsync(ct);
                 return 0;
             }));
     }
@@ -247,20 +246,20 @@ public sealed class LocalDbStoreTests
             NextAttemptAt: DateTimeOffset.UtcNow.AddHours(1)));
 
         var pending = await store.GetPendingOutboxOpsAsync("acc-1");
-        Assert.Single(pending);
+        _ = Assert.Single(pending);
         Assert.Equal("op-1", pending[0].Id);
 
         await store.UpsertCalendarAsync(new CalendarRecord("cal-1", "acc-1", "Work", "#00ff00", true, false));
         await store.UpsertCalendarEventsAsync([
             new CalendarEventRecord("ev-1", "cal-1", "Standup", T0, T0.AddMinutes(30), ["bob@example.com"])
         ]);
-        Assert.Single(await store.GetCalendarEventsAsync(T0.AddMinutes(-10), T0.AddMinutes(10)));
+        _ = Assert.Single(await store.GetCalendarEventsAsync(T0.AddMinutes(-10), T0.AddMinutes(10)));
 
         await store.UpsertAddressBookAsync(new AddressBookRecord("ab-1", "acc-1", "People", true, false));
         await store.UpsertContactsAsync("ab-1", [
             new ContactRecord("c-1", "Bob Smith", ["bob@example.com"], ["work"])
         ]);
-        Assert.Single(await store.SearchContactsAsync("bob@"));
+        _ = Assert.Single(await store.SearchContactsAsync("bob@"));
         Assert.Empty(await store.SearchContactsAsync("100%"));
 
         await store.UpsertDomainIntelAsync(new DomainIntelRecord("example.com", 3650, "IANA", true, true, "none"));
@@ -270,7 +269,7 @@ public sealed class LocalDbStoreTests
         Assert.Equal("state-42", await store.GetSyncCursorAsync("acc-1", "mail"));
 
         await store.AddErrorLogAsync(new ErrorLogEntry(0, "sync", "Transient timeout", "504", T0, "acc-1"));
-        Assert.Single(await store.ListErrorLogsAsync());
+        _ = Assert.Single(await store.ListErrorLogsAsync());
         await store.ClearErrorLogsAsync();
         Assert.Empty(await store.ListErrorLogsAsync());
     }
@@ -281,7 +280,7 @@ public sealed class LocalDbStoreTests
         Assert.Equal(14, SyncableStateSnapshot.SafePreferenceKeys.Count);
 
         await using var storeA = new LocalDbStore();
-        foreach (var safeKey in SyncableStateSnapshot.SafePreferenceKeys)
+        foreach (string safeKey in SyncableStateSnapshot.SafePreferenceKeys)
             await storeA.SetSettingAsync(safeKey, $"val-{safeKey}");
 
         string[] forbiddenKeys =
@@ -298,7 +297,7 @@ public sealed class LocalDbStoreTests
             "scam_shield_ai_base_url",
             "unknown_custom_secret"
         ];
-        foreach (var bad in forbiddenKeys)
+        foreach (string bad in forbiddenKeys)
             await storeA.SetSettingAsync(bad, "SUPER_SECRET_VALUE");
 
         await storeA.UpsertBlockedEntryAsync(new ScamBlockedEntry("domain", "@Spam.Test", "phish", T0, RemoteRuleId: "local-jmap-rule-99"));
@@ -308,11 +307,11 @@ public sealed class LocalDbStoreTests
         await storeA.AddSpecRevisionAsync(new SpecRevisionRecord("rev-1", "name: test", "abc", "user", "init", T0, IsActive: true));
         await storeA.UpsertInstalledPackAsync(new SyncedPackRef("dev-triage", "1.0.0", "sha", true, T0));
         await storeA.SetKeymapAsync("archive", "e", T0);
-        await storeA.UpsertAnnotationAsync(new AnnotationRecord("message", "m-1", "receipt", """{"total":42}""", T0));
+        await storeA.UpsertAnnotationAsync(new AnnotationRecord("message", "m-1", "receipt", /*lang=json,strict*/ """{"total":42}""", T0));
 
         var exported = await storeA.ExportSyncableStateAsync();
         Assert.Equal(14, exported.Preferences.Count);
-        foreach (var bad in forbiddenKeys)
+        foreach (string bad in forbiddenKeys)
             Assert.False(exported.Preferences.ContainsKey(bad));
         Assert.All(exported.ScamBlockedEntries, b => Assert.Null(b.RemoteRuleId));
 
@@ -361,7 +360,7 @@ public sealed class LocalDbStoreTests
             ScamUserVerdicts = [new ScamUserVerdictEntry("m1", "t1", "acc-1", "scam", T0.AddMinutes(10))],
             InstalledPacks = [new SyncedPackRef("pack-a", "2.0.0", "sha2", true, T0.AddMinutes(10))],
             Keymaps = new Dictionary<string, string> { ["archive"] = "y" },
-            Annotations = [new AnnotationRecord("message", "m1", "ns", """{"v":2}""", T0.AddMinutes(10))]
+            Annotations = [new AnnotationRecord("message", "m1", "ns", /*lang=json,strict*/ """{"v":2}""", T0.AddMinutes(10))]
         };
         var older = new SyncableStateSnapshot
         {
@@ -371,7 +370,7 @@ public sealed class LocalDbStoreTests
             ScamUserVerdicts = [new ScamUserVerdictEntry("m1", "t1", "acc-1", "safe", T0)],
             InstalledPacks = [new SyncedPackRef("pack-a", "1.0.0", "sha1", false, T0)],
             Keymaps = new Dictionary<string, string> { ["archive"] = "e" },
-            Annotations = [new AnnotationRecord("message", "m1", "ns", """{"v":1}""", T0)]
+            Annotations = [new AnnotationRecord("message", "m1", "ns", /*lang=json,strict*/ """{"v":1}""", T0)]
         };
 
         await store.MergeSyncableStateAsync(newer);
@@ -382,10 +381,10 @@ public sealed class LocalDbStoreTests
         Assert.Equal("scam", (await store.GetScamAssessmentAsync("m1"))?.UserVerdict);
         Assert.Equal("2.0.0", Assert.Single(await store.GetInstalledPacksAsync()).Version);
         Assert.Equal("y", (await store.GetKeymapsAsync())["archive"]);
-        Assert.Equal("""{"v":2}""", (await store.GetAnnotationAsync("message", "m1", "ns"))?.JsonPayload);
+        Assert.Equal(/*lang=json,strict*/ """{"v":2}""", (await store.GetAnnotationAsync("message", "m1", "ns"))?.JsonPayload);
 
         // Unsupported schema version rejected.
-        await Assert.ThrowsAsync<InvalidDataException>(() =>
+        _ = await Assert.ThrowsAsync<InvalidDataException>(() =>
             store.MergeSyncableStateAsync(newer with { SchemaVersion = 99 }));
     }
 }

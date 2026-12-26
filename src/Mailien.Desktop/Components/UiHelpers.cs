@@ -8,7 +8,7 @@ using UIText = AwAUI.UI.Text;
 
 namespace Mailien.Desktop.Components;
 
-internal static class UiHelpers
+static class UiHelpers
 {
     public static Div Box(string? className = null, params Node[] children)
     {
@@ -16,7 +16,7 @@ internal static class UiHelpers
         if (!string.IsNullOrWhiteSpace(className))
             div.Class = className;
         if (children.Length > 0)
-            div.Children = new NodeList(children);
+            div.Children = [with(children)];
         return div;
     }
 
@@ -25,7 +25,7 @@ internal static class UiHelpers
         var div = new Div();
         if (!string.IsNullOrWhiteSpace(className))
             div.Class = className;
-        div.Children = new NodeList(children);
+        div.Children = [.. children];
         return div;
     }
 
@@ -37,15 +37,12 @@ internal static class UiHelpers
         return t;
     }
 
-    public static Badge Chip(string text, BadgeVariant variant = BadgeVariant.Outline, string? className = null)
+    public static Badge Chip(string text, BadgeVariant variant = BadgeVariant.Outline, string? className = null) => new()
     {
-        return new Badge
-        {
-            Variant = variant,
-            Class = className,
-            Children = [new UIText(text)]
-        };
-    }
+        Variant = variant,
+        Class = className,
+        Children = [new UIText(text)]
+    };
 
     public static ShadcnButton Btn(
         string text,
@@ -53,9 +50,7 @@ internal static class UiHelpers
         ButtonVariant variant = ButtonVariant.Outline,
         ButtonSize size = ButtonSize.Sm,
         bool disabled = false,
-        string? className = null)
-    {
-        return new ShadcnButton
+        string? className = null) => new()
         {
             Variant = variant,
             Size = size,
@@ -64,7 +59,6 @@ internal static class UiHelpers
             OnClick = _ => onClick(),
             Children = [new UIText(text)]
         };
-    }
 
     public static Div Field(string label, Node control) =>
         Box("mln-aw-col", Label(label, "mln-aw-section-label"), control);
@@ -74,7 +68,7 @@ internal static class UiHelpers
         if (root is null)
             return;
 
-        var isDark = !string.Equals(state.ThemePalette.Mode, "light", StringComparison.OrdinalIgnoreCase);
+        bool isDark = !string.Equals(state.ThemePalette.Mode, "light", StringComparison.OrdinalIgnoreCase);
         ShadcnTheme.SetDark(root, isDark);
 
         var tokens = state.EffectiveThemeTokens;
@@ -82,9 +76,9 @@ internal static class UiHelpers
 
         void Map(string srcKey, params string[] targetVars)
         {
-            if (tokens.TryGetValue(srcKey, out var value) && !string.IsNullOrWhiteSpace(value))
+            if (tokens.TryGetValue(srcKey, out string? value) && !string.IsNullOrWhiteSpace(value))
             {
-                foreach (var target in targetVars)
+                foreach (string target in targetVars)
                     el.SetStyleOverride(target, value);
             }
         }

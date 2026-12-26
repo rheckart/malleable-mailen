@@ -86,12 +86,12 @@ public static class AccountSecretKeys
         params string[] keys)
     {
         ArgumentNullException.ThrowIfNull(secrets);
-        foreach (var key in keys)
+        foreach (string key in keys)
         {
             if (string.IsNullOrWhiteSpace(key))
                 continue;
 
-            var value = await secrets.GetAsync(key, ct).ConfigureAwait(false);
+            string? value = await secrets.GetAsync(key, ct).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(value))
                 return value.Trim();
         }
@@ -106,11 +106,11 @@ public static class AccountSecretKeys
         ArgumentNullException.ThrowIfNull(secrets);
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
 
-        var access = await GetFirstSecretAsync(secrets, ct, OAuthAccessTokenKeys(accountId)).ConfigureAwait(false);
+        string? access = await GetFirstSecretAsync(secrets, ct, OAuthAccessTokenKeys(accountId)).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(access))
             return true;
 
-        var refresh = await GetFirstSecretAsync(secrets, ct, OAuthRefreshTokenKeys(accountId)).ConfigureAwait(false);
+        string? refresh = await GetFirstSecretAsync(secrets, ct, OAuthRefreshTokenKeys(accountId)).ConfigureAwait(false);
         return !string.IsNullOrEmpty(refresh);
     }
 
@@ -122,12 +122,12 @@ public static class AccountSecretKeys
         ArgumentNullException.ThrowIfNull(secrets);
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
 
-        var clientId = await GetFirstSecretAsync(secrets, ct, OAuthClientIdKeys(accountId)).ConfigureAwait(false);
-        var clientSecret = await GetFirstSecretAsync(secrets, ct, OAuthClientSecretKeys(accountId)).ConfigureAwait(false);
+        string? clientId = await GetFirstSecretAsync(secrets, ct, OAuthClientIdKeys(accountId)).ConfigureAwait(false);
+        string? clientSecret = await GetFirstSecretAsync(secrets, ct, OAuthClientSecretKeys(accountId)).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(clientId))
             return (clientId, clientSecret);
 
-        var legacyJson = await GetFirstSecretAsync(secrets, ct, LegacyGmailOAuthClientJson(accountId)).ConfigureAwait(false);
+        string? legacyJson = await GetFirstSecretAsync(secrets, ct, LegacyGmailOAuthClientJson(accountId)).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(legacyJson))
             return (null, null);
 
@@ -144,7 +144,7 @@ public static class AccountSecretKeys
 
     public static string CanonicalizeMailProvider(string? provider)
     {
-        var normalized = provider?.Trim().ToLowerInvariant() ?? string.Empty;
+        string normalized = provider?.Trim().ToLowerInvariant() ?? string.Empty;
         return normalized switch
         {
             "fastmail_jmap" or "fastmail" or "jmap" => FastmailJmap,
@@ -161,10 +161,10 @@ public static class AccountSecretKeys
         IReadOnlyCollection<string>? registeredKinds = null,
         CancellationToken ct = default)
     {
-        var normalized = provider?.Trim().ToLowerInvariant() ?? string.Empty;
+        string normalized = provider?.Trim().ToLowerInvariant() ?? string.Empty;
         if (normalized == "gmail" && secrets is not null)
         {
-            var oauthRegistered = registeredKinds is null
+            bool oauthRegistered = registeredKinds is null
                 || registeredKinds.Any(k => string.Equals(k, GmailOAuth, StringComparison.OrdinalIgnoreCase));
             if (oauthRegistered && await HasOAuthTokenAsync(secrets, accountId, ct).ConfigureAwait(false))
                 return GmailOAuth;
@@ -176,17 +176,22 @@ public static class AccountSecretKeys
     public static bool IsFastmailAccount(AccountRecord account)
     {
         ArgumentNullException.ThrowIfNull(account);
-        var normalized = account.Provider?.Trim().ToLowerInvariant() ?? string.Empty;
+        string normalized = account.Provider?.Trim().ToLowerInvariant() ?? string.Empty;
         if (normalized is "fastmail_jmap" or "fastmail")
             return true;
         if (!string.IsNullOrWhiteSpace(account.ServerUrl)
             && account.ServerUrl.Contains("fastmail.com", StringComparison.OrdinalIgnoreCase))
+        {
             return true;
+        }
+
         if (!string.IsNullOrWhiteSpace(account.Email)
             && (account.Email.EndsWith("@fastmail.com", StringComparison.OrdinalIgnoreCase)
                 || account.Email.EndsWith("@fastmail.fm", StringComparison.OrdinalIgnoreCase)
                 || account.Email.EndsWith("@messagingengine.com", StringComparison.OrdinalIgnoreCase)))
+        {
             return true;
+        }
         // Mailien's desktop UI stores Fastmail accounts with provider="jmap" and blank ServerUrl.
         return normalized == "jmap" && string.IsNullOrWhiteSpace(account.ServerUrl);
     }
@@ -196,7 +201,7 @@ public static class AccountSecretKeys
         if (string.IsNullOrWhiteSpace(url))
             return false;
 
-        var path = Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
+        string path = Uri.TryCreate(url.Trim(), UriKind.Absolute, out var uri)
             ? uri.AbsolutePath
             : url.Trim();
 
@@ -207,14 +212,14 @@ public static class AccountSecretKeys
     public static string BuildFastmailCalDavUrl(AccountRecord account)
     {
         ArgumentNullException.ThrowIfNull(account);
-        var user = string.IsNullOrWhiteSpace(account.Username) ? account.Email.Trim() : account.Username.Trim();
+        string user = string.IsNullOrWhiteSpace(account.Username) ? account.Email.Trim() : account.Username.Trim();
         return $"https://caldav.fastmail.com/dav/calendars/user/{Uri.EscapeDataString(user)}/";
     }
 
     public static string BuildFastmailCardDavUrl(AccountRecord account)
     {
         ArgumentNullException.ThrowIfNull(account);
-        var user = string.IsNullOrWhiteSpace(account.Username) ? account.Email.Trim() : account.Username.Trim();
+        string user = string.IsNullOrWhiteSpace(account.Username) ? account.Email.Trim() : account.Username.Trim();
         return $"https://carddav.fastmail.com/dav/addressbooks/user/{Uri.EscapeDataString(user)}/";
     }
 }

@@ -16,7 +16,7 @@ namespace Mailien.Desktop.Components;
 
 public sealed class SettingsDialog : Component
 {
-    private const string McpSnippetJson = """
+    const string McpSnippetJson = /*lang=json,strict*/ """
 {
   "mcpServers": {
     "mailien": {
@@ -27,141 +27,134 @@ public sealed class SettingsDialog : Component
 }
 """;
 
-    private MailienAwAuiHost? _host;
-    private bool _loaded;
-    private bool _busy;
-    private string _tab = "ai";
-    private string? _feedback;
-    private string? _error;
+    MailienAwAuiHost? host;
+    bool loaded;
+    bool busy;
+    string tab = "ai";
+    string? feedback;
+    string? error;
 
-    private string _aiProvider = AiProviderKind.None;
-    private string _aiModel = string.Empty;
-    private string _aiBaseUrl = string.Empty;
-    private bool _aiEnabled;
-    private bool _aiHasSavedKey;
-    private string _aiApiKeyInput = string.Empty;
-    private bool _clearApiKey;
-    private bool _hasDedicatedDecisionsKey;
-    private bool _hasEffectiveDecisionsKey;
-    private string _decisionsKeySource = "none";
-    private string _decisionsApiKeyInput = string.Empty;
-    private bool _clearDecisionsApiKey;
-    private AiConnectionTestResult? _testResult;
+    string aiProvider = AiProviderKind.None;
+    string aiModel = string.Empty;
+    string aiBaseUrl = string.Empty;
+    bool aiEnabled;
+    bool aiHasSavedKey;
+    string aiApiKeyInput = string.Empty;
+    bool clearApiKey;
+    bool hasDedicatedDecisionsKey;
+    bool hasEffectiveDecisionsKey;
+    string decisionsKeySource = "none";
+    string decisionsApiKeyInput = string.Empty;
+    bool clearDecisionsApiKey;
+    AiConnectionTestResult? testResult;
 
-    private IReadOnlyList<UiAccountSummary> _accounts = [];
-    private string _fmEmail = string.Empty;
-    private string _fmName = string.Empty;
-    private string _fmToken = string.Empty;
-    private string _fmDavSecret = string.Empty;
-    private string _gmEmail = string.Empty;
-    private string _gmName = string.Empty;
-    private string _gmAppPassword = string.Empty;
-    private string _gmOAuthEmail = string.Empty;
-    private string _gmOAuthName = string.Empty;
-    private string _gmOAuthToken = string.Empty;
-    private string _customEmail = string.Empty;
-    private string _customName = string.Empty;
-    private string _customImapServer = string.Empty;
-    private string _customPassword = string.Empty;
-    private string _customCalDavUrl = string.Empty;
-    private string _customCardDavUrl = string.Empty;
-    private string _customDavSecret = string.Empty;
-    private string? _editingAccountId;
-    private string _editSecret = string.Empty;
-    private string _editDavSecret = string.Empty;
-    private string _editRefreshToken = string.Empty;
-    private string _editOAuthClientJson = string.Empty;
+    IReadOnlyList<UiAccountSummary> accounts = [];
+    string fmEmail = string.Empty;
+    string fmName = string.Empty;
+    string fmToken = string.Empty;
+    string fmDavSecret = string.Empty;
+    string gmEmail = string.Empty;
+    string gmName = string.Empty;
+    string gmAppPassword = string.Empty;
+    string gmOAuthEmail = string.Empty;
+    string gmOAuthName = string.Empty;
+    string gmOAuthToken = string.Empty;
+    string customEmail = string.Empty;
+    string customName = string.Empty;
+    string customImapServer = string.Empty;
+    string customPassword = string.Empty;
+    string customCalDavUrl = string.Empty;
+    string customCardDavUrl = string.Empty;
+    string customDavSecret = string.Empty;
+    string? editingAccountId;
+    string editSecret = string.Empty;
+    string editDavSecret = string.Empty;
+    string editRefreshToken = string.Empty;
+    string editOAuthClientJson = string.Empty;
 
-    private IReadOnlyList<UiErrorLogItem> _errorLogs = [];
-    private UiSecretStoreDiagnostics? _secretStoreDiag;
+    IReadOnlyList<UiErrorLogItem> errorLogs = [];
+    UiSecretStoreDiagnostics? secretStoreDiag;
 
-    private string _yamlDraft = string.Empty;
-    private string _lastSyncedSpecYaml = string.Empty;
-    private string _yamlSummary = string.Empty;
-    private string? _yamlFeedback;
-    private string? _yamlError;
+    string yamlDraft = string.Empty;
+    string lastSyncedSpecYaml = string.Empty;
+    string yamlSummary = string.Empty;
+    string? yamlFeedback;
+    string? yamlError;
 
-    private string _cloudServerUrl = UiCloudSettings.DefaultServerUrl;
-    private string _cloudUserId = string.Empty;
-    private string _cloudAuthToken = string.Empty;
-    private string _cloudPassphrase = string.Empty;
-    private UiCloudSyncStatus? _cloudStatus;
-    private bool _scamShieldEnabled = true;
-    private bool _scamAiEscalation = true;
-    private bool _mcpEnabled = true;
+    string cloudServerUrl = UiCloudSettings.DefaultServerUrl;
+    string cloudUserId = string.Empty;
+    string cloudAuthToken = string.Empty;
+    string cloudPassphrase = string.Empty;
+    UiCloudSyncStatus? cloudStatus;
+    bool scamShieldEnabled = true;
+    bool scamAiEscalation = true;
+    bool mcpEnabled = true;
 
     protected override void OnMount()
     {
-        _host = Use<MailienAwAuiHost>();
-        _tab = _host.State.ActiveSettingsTab;
-        _lastSyncedSpecYaml = _host.State.ActiveSpecYaml;
-        _yamlDraft = _lastSyncedSpecYaml;
-        _host.State.Changed += OnStateChanged;
-        if (!_loaded)
+        host = Use<MailienAwAuiHost>();
+        tab = host.State.ActiveSettingsTab;
+        lastSyncedSpecYaml = host.State.ActiveSpecYaml;
+        yamlDraft = lastSyncedSpecYaml;
+        host.State.Changed += OnStateChanged;
+        if (!loaded)
         {
-            _loaded = true;
-            _ = LoadAsync(_host);
+            loaded = true;
+            _ = LoadAsync(host);
         }
     }
 
-    protected override void OnUnmount()
-    {
-        if (_host is not null)
-            _host.State.Changed -= OnStateChanged;
-    }
+    protected override void OnUnmount() => host?.State.Changed -= OnStateChanged;
 
-    private void OnStateChanged()
-    {
-        MailienAwAuiHost.PostToUi(Root, () =>
-        {
-            if (_host is not null)
-            {
-                var prevTab = _tab;
-                _tab = _host.State.ActiveSettingsTab;
-                SyncSpecDraftFromState(_host);
-                if (!string.Equals(prevTab, _tab, StringComparison.Ordinal) && string.Equals(_tab, "logs", StringComparison.Ordinal))
-                    _ = RefreshLogsAsync(_host);
-            }
-            Invalidate();
-        });
-    }
+    void OnStateChanged() => MailienAwAuiHost.PostToUi(Root, () =>
+                                  {
+                                      if (host is not null)
+                                      {
+                                          string prevTab = tab;
+                                          tab = host.State.ActiveSettingsTab;
+                                          SyncSpecDraftFromState(host);
+                                          if (!string.Equals(prevTab, tab, StringComparison.Ordinal) && string.Equals(tab, "logs", StringComparison.Ordinal))
+                                              _ = RefreshLogsAsync(host);
+                                      }
+                                      Invalidate();
+                                  });
 
-    private void SyncSpecDraftFromState(MailienAwAuiHost host)
+    void SyncSpecDraftFromState(MailienAwAuiHost host)
     {
-        var activeYaml = host.State.ActiveSpecYaml;
-        if (!string.Equals(_lastSyncedSpecYaml, activeYaml, StringComparison.Ordinal))
+        string activeYaml = host.State.ActiveSpecYaml;
+        if (!string.Equals(lastSyncedSpecYaml, activeYaml, StringComparison.Ordinal))
         {
-            _lastSyncedSpecYaml = activeYaml;
-            _yamlDraft = activeYaml;
+            lastSyncedSpecYaml = activeYaml;
+            yamlDraft = activeYaml;
         }
     }
 
-    private async Task LoadAsync(MailienAwAuiHost host)
+    async Task LoadAsync(MailienAwAuiHost host)
     {
         var ai = await host.Settings.GetAiConfigAsync().ConfigureAwait(false);
-        _aiProvider = AiProviderKind.Normalize(ai.Provider);
-        _aiModel = ai.Model;
-        _aiBaseUrl = ai.BaseUrl;
-        _aiEnabled = ai.Enabled;
-        _aiHasSavedKey = ai.HasApiKey;
-        (_hasDedicatedDecisionsKey, _hasEffectiveDecisionsKey, _decisionsKeySource) =
+        aiProvider = AiProviderKind.Normalize(ai.Provider);
+        aiModel = ai.Model;
+        aiBaseUrl = ai.BaseUrl;
+        aiEnabled = ai.Enabled;
+        aiHasSavedKey = ai.HasApiKey;
+        (hasDedicatedDecisionsKey, hasEffectiveDecisionsKey, decisionsKeySource) =
             await host.Settings.GetGeminiDecisionsKeyStatusAsync().ConfigureAwait(false);
-        _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
-        _errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
-        _secretStoreDiag = await host.Settings.GetSecretStoreDiagnosticsAsync().ConfigureAwait(false);
+        accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+        errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
+        secretStoreDiag = await host.Settings.GetSecretStoreDiagnosticsAsync().ConfigureAwait(false);
         var cloud = await host.Settings.GetCloudSettingsAsync().ConfigureAwait(false);
-        _cloudServerUrl = cloud.ServerUrl;
-        _cloudStatus = await host.Settings.GetCloudSyncStatusAsync().ConfigureAwait(false);
+        cloudServerUrl = cloud.ServerUrl;
+        cloudStatus = await host.Settings.GetCloudSyncStatusAsync().ConfigureAwait(false);
         var sec = await host.Settings.GetSecurityMcpSettingsAsync().ConfigureAwait(false);
-        _scamShieldEnabled = sec.ScamShieldEnabled;
-        _scamAiEscalation = sec.ScamShieldAiEscalationEnabled;
-        _mcpEnabled = sec.McpEnabled;
+        scamShieldEnabled = sec.ScamShieldEnabled;
+        scamAiEscalation = sec.ScamShieldAiEscalationEnabled;
+        mcpEnabled = sec.McpEnabled;
         MailienAwAuiHost.PostToUi(Root, Invalidate);
     }
 
     protected override Node Build()
     {
-        var host = _host ?? Use<MailienAwAuiHost>();
+        var host = this.host ?? Use<MailienAwAuiHost>();
 
         return new Dialog
         {
@@ -187,14 +180,14 @@ public sealed class SettingsDialog : Component
                         },
                         new Tabs
                         {
-                            Value = _tab,
+                            Value = tab,
                             ValueChanged = v =>
                             {
                                 if (!string.IsNullOrWhiteSpace(v))
                                 {
-                                    _tab = v;
-                                    _feedback = null;
-                                    _error = null;
+                                    tab = v;
+                                    feedback = null;
+                                    error = null;
                                     host.State.ToggleSettings(true, v);
                                     if (string.Equals(v, "logs", StringComparison.Ordinal))
                                         _ = RefreshLogsAsync(host);
@@ -212,7 +205,7 @@ public sealed class SettingsDialog : Component
                                         new TabsTrigger { Value = "cloud", Children = [new UIText("Cloud & Sync")] },
                                         new TabsTrigger { Value = "security", Children = [new UIText("Scam & MCP")] },
                                         new TabsTrigger { Value = "spec", Children = [new UIText("Spec / YAML")] },
-                                        new TabsTrigger { Value = "logs", Children = [new UIText(_errorLogs.Count > 0 ? $"Logs ({_errorLogs.Count})" : "Logs")] }
+                                        new TabsTrigger { Value = "logs", Children = [new UIText(errorLogs.Count > 0 ? $"Logs ({errorLogs.Count})" : "Logs")] }
                                     ]
                                 },
                                 new TabsContent { Value = "ai", Children = [BuildAiTab(host)] },
@@ -229,7 +222,7 @@ public sealed class SettingsDialog : Component
         };
     }
 
-    private Node BuildAiTab(MailienAwAuiHost host)
+    Div BuildAiTab(MailienAwAuiHost host)
     {
         var providerItems = AiProviderKind.All
             .Select(p => (Node)new SelectItem { Value = p, Children = [new UIText(AiProviderKind.DisplayName(p))] })
@@ -239,67 +232,67 @@ public sealed class SettingsDialog : Component
         {
             UiHelpers.Field("Provider", new Select
             {
-                Value = _aiProvider,
+                Value = aiProvider,
                 ValueChanged = v =>
                 {
-                    _aiProvider = AiProviderKind.Normalize(v);
-                    _aiModel = AiProviderDefaults.DefaultModel(_aiProvider);
-                    _aiBaseUrl = AiProviderDefaults.DefaultBaseUrl(_aiProvider);
-                    _aiEnabled = _aiProvider != AiProviderKind.None;
-                    _testResult = null;
-                    _clearApiKey = false;
-                    _feedback = null;
-                    _error = null;
+                    aiProvider = AiProviderKind.Normalize(v);
+                    aiModel = AiProviderDefaults.DefaultModel(aiProvider);
+                    aiBaseUrl = AiProviderDefaults.DefaultBaseUrl(aiProvider);
+                    aiEnabled = aiProvider != AiProviderKind.None;
+                    testResult = null;
+                    clearApiKey = false;
+                    feedback = null;
+                    error = null;
                     Invalidate();
                 },
                 Children =
                 [
                     new SelectTrigger { Class = "w-full", Children = [new SelectValue { Placeholder = "Select provider" }] },
-                    new SelectContent { Children = new NodeList(providerItems) }
+                    new SelectContent { Children = [with(providerItems)] }
                 ]
             }),
             UiHelpers.Box("mln-aw-row",
                 new Switch
                 {
                     Id = "aw-ai-enabled",
-                    Checked = _aiEnabled,
-                    Disabled = _aiProvider == AiProviderKind.None,
-                    CheckedChanged = v => { _aiEnabled = v; Invalidate(); }
+                    Checked = aiEnabled,
+                    Disabled = aiProvider == AiProviderKind.None,
+                    CheckedChanged = v => { aiEnabled = v; Invalidate(); }
                 },
                 new Label { For = "aw-ai-enabled", Children = [new UIText("Enable AI features (Sculptor & Scam Shield)")] }),
             UiHelpers.Field("Model", UiHelpers.Box("mln-aw-row",
                 new Input
                 {
                     Class = "flex-1",
-                    Value = _aiModel,
-                    ValueChanged = v => _aiModel = v,
-                    Placeholder = AiProviderDefaults.DefaultModel(_aiProvider)
+                    Value = aiModel,
+                    ValueChanged = v => aiModel = v,
+                    Placeholder = AiProviderDefaults.DefaultModel(aiProvider)
                 },
-                UiHelpers.Btn("Use Default", () => { _aiModel = AiProviderDefaults.DefaultModel(_aiProvider); Invalidate(); }))),
+                UiHelpers.Btn("Use Default", () => { aiModel = AiProviderDefaults.DefaultModel(aiProvider); Invalidate(); }))),
             UiHelpers.Field("Base URL", UiHelpers.Box("mln-aw-row",
                 new Input
                 {
                     Class = "flex-1",
-                    Value = _aiBaseUrl,
-                    ValueChanged = v => _aiBaseUrl = v,
-                    Placeholder = AiProviderDefaults.DefaultBaseUrl(_aiProvider)
+                    Value = aiBaseUrl,
+                    ValueChanged = v => aiBaseUrl = v,
+                    Placeholder = AiProviderDefaults.DefaultBaseUrl(aiProvider)
                 },
-                UiHelpers.Btn("Use Default", () => { _aiBaseUrl = AiProviderDefaults.DefaultBaseUrl(_aiProvider); Invalidate(); }))),
+                UiHelpers.Btn("Use Default", () => { aiBaseUrl = AiProviderDefaults.DefaultBaseUrl(aiProvider); Invalidate(); }))),
             UiHelpers.Field(
-                _aiHasSavedKey && !_clearApiKey ? "API Key (Stored securely in Secret Store)" : "API Key",
+                aiHasSavedKey && !clearApiKey ? "API Key (Stored securely in Secret Store)" : "API Key",
                 UiHelpers.Box("mln-aw-row",
                     new Input
                     {
                         Class = "flex-1",
                         IsSensitive = true,
-                        Value = _aiApiKeyInput,
-                        ValueChanged = v => _aiApiKeyInput = v,
-                        Placeholder = _aiHasSavedKey && !_clearApiKey
+                        Value = aiApiKeyInput,
+                        ValueChanged = v => aiApiKeyInput = v,
+                        Placeholder = aiHasSavedKey && !clearApiKey
                             ? "Leave blank to keep stored key"
-                            : (AiProviderDefaults.RequiresApiKey(_aiProvider) ? "Paste API key..." : "Optional for local provider")
+                            : (AiProviderDefaults.RequiresApiKey(aiProvider) ? "Paste API key..." : "Optional for local provider")
                     },
-                    _aiHasSavedKey && !_clearApiKey
-                        ? (Node)UiHelpers.Btn("Clear Key", () => { _clearApiKey = true; _aiApiKeyInput = string.Empty; Invalidate(); })
+                    aiHasSavedKey && !clearApiKey
+                        ? UiHelpers.Btn("Clear Key", () => { clearApiKey = true; aiApiKeyInput = string.Empty; Invalidate(); })
                         : UiHelpers.Chip("Secret Store", BadgeVariant.Secondary))),
             UiHelpers.Field(
                 "Gemini Decisions API Key (gemini-decision-2, optional)",
@@ -308,52 +301,52 @@ public sealed class SettingsDialog : Component
                     {
                         Class = "flex-1",
                         IsSensitive = true,
-                        Value = _decisionsApiKeyInput,
-                        ValueChanged = v => _decisionsApiKeyInput = v,
-                        Placeholder = _hasDedicatedDecisionsKey && !_clearDecisionsApiKey
+                        Value = decisionsApiKeyInput,
+                        ValueChanged = v => decisionsApiKeyInput = v,
+                        Placeholder = hasDedicatedDecisionsKey && !clearDecisionsApiKey
                             ? "Leave blank to keep stored Gemini Decisions key"
                             : "Optional — reuses Gemini AI key or $GOOGLE_GEMINI_API_KEY"
                     },
-                    _hasDedicatedDecisionsKey && !_clearDecisionsApiKey
-                        ? (Node)UiHelpers.Btn("Clear", () => { _clearDecisionsApiKey = true; _decisionsApiKeyInput = string.Empty; Invalidate(); })
-                        : UiHelpers.Chip(_decisionsKeySource switch
+                    hasDedicatedDecisionsKey && !clearDecisionsApiKey
+                        ? UiHelpers.Btn("Clear", () => { clearDecisionsApiKey = true; decisionsApiKeyInput = string.Empty; Invalidate(); })
+                        : UiHelpers.Chip(decisionsKeySource switch
                         {
                             "gemini_ai" => "Using Gemini key",
                             "env" => "Using env var",
                             "dedicated" => "Dedicated key",
                             _ => "Not set"
-                        }, _hasEffectiveDecisionsKey ? BadgeVariant.Secondary : BadgeVariant.Outline)))
+                        }, hasEffectiveDecisionsKey ? BadgeVariant.Secondary : BadgeVariant.Outline)))
         };
 
-        if (_testResult is not null)
-            nodes.Add(UiHelpers.Box(_testResult.Ok ? "mln-aw-ok-box" : "mln-aw-error-box", new UIText(_testResult.Message)));
-        if (!string.IsNullOrWhiteSpace(_feedback))
-            nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(_feedback)));
-        if (!string.IsNullOrWhiteSpace(_error))
-            nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(_error)));
+        if (testResult is not null)
+            nodes.Add(UiHelpers.Box(testResult.Ok ? "mln-aw-ok-box" : "mln-aw-error-box", new UIText(testResult.Message)));
+        if (!string.IsNullOrWhiteSpace(feedback))
+            nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(feedback)));
+        if (!string.IsNullOrWhiteSpace(error))
+            nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(error)));
 
         nodes.Add(UiHelpers.Box("mln-aw-row",
-            UiHelpers.Btn(_busy ? "Testing..." : "Test Connection", () => _ = TestConnectionAsync(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
-            UiHelpers.Btn("Save AI Settings", () => _ = SaveAiAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: _busy)));
+            UiHelpers.Btn(busy ? "Testing..." : "Test Connection", () => _ = TestConnectionAsync(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: busy),
+            UiHelpers.Btn("Save AI Settings", () => _ = SaveAiAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: busy)));
 
         return UiHelpers.Box("mln-aw-col", nodes);
     }
 
-    private Node BuildAccountsTab(MailienAwAuiHost host)
+    Div BuildAccountsTab(MailienAwAuiHost host)
     {
         var nodes = new List<Node> { UiHelpers.Label("Connected Accounts", "mln-aw-section-label") };
-        if (_accounts.Count == 0)
+        if (accounts.Count == 0)
         {
             nodes.Add(UiHelpers.Box("mln-aw-empty", new UIText("No mail accounts configured yet. Add Fastmail, Gmail, or a custom IMAP/DAV account below.")));
         }
         else
         {
-            foreach (var acct in _accounts)
+            foreach (var acct in accounts)
             {
-                var syncLabel = acct.LastSyncedAt.HasValue
+                string syncLabel = acct.LastSyncedAt.HasValue
                     ? $"Last synced: {acct.LastSyncedAt.Value.ToLocalTime().ToString("g", CultureInfo.InvariantCulture)}"
                     : "Not synced yet";
-                var subtitle = string.IsNullOrWhiteSpace(acct.ServerUrl)
+                string subtitle = string.IsNullOrWhiteSpace(acct.ServerUrl)
                     ? $"{acct.Email} · {acct.Provider}"
                     : $"{acct.Email} · {acct.Provider} · {acct.ServerUrl}";
 
@@ -365,16 +358,16 @@ public sealed class SettingsDialog : Component
                             UiHelpers.Label(subtitle, "mln-aw-muted"),
                             UiHelpers.Label(syncLabel, "mln-aw-muted")),
                         UiHelpers.Box("mln-aw-row",
-                            UiHelpers.Btn("Test", () => _ = TestAccountAsync(host, acct.Id), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
-                            UiHelpers.Btn("Sync", () => _ = SyncAccountAsync(host, acct.Id), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
-                            UiHelpers.Btn("Update Token", () => BeginEditCredentials(acct.Id), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
-                            UiHelpers.Btn("Remove", () => _ = RemoveAccountAsync(host, acct.Id), ButtonVariant.Destructive, ButtonSize.Sm, disabled: _busy)))
+                            UiHelpers.Btn("Test", () => _ = TestAccountAsync(host, acct.Id), ButtonVariant.Outline, ButtonSize.Sm, disabled: busy),
+                            UiHelpers.Btn("Sync", () => _ = SyncAccountAsync(host, acct.Id), ButtonVariant.Outline, ButtonSize.Sm, disabled: busy),
+                            UiHelpers.Btn("Update Token", () => BeginEditCredentials(acct.Id), ButtonVariant.Outline, ButtonSize.Sm, disabled: busy),
+                            UiHelpers.Btn("Remove", () => _ = RemoveAccountAsync(host, acct.Id), ButtonVariant.Destructive, ButtonSize.Sm, disabled: busy)))
                 };
 
                 if (!string.IsNullOrWhiteSpace(acct.LastError))
                     cardNodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText($"Last error: {acct.LastError}")));
 
-                if (string.Equals(_editingAccountId, acct.Id, StringComparison.Ordinal))
+                if (string.Equals(editingAccountId, acct.Id, StringComparison.Ordinal))
                     cardNodes.Add(BuildAccountCredentialEditor(host, acct));
 
                 nodes.Add(UiHelpers.Box("mln-aw-message-card", cardNodes));
@@ -383,55 +376,55 @@ public sealed class SettingsDialog : Component
 
         nodes.Add(UiHelpers.Label("Add Fastmail (JMAP)", "mln-aw-section-label"));
         nodes.Add(UiHelpers.Box("mln-aw-grid-2",
-            new Input { Placeholder = "you@fastmail.com", Value = _fmEmail, ValueChanged = v => _fmEmail = v },
-            new Input { Placeholder = "Display name", Value = _fmName, ValueChanged = v => _fmName = v },
-            new Input { IsSensitive = true, Placeholder = "JMAP API token", Value = _fmToken, ValueChanged = v => _fmToken = v },
-            new Input { IsSensitive = true, Placeholder = "CalDAV/CardDAV app password (optional)", Value = _fmDavSecret, ValueChanged = v => _fmDavSecret = v }));
+            new Input { Placeholder = "you@fastmail.com", Value = fmEmail, ValueChanged = v => fmEmail = v },
+            new Input { Placeholder = "Display name", Value = fmName, ValueChanged = v => fmName = v },
+            new Input { IsSensitive = true, Placeholder = "JMAP API token", Value = fmToken, ValueChanged = v => fmToken = v },
+            new Input { IsSensitive = true, Placeholder = "CalDAV/CardDAV app password (optional)", Value = fmDavSecret, ValueChanged = v => fmDavSecret = v }));
         nodes.Add(UiHelpers.Box("mln-aw-row",
-            UiHelpers.Btn("Add Fastmail", () => _ = AddFastmailAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: _busy)));
+            UiHelpers.Btn("Add Fastmail", () => _ = AddFastmailAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: busy)));
 
         nodes.Add(UiHelpers.Label("Add Gmail (IMAP + App Password)", "mln-aw-section-label"));
         nodes.Add(UiHelpers.Box("mln-aw-grid-2",
-            new Input { Placeholder = "you@gmail.com", Value = _gmEmail, ValueChanged = v => _gmEmail = v },
-            new Input { Placeholder = "Display name", Value = _gmName, ValueChanged = v => _gmName = v },
-            new Input { IsSensitive = true, Placeholder = "16-char App Password", Value = _gmAppPassword, ValueChanged = v => _gmAppPassword = v },
-            UiHelpers.Btn("Add Gmail", () => _ = AddGmailAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: _busy)));
+            new Input { Placeholder = "you@gmail.com", Value = gmEmail, ValueChanged = v => gmEmail = v },
+            new Input { Placeholder = "Display name", Value = gmName, ValueChanged = v => gmName = v },
+            new Input { IsSensitive = true, Placeholder = "16-char App Password", Value = gmAppPassword, ValueChanged = v => gmAppPassword = v },
+            UiHelpers.Btn("Add Gmail", () => _ = AddGmailAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: busy)));
 
         nodes.Add(UiHelpers.Label("Add Gmail (OAuth Token)", "mln-aw-section-label"));
         nodes.Add(UiHelpers.Box("mln-aw-grid-2",
-            new Input { Placeholder = "you@gmail.com", Value = _gmOAuthEmail, ValueChanged = v => _gmOAuthEmail = v },
-            new Input { Placeholder = "Display name", Value = _gmOAuthName, ValueChanged = v => _gmOAuthName = v },
-            new Input { IsSensitive = true, Placeholder = "OAuth access token", Value = _gmOAuthToken, ValueChanged = v => _gmOAuthToken = v },
-            UiHelpers.Btn("Add Gmail OAuth", () => _ = AddGmailOAuthAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: _busy)));
+            new Input { Placeholder = "you@gmail.com", Value = gmOAuthEmail, ValueChanged = v => gmOAuthEmail = v },
+            new Input { Placeholder = "Display name", Value = gmOAuthName, ValueChanged = v => gmOAuthName = v },
+            new Input { IsSensitive = true, Placeholder = "OAuth access token", Value = gmOAuthToken, ValueChanged = v => gmOAuthToken = v },
+            UiHelpers.Btn("Add Gmail OAuth", () => _ = AddGmailOAuthAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: busy)));
 
         nodes.Add(UiHelpers.Label("Add Custom IMAP / CalDAV / CardDAV", "mln-aw-section-label"));
         nodes.Add(UiHelpers.Box("mln-aw-grid-2",
-            new Input { Placeholder = "you@example.com", Value = _customEmail, ValueChanged = v => _customEmail = v },
-            new Input { Placeholder = "Display name", Value = _customName, ValueChanged = v => _customName = v },
-            new Input { Placeholder = "IMAP host (e.g. mail.example.com)", Value = _customImapServer, ValueChanged = v => _customImapServer = v },
-            new Input { IsSensitive = true, Placeholder = "IMAP / SMTP password", Value = _customPassword, ValueChanged = v => _customPassword = v },
-            new Input { Placeholder = "CalDAV URL (optional)", Value = _customCalDavUrl, ValueChanged = v => _customCalDavUrl = v },
-            new Input { Placeholder = "CardDAV URL (optional)", Value = _customCardDavUrl, ValueChanged = v => _customCardDavUrl = v },
-            new Input { IsSensitive = true, Placeholder = "DAV password (optional)", Value = _customDavSecret, ValueChanged = v => _customDavSecret = v },
-            UiHelpers.Btn("Add Custom Account", () => _ = AddCustomAccountAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: _busy)));
+            new Input { Placeholder = "you@example.com", Value = customEmail, ValueChanged = v => customEmail = v },
+            new Input { Placeholder = "Display name", Value = customName, ValueChanged = v => customName = v },
+            new Input { Placeholder = "IMAP host (e.g. mail.example.com)", Value = customImapServer, ValueChanged = v => customImapServer = v },
+            new Input { IsSensitive = true, Placeholder = "IMAP / SMTP password", Value = customPassword, ValueChanged = v => customPassword = v },
+            new Input { Placeholder = "CalDAV URL (optional)", Value = customCalDavUrl, ValueChanged = v => customCalDavUrl = v },
+            new Input { Placeholder = "CardDAV URL (optional)", Value = customCardDavUrl, ValueChanged = v => customCardDavUrl = v },
+            new Input { IsSensitive = true, Placeholder = "DAV password (optional)", Value = customDavSecret, ValueChanged = v => customDavSecret = v },
+            UiHelpers.Btn("Add Custom Account", () => _ = AddCustomAccountAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: busy)));
 
-        if (!string.IsNullOrWhiteSpace(_feedback))
-            nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(_feedback)));
-        if (!string.IsNullOrWhiteSpace(_error))
-            nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(_error)));
+        if (!string.IsNullOrWhiteSpace(feedback))
+            nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(feedback)));
+        if (!string.IsNullOrWhiteSpace(error))
+            nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(error)));
 
         return UiHelpers.Box("mln-aw-col mln-aw-dialog-scroll", nodes);
     }
 
-    private Node BuildCloudTab(MailienAwAuiHost host)
+    Div BuildCloudTab(MailienAwAuiHost host)
     {
-        var status = _cloudStatus;
-        var configured = status?.Configured ?? false;
-        var lastSyncedLabel = status?.LastSyncedAt.HasValue == true
+        var status = cloudStatus;
+        bool configured = status?.Configured ?? false;
+        string lastSyncedLabel = status?.LastSyncedAt.HasValue == true
             ? status.LastSyncedAt.Value.ToLocalTime().ToString("g", CultureInfo.InvariantCulture)
             : "Never";
-        var activeSpecName = !string.IsNullOrWhiteSpace(status?.ActiveSpecName)
-            ? status.ActiveSpecName!
+        string activeSpecName = !string.IsNullOrWhiteSpace(status?.ActiveSpecName)
+            ? status.ActiveSpecName
             : host.State.ActiveSpec.Metadata.Name;
 
         var statusNodes = new List<Node>
@@ -449,45 +442,45 @@ public sealed class SettingsDialog : Component
         {
             UiHelpers.Box("mln-aw-message-card", statusNodes),
             UiHelpers.Field("Cloud Sync Server URL", UiHelpers.Box("mln-aw-row",
-                new Input { Class = "flex-1", Value = _cloudServerUrl, ValueChanged = v => _cloudServerUrl = v },
-                UiHelpers.Btn("Reset Default", () => { _cloudServerUrl = UiCloudSettings.DefaultServerUrl; Invalidate(); }))),
+                new Input { Class = "flex-1", Value = cloudServerUrl, ValueChanged = v => cloudServerUrl = v },
+                UiHelpers.Btn("Reset Default", () => { cloudServerUrl = UiCloudSettings.DefaultServerUrl; Invalidate(); }))),
             UiHelpers.Field("User ID / Email", new Input
             {
-                Value = _cloudUserId,
-                ValueChanged = v => _cloudUserId = v,
+                Value = cloudUserId,
+                ValueChanged = v => cloudUserId = v,
                 Placeholder = "you@example.com"
             }),
             UiHelpers.Field("Auth Token (Stored strictly in Secret Store)", new Input
             {
                 IsSensitive = true,
-                Value = _cloudAuthToken,
-                ValueChanged = v => _cloudAuthToken = v,
+                Value = cloudAuthToken,
+                ValueChanged = v => cloudAuthToken = v,
                 Placeholder = "Optional bearer token (leave blank to keep stored)"
             }),
             UiHelpers.Field("E2EE Vault Passphrase (Stored strictly in Secret Store)", new Input
             {
                 IsSensitive = true,
-                Value = _cloudPassphrase,
-                ValueChanged = v => _cloudPassphrase = v,
+                Value = cloudPassphrase,
+                ValueChanged = v => cloudPassphrase = v,
                 Placeholder = configured ? "Leave blank to keep stored passphrase" : "Enter vault passphrase..."
             }),
             UiHelpers.Label("Point to Mailien Cloud or your own self-hosted Mailien.Server. Sync blobs stay end-to-end encrypted; credentials are stored only in ISecretStore.", "mln-aw-muted"),
             UiHelpers.Box("mln-aw-row",
-                UiHelpers.Btn("Save Cloud Settings", () => _ = SaveCloudSettingsAsync(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
-                UiHelpers.Btn(_busy ? "Syncing Vault..." : "Sync Vault Now", () => _ = SyncCloudNowAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: _busy))
+                UiHelpers.Btn("Save Cloud Settings", () => _ = SaveCloudSettingsAsync(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: busy),
+                UiHelpers.Btn(busy ? "Syncing Vault..." : "Sync Vault Now", () => _ = SyncCloudNowAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: busy))
         };
-        if (!string.IsNullOrWhiteSpace(_feedback))
-            nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(_feedback)));
-        if (!string.IsNullOrWhiteSpace(_error))
-            nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(_error)));
+        if (!string.IsNullOrWhiteSpace(feedback))
+            nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(feedback)));
+        if (!string.IsNullOrWhiteSpace(error))
+            nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(error)));
         return UiHelpers.Box("mln-aw-col mln-aw-dialog-scroll", nodes);
     }
 
-    private Node BuildSpecTab(MailienAwAuiHost host)
+    Div BuildSpecTab(MailienAwAuiHost host)
     {
         SyncSpecDraftFromState(host);
 
-        var (isValid, parseError, validation, parsedSpec) = ValidateDraftYaml(_yamlDraft);
+        var (isValid, parseError, validation, parsedSpec) = ValidateDraftYaml(yamlDraft);
         var nodes = new List<Node>();
 
         var activeOverlays = host.State.ActiveOverlayPacks;
@@ -507,12 +500,12 @@ public sealed class SettingsDialog : Component
             {
                 Class = "mln-aw-yaml-editor",
                 Rows = 16,
-                Value = _yamlDraft,
+                Value = yamlDraft,
                 ValueChanged = v =>
                 {
-                    _yamlDraft = v;
-                    _yamlError = null;
-                    _yamlFeedback = null;
+                    yamlDraft = v;
+                    yamlError = null;
+                    yamlFeedback = null;
                     Invalidate();
                 },
                 Placeholder = "specVersion: 1\nmetadata:\n  name: My Workspace\n..."
@@ -525,7 +518,7 @@ public sealed class SettingsDialog : Component
         }
         else
         {
-            var errText = !string.IsNullOrWhiteSpace(parseError)
+            string errText = !string.IsNullOrWhiteSpace(parseError)
                 ? parseError
                 : string.Join("\n", (validation?.Errors ?? []).Select(e => $"{e.Code} @ {e.Path}: {e.Message}"));
             nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(errText)));
@@ -533,7 +526,7 @@ public sealed class SettingsDialog : Component
 
         if (validation is not null && validation.Warnings.Count > 0)
         {
-            var warnText = string.Join("\n", validation.Warnings.Select(w => $"Warning {w.Code} @ {w.Path}: {w.Message}"));
+            string warnText = string.Join("\n", validation.Warnings.Select(w => $"Warning {w.Code} @ {w.Path}: {w.Message}"));
             nodes.Add(UiHelpers.Box("mln-aw-banner-warn", new UIText(warnText)));
         }
 
@@ -541,29 +534,29 @@ public sealed class SettingsDialog : Component
             new Input
             {
                 Class = "flex-1",
-                Value = _yamlSummary,
-                ValueChanged = v => _yamlSummary = v,
+                Value = yamlSummary,
+                ValueChanged = v => yamlSummary = v,
                 Placeholder = "Summary (e.g. Added custom perspective)"
             },
-            UiHelpers.Btn("Apply YAML", () => ApplySpecYaml(host), ButtonVariant.Default, ButtonSize.Sm, disabled: !isValid || _busy),
-            UiHelpers.Btn("Save as Pack", () => host.State.OpenPackPickerForSave(), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
-            UiHelpers.Btn(_busy ? "Running..." : "Run Rules", () => _ = RunRulesNowAsync(host), ButtonVariant.Secondary, ButtonSize.Sm, disabled: _busy),
-            UiHelpers.Btn("Format", FormatSpecYaml, ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
-            UiHelpers.Btn("Reset Draft", () => ResetSpecDraft(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy)));
+            UiHelpers.Btn("Apply YAML", () => ApplySpecYaml(host), ButtonVariant.Default, ButtonSize.Sm, disabled: !isValid || busy),
+            UiHelpers.Btn("Save as Pack", host.State.OpenPackPickerForSave, ButtonVariant.Outline, ButtonSize.Sm, disabled: busy),
+            UiHelpers.Btn(busy ? "Running..." : "Run Rules", () => _ = RunRulesNowAsync(host), ButtonVariant.Secondary, ButtonSize.Sm, disabled: busy),
+            UiHelpers.Btn("Format", FormatSpecYaml, ButtonVariant.Outline, ButtonSize.Sm, disabled: busy),
+            UiHelpers.Btn("Reset Draft", () => ResetSpecDraft(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: busy)));
 
-        if (!string.IsNullOrWhiteSpace(_yamlFeedback))
-            nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(_yamlFeedback)));
-        if (!string.IsNullOrWhiteSpace(_yamlError))
-            nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(_yamlError)));
+        if (!string.IsNullOrWhiteSpace(yamlFeedback))
+            nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(yamlFeedback)));
+        if (!string.IsNullOrWhiteSpace(yamlError))
+            nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(yamlError)));
 
         nodes.Add(UiHelpers.Label("Persisted Revision History", "mln-aw-section-label"));
 
         var revItems = new List<Node>();
         foreach (var entry in host.State.History.OrderByDescending(e => e.Index))
         {
-            var isActive = entry.Index == host.State.HistoryIndex;
-            var shortSha = entry.Sha256.Length > 8 ? entry.Sha256[..8] : entry.Sha256;
-            var ts = entry.Timestamp.ToLocalTime().ToString("g", CultureInfo.InvariantCulture);
+            bool isActive = entry.Index == host.State.HistoryIndex;
+            string shortSha = entry.Sha256.Length > 8 ? entry.Sha256[..8] : entry.Sha256;
+            string ts = entry.Timestamp.ToLocalTime().ToString("g", CultureInfo.InvariantCulture);
 
             var badges = new List<Node>();
             if (isActive)
@@ -572,20 +565,20 @@ public sealed class SettingsDialog : Component
             badges.Add(UiHelpers.Label(ts, "mln-aw-muted"));
             badges.Add(UiHelpers.Chip(shortSha, BadgeVariant.Outline));
 
-            var capturedIndex = entry.Index;
-            var capturedSummary = entry.Summary;
+            int capturedIndex = entry.Index;
+            string capturedSummary = entry.Summary;
             revItems.Add(UiHelpers.Box(isActive ? "mln-aw-rev-item active" : "mln-aw-rev-item",
                 UiHelpers.Box("mln-aw-col",
                     UiHelpers.Box("mln-aw-tag-row", badges),
                     UiHelpers.Label(entry.Summary, "mln-aw-thread-subject")),
-                UiHelpers.Btn("Restore", () => RestoreRevision(host, capturedIndex, capturedSummary), ButtonVariant.Outline, ButtonSize.Xs, disabled: isActive || _busy)));
+                UiHelpers.Btn("Restore", () => RestoreRevision(host, capturedIndex, capturedSummary), ButtonVariant.Outline, ButtonSize.Xs, disabled: isActive || busy)));
         }
 
         nodes.Add(UiHelpers.Box("mln-aw-rev-list", revItems));
         return UiHelpers.Box("mln-aw-col mln-aw-dialog-scroll", nodes);
     }
 
-    private static (bool IsValid, string? ParseError, SpecValidationResult? Result, WorkspaceSpec? Spec) ValidateDraftYaml(string draft)
+    static (bool IsValid, string? ParseError, SpecValidationResult? Result, WorkspaceSpec? Spec) ValidateDraftYaml(string draft)
     {
         if (string.IsNullOrWhiteSpace(draft))
             return (false, "YAML cannot be empty.", null, null);
@@ -602,64 +595,64 @@ public sealed class SettingsDialog : Component
         }
     }
 
-    private void ApplySpecYaml(MailienAwAuiHost host)
+    void ApplySpecYaml(MailienAwAuiHost host)
     {
-        var summary = string.IsNullOrWhiteSpace(_yamlSummary) ? "Edited WorkspaceSpec YAML" : _yamlSummary.Trim();
-        var res = host.State.ApplySpecYaml(_yamlDraft, summary, "yaml-editor");
+        string summary = string.IsNullOrWhiteSpace(yamlSummary) ? "Edited WorkspaceSpec YAML" : yamlSummary.Trim();
+        var res = host.State.ApplySpecYaml(yamlDraft, summary, "yaml-editor");
         if (!res.IsValid)
         {
-            _yamlError = string.Join("\n", res.Errors.Select(e => $"{e.Code} @ {e.Path}: {e.Message}"));
-            _yamlFeedback = null;
+            yamlError = string.Join("\n", res.Errors.Select(e => $"{e.Code} @ {e.Path}: {e.Message}"));
+            yamlFeedback = null;
         }
         else
         {
-            _lastSyncedSpecYaml = host.State.ActiveSpecYaml;
-            _yamlDraft = _lastSyncedSpecYaml;
-            _yamlSummary = string.Empty;
-            _yamlError = null;
-            _yamlFeedback = $"Applied revision: {summary}";
+            lastSyncedSpecYaml = host.State.ActiveSpecYaml;
+            yamlDraft = lastSyncedSpecYaml;
+            yamlSummary = string.Empty;
+            yamlError = null;
+            yamlFeedback = $"Applied revision: {summary}";
             host.ShowToast("Workspace spec applied", summary, ToastVariant.Success);
         }
         Invalidate();
     }
 
-    private void FormatSpecYaml()
+    void FormatSpecYaml()
     {
         try
         {
-            var parsed = WorkspaceSpecCodec.DeserializeYaml(_yamlDraft);
-            _yamlDraft = WorkspaceSpecCodec.SerializeYaml(parsed);
-            _yamlError = null;
-            _yamlFeedback = "Formatted YAML.";
+            var parsed = WorkspaceSpecCodec.DeserializeYaml(yamlDraft);
+            yamlDraft = WorkspaceSpecCodec.SerializeYaml(parsed);
+            yamlError = null;
+            yamlFeedback = "Formatted YAML.";
         }
         catch (Exception ex)
         {
-            _yamlError = $"Cannot format invalid YAML: {ex.Message}";
-            _yamlFeedback = null;
+            yamlError = $"Cannot format invalid YAML: {ex.Message}";
+            yamlFeedback = null;
         }
         Invalidate();
     }
 
-    private void ResetSpecDraft(MailienAwAuiHost host)
+    void ResetSpecDraft(MailienAwAuiHost host)
     {
-        _lastSyncedSpecYaml = host.State.ActiveSpecYaml;
-        _yamlDraft = _lastSyncedSpecYaml;
-        _yamlError = null;
-        _yamlFeedback = "Draft reset to active spec.";
+        lastSyncedSpecYaml = host.State.ActiveSpecYaml;
+        yamlDraft = lastSyncedSpecYaml;
+        yamlError = null;
+        yamlFeedback = "Draft reset to active spec.";
         Invalidate();
     }
 
-    private async Task RunRulesNowAsync(MailienAwAuiHost host)
+    async Task RunRulesNowAsync(MailienAwAuiHost host)
     {
-        _busy = true;
-        _yamlError = null;
-        _yamlFeedback = null;
+        busy = true;
+        yamlError = null;
+        yamlFeedback = null;
         Invalidate();
         try
         {
             var report = await host.Settings.RunWorkspaceRulesAsync(reprocessDeclined: false).ConfigureAwait(false);
-            var summary = report.FormatSummary();
-            _yamlFeedback = summary;
+            string summary = report.FormatSummary();
+            yamlFeedback = summary;
             MailienAwAuiHost.PostToUi(Root, () =>
             {
                 host.State.RaiseDataChanged();
@@ -668,65 +661,65 @@ public sealed class SettingsDialog : Component
         }
         catch (Exception ex)
         {
-            _yamlError = ex.Message;
+            yamlError = ex.Message;
             MailienAwAuiHost.PostToUi(Root, () => host.ShowErrorToastWithLogsAction("Rule run failed", ex.Message));
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private void RestoreRevision(MailienAwAuiHost host, int index, string summary)
+    void RestoreRevision(MailienAwAuiHost host, int index, string summary)
     {
         if (host.State.RestoreHistoryIndex(index))
         {
-            _lastSyncedSpecYaml = host.State.ActiveSpecYaml;
-            _yamlDraft = _lastSyncedSpecYaml;
-            _yamlError = null;
-            _yamlFeedback = $"Restored: {summary}";
+            lastSyncedSpecYaml = host.State.ActiveSpecYaml;
+            yamlDraft = lastSyncedSpecYaml;
+            yamlError = null;
+            yamlFeedback = $"Restored: {summary}";
             host.ShowToast("Revision restored", summary, ToastVariant.Info);
         }
         else
         {
-            _yamlError = $"Could not restore revision: {summary}";
-            _yamlFeedback = null;
+            yamlError = $"Could not restore revision: {summary}";
+            yamlFeedback = null;
         }
         Invalidate();
     }
 
-    private Node BuildSecurityTab(MailienAwAuiHost host)
+    Div BuildSecurityTab(MailienAwAuiHost host)
     {
         var nodes = new List<Node>
         {
             UiHelpers.Box("mln-aw-row",
-                new Switch { Id = "aw-scam-local", Checked = _scamShieldEnabled, CheckedChanged = v => { _scamShieldEnabled = v; Invalidate(); } },
+                new Switch { Id = "aw-scam-local", Checked = scamShieldEnabled, CheckedChanged = v => { scamShieldEnabled = v; Invalidate(); } },
                 new Label { For = "aw-scam-local", Children = [new UIText("Enable Scam Shield local heuristics")] }),
             UiHelpers.Box("mln-aw-row",
-                new Switch { Id = "aw-scam-ai", Checked = _scamAiEscalation, CheckedChanged = v => { _scamAiEscalation = v; Invalidate(); } },
+                new Switch { Id = "aw-scam-ai", Checked = scamAiEscalation, CheckedChanged = v => { scamAiEscalation = v; Invalidate(); } },
                 new Label { For = "aw-scam-ai", Children = [new UIText("Escalate suspicious mail to configured AI client")] }),
             UiHelpers.Box("mln-aw-row",
-                new Switch { Id = "aw-mcp", Checked = _mcpEnabled, CheckedChanged = v => { _mcpEnabled = v; Invalidate(); } },
+                new Switch { Id = "aw-mcp", Checked = mcpEnabled, CheckedChanged = v => { mcpEnabled = v; Invalidate(); } },
                 new Label { For = "aw-mcp", Children = [new UIText("Enable local MCP server (mailien --mcp)")] }),
             UiHelpers.Btn("Save Security & MCP Settings", () => _ = host.RunUiAsync(Root, async () =>
             {
-                await host.Settings.SaveSecurityMcpSettingsAsync(new UiSecurityMcpSettings(_scamShieldEnabled, _scamAiEscalation, _mcpEnabled)).ConfigureAwait(false);
-                _feedback = "Security and MCP settings saved.";
+                await host.Settings.SaveSecurityMcpSettingsAsync(new UiSecurityMcpSettings(scamShieldEnabled, scamAiEscalation, mcpEnabled)).ConfigureAwait(false);
+                feedback = "Security and MCP settings saved.";
             }, Invalidate), ButtonVariant.Default),
             UiHelpers.Label("MCP Client Configuration (stdio)", "mln-aw-section-label"),
             UiHelpers.Box("mln-aw-code", new UIText(McpSnippetJson))
         };
-        if (!string.IsNullOrWhiteSpace(_feedback))
-            nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(_feedback)));
+        if (!string.IsNullOrWhiteSpace(feedback))
+            nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(feedback)));
         return UiHelpers.Box("mln-aw-col", nodes);
     }
 
-    private Node BuildAccountCredentialEditor(MailienAwAuiHost host, UiAccountSummary acct)
+    Div BuildAccountCredentialEditor(MailienAwAuiHost host, UiAccountSummary acct)
     {
-        var provider = acct.Provider.Trim().ToLowerInvariant();
-        var isJmap = provider is "jmap" or "fastmail_jmap" or "fastmail";
-        var isGmailOAuth = provider is "gmail_oauth" or "gmail_api";
+        string provider = acct.Provider.Trim().ToLowerInvariant();
+        bool isJmap = provider is "jmap" or "fastmail_jmap" or "fastmail";
+        bool isGmailOAuth = provider is "gmail_oauth" or "gmail_api";
 
         var inputs = new List<Node>();
         if (isJmap)
@@ -735,15 +728,15 @@ public sealed class SettingsDialog : Component
             {
                 IsSensitive = true,
                 Placeholder = "Paste Fastmail JMAP API token...",
-                Value = _editSecret,
-                ValueChanged = v => _editSecret = v
+                Value = editSecret,
+                ValueChanged = v => editSecret = v
             }));
             inputs.Add(UiHelpers.Field("CalDAV/CardDAV app password (optional)", new Input
             {
                 IsSensitive = true,
                 Placeholder = "Leave blank to keep existing",
-                Value = _editDavSecret,
-                ValueChanged = v => _editDavSecret = v
+                Value = editDavSecret,
+                ValueChanged = v => editDavSecret = v
             }));
         }
         else if (isGmailOAuth)
@@ -752,22 +745,22 @@ public sealed class SettingsDialog : Component
             {
                 IsSensitive = true,
                 Placeholder = "Paste Gmail OAuth access token...",
-                Value = _editSecret,
-                ValueChanged = v => _editSecret = v
+                Value = editSecret,
+                ValueChanged = v => editSecret = v
             }));
             inputs.Add(UiHelpers.Field("OAuth refresh token (optional)", new Input
             {
                 IsSensitive = true,
                 Placeholder = "Paste Gmail OAuth refresh token...",
-                Value = _editRefreshToken,
-                ValueChanged = v => _editRefreshToken = v
+                Value = editRefreshToken,
+                ValueChanged = v => editRefreshToken = v
             }));
             inputs.Add(UiHelpers.Field("OAuth client JSON (optional)", new Textarea
             {
                 Rows = 3,
-                Placeholder = "{\"installed\":{\"client_id\":\"...\",\"client_secret\":\"...\"}}",
-                Value = _editOAuthClientJson,
-                ValueChanged = v => _editOAuthClientJson = v
+                Placeholder = /*lang=json,strict*/ "{\"installed\":{\"client_id\":\"...\",\"client_secret\":\"...\"}}",
+                Value = editOAuthClientJson,
+                ValueChanged = v => editOAuthClientJson = v
             }));
         }
         else
@@ -776,31 +769,31 @@ public sealed class SettingsDialog : Component
             {
                 IsSensitive = true,
                 Placeholder = "Paste app password or mailbox password...",
-                Value = _editSecret,
-                ValueChanged = v => _editSecret = v
+                Value = editSecret,
+                ValueChanged = v => editSecret = v
             }));
             inputs.Add(UiHelpers.Field("CalDAV/CardDAV password (optional)", new Input
             {
                 IsSensitive = true,
                 Placeholder = "Leave blank to keep existing",
-                Value = _editDavSecret,
-                ValueChanged = v => _editDavSecret = v
+                Value = editDavSecret,
+                ValueChanged = v => editDavSecret = v
             }));
         }
 
         inputs.Add(UiHelpers.Box("mln-aw-row",
-            UiHelpers.Btn(_busy ? "Saving..." : "Save & Test", () => _ = SaveAccountCredentialsAsync(host, acct.Id), ButtonVariant.Default, ButtonSize.Sm, disabled: _busy),
-            UiHelpers.Btn("Cancel", CancelEditCredentials, ButtonVariant.Ghost, ButtonSize.Sm, disabled: _busy)));
+            UiHelpers.Btn(busy ? "Saving..." : "Save & Test", () => _ = SaveAccountCredentialsAsync(host, acct.Id), ButtonVariant.Default, ButtonSize.Sm, disabled: busy),
+            UiHelpers.Btn("Cancel", CancelEditCredentials, ButtonVariant.Ghost, ButtonSize.Sm, disabled: busy)));
 
         return UiHelpers.Box("mln-aw-col", inputs);
     }
 
-    private Node BuildLogsTab(MailienAwAuiHost host)
+    Div BuildLogsTab(MailienAwAuiHost host)
     {
         var nodes = new List<Node>();
 
-        var diag = _secretStoreDiag;
-        var diagAvailable = diag?.IsAvailable ?? false;
+        var diag = secretStoreDiag;
+        bool diagAvailable = diag?.IsAvailable ?? false;
         var keyringNodes = new List<Node>
         {
             UiHelpers.Box("mln-aw-thread-top",
@@ -813,7 +806,7 @@ public sealed class SettingsDialog : Component
             keyringNodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(diag.LastError)));
         nodes.Add(UiHelpers.Box("mln-aw-message-card", keyringNodes));
 
-        var failingAccounts = _accounts
+        var failingAccounts = accounts
             .Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.LastError))
             .ToList();
         if (failingAccounts.Count > 0)
@@ -824,7 +817,7 @@ public sealed class SettingsDialog : Component
                     UiHelpers.Label($"Failing Accounts ({failingAccounts.Count})", "mln-aw-thread-sender"),
                     UiHelpers.Btn("Open Accounts", () =>
                     {
-                        _tab = "accounts";
+                        tab = "accounts";
                         host.State.ToggleSettings(true, "accounts");
                         Invalidate();
                     }, ButtonVariant.Outline, ButtonSize.Xs))
@@ -838,17 +831,17 @@ public sealed class SettingsDialog : Component
         }
 
         nodes.Add(UiHelpers.Box("mln-aw-row",
-            UiHelpers.Label($"Error Log ({_errorLogs.Count})", "mln-aw-section-label"),
-            UiHelpers.Btn("Refresh", () => _ = RefreshLogsAsync(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: _busy),
-            UiHelpers.Btn("Clear Logs", () => _ = ClearLogsAsync(host), ButtonVariant.Destructive, ButtonSize.Sm, disabled: _busy || _errorLogs.Count == 0)));
+            UiHelpers.Label($"Error Log ({errorLogs.Count})", "mln-aw-section-label"),
+            UiHelpers.Btn("Refresh", () => _ = RefreshLogsAsync(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: busy),
+            UiHelpers.Btn("Clear Logs", () => _ = ClearLogsAsync(host), ButtonVariant.Destructive, ButtonSize.Sm, disabled: busy || errorLogs.Count == 0)));
 
-        if (_errorLogs.Count == 0)
+        if (errorLogs.Count == 0)
         {
             nodes.Add(UiHelpers.Box("mln-aw-empty", new UIText("No errors logged.")));
         }
         else
         {
-            foreach (var entry in _errorLogs)
+            foreach (var entry in errorLogs)
             {
                 var chips = new List<Node>
                 {
@@ -874,81 +867,81 @@ public sealed class SettingsDialog : Component
             }
         }
 
-        if (!string.IsNullOrWhiteSpace(_feedback))
-            nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(_feedback)));
-        if (!string.IsNullOrWhiteSpace(_error))
-            nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(_error)));
+        if (!string.IsNullOrWhiteSpace(feedback))
+            nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(feedback)));
+        if (!string.IsNullOrWhiteSpace(error))
+            nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(error)));
 
         return UiHelpers.Box("mln-aw-col mln-aw-dialog-scroll", nodes);
     }
 
-    private void BeginEditCredentials(string accountId)
+    void BeginEditCredentials(string accountId)
     {
-        _editingAccountId = accountId;
-        _editSecret = string.Empty;
-        _editDavSecret = string.Empty;
-        _editRefreshToken = string.Empty;
-        _editOAuthClientJson = string.Empty;
-        _feedback = null;
-        _error = null;
+        editingAccountId = accountId;
+        editSecret = string.Empty;
+        editDavSecret = string.Empty;
+        editRefreshToken = string.Empty;
+        editOAuthClientJson = string.Empty;
+        feedback = null;
+        error = null;
         Invalidate();
     }
 
-    private void CancelEditCredentials()
+    void CancelEditCredentials()
     {
-        _editingAccountId = null;
-        _editSecret = string.Empty;
-        _editDavSecret = string.Empty;
-        _editRefreshToken = string.Empty;
-        _editOAuthClientJson = string.Empty;
+        editingAccountId = null;
+        editSecret = string.Empty;
+        editDavSecret = string.Empty;
+        editRefreshToken = string.Empty;
+        editOAuthClientJson = string.Empty;
         Invalidate();
     }
 
-    private async Task SaveAccountCredentialsAsync(MailienAwAuiHost host, string accountId)
+    async Task SaveAccountCredentialsAsync(MailienAwAuiHost host, string accountId)
     {
-        _busy = true;
-        _feedback = null;
-        _error = null;
+        busy = true;
+        feedback = null;
+        error = null;
         Invalidate();
         try
         {
             var req = new UiUpdateAccountCredentialsRequest(
                 AccountId: accountId,
-                Secret: NullIfBlank(_editSecret),
-                DavSecret: NullIfBlank(_editDavSecret),
-                RefreshToken: NullIfBlank(_editRefreshToken),
-                OAuthClientJson: NullIfBlank(_editOAuthClientJson));
+                Secret: NullIfBlank(editSecret),
+                DavSecret: NullIfBlank(editDavSecret),
+                RefreshToken: NullIfBlank(editRefreshToken),
+                OAuthClientJson: NullIfBlank(editOAuthClientJson));
             var (ok, saveMsg) = await host.Settings.UpdateAccountCredentialsAsync(req).ConfigureAwait(false);
             if (!ok)
             {
-                _error = saveMsg;
+                error = saveMsg;
                 MailienAwAuiHost.PostToUi(Root, () =>
                     host.ShowErrorToastWithLogsAction("Credential update failed", saveMsg));
                 return;
             }
 
-            _editingAccountId = null;
-            _editSecret = string.Empty;
-            _editDavSecret = string.Empty;
-            _editRefreshToken = string.Empty;
-            _editOAuthClientJson = string.Empty;
+            editingAccountId = null;
+            editSecret = string.Empty;
+            editDavSecret = string.Empty;
+            editRefreshToken = string.Empty;
+            editOAuthClientJson = string.Empty;
 
             var (testOk, testMsg) = await host.Settings.TestAccountConnectionAsync(accountId).ConfigureAwait(false);
-            _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
-            _errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
-            _secretStoreDiag = await host.Settings.GetSecretStoreDiagnosticsAsync().ConfigureAwait(false);
+            accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+            errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
+            secretStoreDiag = await host.Settings.GetSecretStoreDiagnosticsAsync().ConfigureAwait(false);
             if (testOk)
             {
-                _feedback = $"{saveMsg} {testMsg}";
+                feedback = $"{saveMsg} {testMsg}";
                 MailienAwAuiHost.PostToUi(Root, () =>
                 {
                     host.State.RaiseDataChanged();
-                    host.ShowToast("Credentials updated", _feedback, ToastVariant.Success);
+                    host.ShowToast("Credentials updated", feedback, ToastVariant.Success);
                 });
             }
             else
             {
-                _error = $"{saveMsg} Connection test failed: {testMsg}";
+                error = $"{saveMsg} Connection test failed: {testMsg}";
                 MailienAwAuiHost.PostToUi(Root, () =>
                 {
                     host.State.RaiseDataChanged();
@@ -958,300 +951,300 @@ public sealed class SettingsDialog : Component
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
             MailienAwAuiHost.PostToUi(Root, () =>
                 host.ShowErrorToastWithLogsAction("Credential update error", ex.Message));
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private async Task RefreshLogsAsync(MailienAwAuiHost host)
+    async Task RefreshLogsAsync(MailienAwAuiHost host)
     {
-        _busy = true;
+        busy = true;
         Invalidate();
         try
         {
-            _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
-            _errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
-            _secretStoreDiag = await host.Settings.GetSecretStoreDiagnosticsAsync().ConfigureAwait(false);
+            accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+            errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
+            secretStoreDiag = await host.Settings.GetSecretStoreDiagnosticsAsync().ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private async Task ClearLogsAsync(MailienAwAuiHost host)
+    async Task ClearLogsAsync(MailienAwAuiHost host)
     {
-        _busy = true;
-        _feedback = null;
-        _error = null;
+        busy = true;
+        feedback = null;
+        error = null;
         Invalidate();
         try
         {
             await host.Settings.ClearErrorLogsAsync().ConfigureAwait(false);
-            _errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
-            _feedback = "Error logs cleared.";
+            errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
+            feedback = "Error logs cleared.";
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private AiClientConfig DraftAi() => new(
-        Provider: _aiProvider,
-        Model: _aiModel,
-        BaseUrl: _aiBaseUrl,
-        Enabled: _aiEnabled && _aiProvider != AiProviderKind.None,
-        HasApiKey: _aiHasSavedKey && !_clearApiKey);
+    AiClientConfig DraftAi() => new(
+        Provider: aiProvider,
+        Model: aiModel,
+        BaseUrl: aiBaseUrl,
+        Enabled: aiEnabled && aiProvider != AiProviderKind.None,
+        HasApiKey: aiHasSavedKey && !clearApiKey);
 
-    private async Task TestConnectionAsync(MailienAwAuiHost host)
+    async Task TestConnectionAsync(MailienAwAuiHost host)
     {
-        _busy = true;
-        _feedback = null;
-        _error = null;
-        _testResult = null;
+        busy = true;
+        feedback = null;
+        error = null;
+        testResult = null;
         Invalidate();
         try
         {
-            var overrideKey = string.IsNullOrWhiteSpace(_aiApiKeyInput) ? null : _aiApiKeyInput;
-            _testResult = await host.Settings.TestAiConnectionAsync(DraftAi(), overrideKey).ConfigureAwait(false);
+            string? overrideKey = string.IsNullOrWhiteSpace(aiApiKeyInput) ? null : aiApiKeyInput;
+            testResult = await host.Settings.TestAiConnectionAsync(DraftAi(), overrideKey).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private async Task SaveAiAsync(MailienAwAuiHost host)
+    async Task SaveAiAsync(MailienAwAuiHost host)
     {
-        _busy = true;
-        _feedback = null;
-        _error = null;
+        busy = true;
+        feedback = null;
+        error = null;
         Invalidate();
         try
         {
-            var overrideKey = string.IsNullOrWhiteSpace(_aiApiKeyInput) ? null : _aiApiKeyInput;
-            await host.Settings.SaveAiConfigAsync(DraftAi(), overrideKey, _clearApiKey).ConfigureAwait(false);
-            if (_clearDecisionsApiKey || !string.IsNullOrWhiteSpace(_decisionsApiKeyInput))
-                await host.Settings.SaveGeminiDecisionsApiKeyAsync(_decisionsApiKeyInput, _clearDecisionsApiKey).ConfigureAwait(false);
+            string? overrideKey = string.IsNullOrWhiteSpace(aiApiKeyInput) ? null : aiApiKeyInput;
+            await host.Settings.SaveAiConfigAsync(DraftAi(), overrideKey, clearApiKey).ConfigureAwait(false);
+            if (clearDecisionsApiKey || !string.IsNullOrWhiteSpace(decisionsApiKeyInput))
+                await host.Settings.SaveGeminiDecisionsApiKeyAsync(decisionsApiKeyInput, clearDecisionsApiKey).ConfigureAwait(false);
             var reloaded = await host.Settings.GetAiConfigAsync().ConfigureAwait(false);
-            _aiProvider = AiProviderKind.Normalize(reloaded.Provider);
-            _aiModel = reloaded.Model;
-            _aiBaseUrl = reloaded.BaseUrl;
-            _aiEnabled = reloaded.Enabled;
-            _aiHasSavedKey = reloaded.HasApiKey;
-            _aiApiKeyInput = string.Empty;
-            _clearApiKey = false;
-            (_hasDedicatedDecisionsKey, _hasEffectiveDecisionsKey, _decisionsKeySource) =
+            aiProvider = AiProviderKind.Normalize(reloaded.Provider);
+            aiModel = reloaded.Model;
+            aiBaseUrl = reloaded.BaseUrl;
+            aiEnabled = reloaded.Enabled;
+            aiHasSavedKey = reloaded.HasApiKey;
+            aiApiKeyInput = string.Empty;
+            clearApiKey = false;
+            (hasDedicatedDecisionsKey, hasEffectiveDecisionsKey, decisionsKeySource) =
                 await host.Settings.GetGeminiDecisionsKeyStatusAsync().ConfigureAwait(false);
-            _decisionsApiKeyInput = string.Empty;
-            _clearDecisionsApiKey = false;
-            _feedback = _aiEnabled
-                ? $"Saved {AiProviderKind.DisplayName(_aiProvider)} ({_aiModel}). Active immediately."
+            decisionsApiKeyInput = string.Empty;
+            clearDecisionsApiKey = false;
+            feedback = aiEnabled
+                ? $"Saved {AiProviderKind.DisplayName(aiProvider)} ({aiModel}). Active immediately."
                 : "AI client disabled.";
-            MailienAwAuiHost.PostToUi(Root, () => host.ShowToast("AI settings saved", _feedback, ToastVariant.Success));
+            MailienAwAuiHost.PostToUi(Root, () => host.ShowToast("AI settings saved", feedback, ToastVariant.Success));
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private async Task AddFastmailAsync(MailienAwAuiHost host)
+    async Task AddFastmailAsync(MailienAwAuiHost host)
     {
-        _feedback = null;
-        _error = null;
-        if (string.IsNullOrWhiteSpace(_fmEmail) || string.IsNullOrWhiteSpace(_fmToken))
+        feedback = null;
+        error = null;
+        if (string.IsNullOrWhiteSpace(fmEmail) || string.IsNullOrWhiteSpace(fmToken))
         {
-            _error = "Fastmail email and JMAP API token are required.";
+            error = "Fastmail email and JMAP API token are required.";
             Invalidate();
             return;
         }
-        _busy = true;
+        busy = true;
         Invalidate();
         try
         {
-            var davSecret = string.IsNullOrWhiteSpace(_fmDavSecret) ? null : _fmDavSecret.Trim();
+            string? davSecret = string.IsNullOrWhiteSpace(fmDavSecret) ? null : fmDavSecret.Trim();
             var acct = await host.Settings.AddAccountAsync(new UiAddAccountRequest(
-                _fmEmail,
-                _fmName,
+                fmEmail,
+                fmName,
                 "jmap",
-                _fmToken,
+                fmToken,
                 "https://api.fastmail.com/jmap/session",
                 DavSecret: davSecret)).ConfigureAwait(false);
-            _fmEmail = string.Empty;
-            _fmName = string.Empty;
-            _fmToken = string.Empty;
-            _fmDavSecret = string.Empty;
-            _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
-            _feedback = $"Added Fastmail account {acct.Email}.";
-            MailienAwAuiHost.PostToUi(Root, () => host.State.RaiseDataChanged());
+            fmEmail = string.Empty;
+            fmName = string.Empty;
+            fmToken = string.Empty;
+            fmDavSecret = string.Empty;
+            accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+            feedback = $"Added Fastmail account {acct.Email}.";
+            MailienAwAuiHost.PostToUi(Root, host.State.RaiseDataChanged);
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private async Task AddGmailAsync(MailienAwAuiHost host)
+    async Task AddGmailAsync(MailienAwAuiHost host)
     {
-        _feedback = null;
-        _error = null;
-        if (string.IsNullOrWhiteSpace(_gmEmail) || string.IsNullOrWhiteSpace(_gmAppPassword))
+        feedback = null;
+        error = null;
+        if (string.IsNullOrWhiteSpace(gmEmail) || string.IsNullOrWhiteSpace(gmAppPassword))
         {
-            _error = "Gmail address and app password are required.";
+            error = "Gmail address and app password are required.";
             Invalidate();
             return;
         }
-        _busy = true;
+        busy = true;
         Invalidate();
         try
         {
-            var acct = await host.Settings.AddAccountAsync(new UiAddAccountRequest(_gmEmail, _gmName, "imap", _gmAppPassword, "imap.gmail.com")).ConfigureAwait(false);
-            _gmEmail = string.Empty;
-            _gmName = string.Empty;
-            _gmAppPassword = string.Empty;
-            _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
-            _feedback = $"Added Gmail account {acct.Email}.";
-            MailienAwAuiHost.PostToUi(Root, () => host.State.RaiseDataChanged());
+            var acct = await host.Settings.AddAccountAsync(new UiAddAccountRequest(gmEmail, gmName, "imap", gmAppPassword, "imap.gmail.com")).ConfigureAwait(false);
+            gmEmail = string.Empty;
+            gmName = string.Empty;
+            gmAppPassword = string.Empty;
+            accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+            feedback = $"Added Gmail account {acct.Email}.";
+            MailienAwAuiHost.PostToUi(Root, host.State.RaiseDataChanged);
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private async Task AddGmailOAuthAsync(MailienAwAuiHost host)
+    async Task AddGmailOAuthAsync(MailienAwAuiHost host)
     {
-        _feedback = null;
-        _error = null;
-        if (string.IsNullOrWhiteSpace(_gmOAuthEmail) || string.IsNullOrWhiteSpace(_gmOAuthToken))
+        feedback = null;
+        error = null;
+        if (string.IsNullOrWhiteSpace(gmOAuthEmail) || string.IsNullOrWhiteSpace(gmOAuthToken))
         {
-            _error = "Gmail address and OAuth access token are required.";
+            error = "Gmail address and OAuth access token are required.";
             Invalidate();
             return;
         }
-        _busy = true;
+        busy = true;
         Invalidate();
         try
         {
             var acct = await host.Settings.AddAccountAsync(new UiAddAccountRequest(
-                _gmOAuthEmail,
-                _gmOAuthName,
+                gmOAuthEmail,
+                gmOAuthName,
                 "gmail_oauth",
-                _gmOAuthToken)).ConfigureAwait(false);
-            _gmOAuthEmail = string.Empty;
-            _gmOAuthName = string.Empty;
-            _gmOAuthToken = string.Empty;
-            _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
-            _feedback = $"Added Gmail OAuth account {acct.Email}.";
-            MailienAwAuiHost.PostToUi(Root, () => host.State.RaiseDataChanged());
+                gmOAuthToken)).ConfigureAwait(false);
+            gmOAuthEmail = string.Empty;
+            gmOAuthName = string.Empty;
+            gmOAuthToken = string.Empty;
+            accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+            feedback = $"Added Gmail OAuth account {acct.Email}.";
+            MailienAwAuiHost.PostToUi(Root, host.State.RaiseDataChanged);
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private async Task AddCustomAccountAsync(MailienAwAuiHost host)
+    async Task AddCustomAccountAsync(MailienAwAuiHost host)
     {
-        _feedback = null;
-        _error = null;
-        if (string.IsNullOrWhiteSpace(_customEmail) || string.IsNullOrWhiteSpace(_customImapServer) || string.IsNullOrWhiteSpace(_customPassword))
+        feedback = null;
+        error = null;
+        if (string.IsNullOrWhiteSpace(customEmail) || string.IsNullOrWhiteSpace(customImapServer) || string.IsNullOrWhiteSpace(customPassword))
         {
-            _error = "Email, IMAP host, and password are required for custom accounts.";
+            error = "Email, IMAP host, and password are required for custom accounts.";
             Invalidate();
             return;
         }
-        _busy = true;
+        busy = true;
         Invalidate();
         try
         {
             var acct = await host.Settings.AddAccountAsync(new UiAddAccountRequest(
-                _customEmail,
-                _customName,
+                customEmail,
+                customName,
                 "imap_smtp",
-                _customPassword,
-                _customImapServer.Trim(),
-                NullIfBlank(_customCalDavUrl),
-                NullIfBlank(_customCardDavUrl),
-                NullIfBlank(_customDavSecret))).ConfigureAwait(false);
-            _customEmail = string.Empty;
-            _customName = string.Empty;
-            _customImapServer = string.Empty;
-            _customPassword = string.Empty;
-            _customCalDavUrl = string.Empty;
-            _customCardDavUrl = string.Empty;
-            _customDavSecret = string.Empty;
-            _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
-            _feedback = $"Added custom account {acct.Email}.";
-            MailienAwAuiHost.PostToUi(Root, () => host.State.RaiseDataChanged());
+                customPassword,
+                customImapServer.Trim(),
+                NullIfBlank(customCalDavUrl),
+                NullIfBlank(customCardDavUrl),
+                NullIfBlank(customDavSecret))).ConfigureAwait(false);
+            customEmail = string.Empty;
+            customName = string.Empty;
+            customImapServer = string.Empty;
+            customPassword = string.Empty;
+            customCalDavUrl = string.Empty;
+            customCardDavUrl = string.Empty;
+            customDavSecret = string.Empty;
+            accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+            feedback = $"Added custom account {acct.Email}.";
+            MailienAwAuiHost.PostToUi(Root, host.State.RaiseDataChanged);
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private async Task TestAccountAsync(MailienAwAuiHost host, string id)
+    async Task TestAccountAsync(MailienAwAuiHost host, string id)
     {
-        _busy = true;
-        _feedback = null;
-        _error = null;
+        busy = true;
+        feedback = null;
+        error = null;
         Invalidate();
         try
         {
             var (ok, message) = await host.Settings.TestAccountConnectionAsync(id).ConfigureAwait(false);
             if (ok)
-                _feedback = message;
+                feedback = message;
             else
-                _error = message;
+                error = message;
             MailienAwAuiHost.PostToUi(Root, () =>
             {
                 if (ok)
@@ -1262,226 +1255,219 @@ public sealed class SettingsDialog : Component
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private async Task SyncAccountAsync(MailienAwAuiHost host, string id)
+    async Task SyncAccountAsync(MailienAwAuiHost host, string id)
     {
-        _busy = true;
-        _feedback = null;
-        _error = null;
+        busy = true;
+        feedback = null;
+        error = null;
         Invalidate();
         try
         {
-            var message = await host.Settings.SyncAccountAsync(id).ConfigureAwait(false);
-            _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
-            _errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
-            var syncedAcct = _accounts.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.Ordinal));
-            var hasError = message.StartsWith("Sync failed:", StringComparison.OrdinalIgnoreCase)
+            string message = await host.Settings.SyncAccountAsync(id).ConfigureAwait(false);
+            accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+            errorLogs = await host.Settings.GetErrorLogsAsync().ConfigureAwait(false);
+            var syncedAcct = accounts.FirstOrDefault(a => string.Equals(a.Id, id, StringComparison.Ordinal));
+            bool hasError = message.StartsWith("Sync failed:", StringComparison.OrdinalIgnoreCase)
                            || !string.IsNullOrWhiteSpace(syncedAcct?.LastError);
             if (hasError)
             {
-                _error = !string.IsNullOrWhiteSpace(syncedAcct?.LastError) ? syncedAcct.LastError : message;
-                _feedback = null;
+                error = !string.IsNullOrWhiteSpace(syncedAcct?.LastError) ? syncedAcct.LastError : message;
+                feedback = null;
             }
             else
             {
-                _feedback = message;
-                _error = null;
+                feedback = message;
+                error = null;
             }
 
             MailienAwAuiHost.PostToUi(Root, () =>
             {
                 host.State.RaiseDataChanged();
                 if (hasError)
-                    host.ShowErrorToastWithLogsAction("Account sync error", _error);
+                    host.ShowErrorToastWithLogsAction("Account sync error", error);
                 else
                     host.ShowToast("Account synced", message, ToastVariant.Info);
             });
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private async Task RemoveAccountAsync(MailienAwAuiHost host, string id)
+    async Task RemoveAccountAsync(MailienAwAuiHost host, string id)
     {
-        _busy = true;
-        _feedback = null;
-        _error = null;
+        busy = true;
+        feedback = null;
+        error = null;
         Invalidate();
         try
         {
             await host.Settings.RemoveAccountAsync(id).ConfigureAwait(false);
-            _accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
-            _feedback = "Account removed.";
-            MailienAwAuiHost.PostToUi(Root, () => host.State.RaiseDataChanged());
+            accounts = await host.Settings.GetAccountsAsync().ConfigureAwait(false);
+            feedback = "Account removed.";
+            MailienAwAuiHost.PostToUi(Root, host.State.RaiseDataChanged);
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private async Task SaveCloudSettingsAsync(MailienAwAuiHost host)
+    async Task SaveCloudSettingsAsync(MailienAwAuiHost host)
     {
-        _busy = true;
-        _feedback = null;
-        _error = null;
+        busy = true;
+        feedback = null;
+        error = null;
         Invalidate();
         try
         {
-            await host.Settings.SaveCloudSettingsAsync(new UiCloudSettings(_cloudServerUrl)).ConfigureAwait(false);
-            _cloudStatus = await host.Settings.GetCloudSyncStatusAsync().ConfigureAwait(false);
-            _feedback = "Cloud sync URL saved.";
+            await host.Settings.SaveCloudSettingsAsync(new UiCloudSettings(cloudServerUrl)).ConfigureAwait(false);
+            cloudStatus = await host.Settings.GetCloudSyncStatusAsync().ConfigureAwait(false);
+            feedback = "Cloud sync URL saved.";
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private async Task SyncCloudNowAsync(MailienAwAuiHost host)
+    async Task SyncCloudNowAsync(MailienAwAuiHost host)
     {
-        _busy = true;
-        _feedback = null;
-        _error = null;
+        busy = true;
+        feedback = null;
+        error = null;
         Invalidate();
         try
         {
-            await host.Settings.SaveCloudSettingsAsync(new UiCloudSettings(_cloudServerUrl)).ConfigureAwait(false);
+            await host.Settings.SaveCloudSettingsAsync(new UiCloudSettings(cloudServerUrl)).ConfigureAwait(false);
             var status = await host.Settings.SyncCloudNowAsync(
-                NullIfBlank(_cloudPassphrase),
-                NullIfBlank(_cloudAuthToken),
-                NullIfBlank(_cloudUserId)).ConfigureAwait(false);
-            _cloudStatus = status;
+                NullIfBlank(cloudPassphrase),
+                NullIfBlank(cloudAuthToken),
+                NullIfBlank(cloudUserId)).ConfigureAwait(false);
+            cloudStatus = status;
             if (status.Ok)
             {
-                _cloudPassphrase = string.Empty;
-                _cloudAuthToken = string.Empty;
-                _feedback = status.Message ?? $"Vault synced (seq {status.LastSeq}).";
+                cloudPassphrase = string.Empty;
+                cloudAuthToken = string.Empty;
+                feedback = status.Message ?? $"Vault synced (seq {status.LastSeq}).";
                 MailienAwAuiHost.PostToUi(Root, () =>
                 {
                     host.State.RaiseDataChanged();
-                    host.ShowToast("Vault synced", _feedback, ToastVariant.Success);
+                    host.ShowToast("Vault synced", feedback, ToastVariant.Success);
                 });
             }
             else
             {
-                _error = status.Message ?? "Cloud sync failed.";
+                error = status.Message ?? "Cloud sync failed.";
                 MailienAwAuiHost.PostToUi(Root, () =>
-                    host.ShowToast("Cloud sync failed", _error, ToastVariant.Error));
+                    host.ShowToast("Cloud sync failed", error, ToastVariant.Error));
             }
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            error = ex.Message;
         }
         finally
         {
-            _busy = false;
+            busy = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private static string? NullIfBlank(string? value) =>
+    static string? NullIfBlank(string? value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }
 
 public sealed class PackPickerDialog : Component
 {
-    private MailienAwAuiHost? _host;
-    private bool _showSaveForm;
-    private string _packName = string.Empty;
-    private string _packSlug = string.Empty;
-    private bool _nameEditedManually;
-    private bool _slugEditedManually;
-    private bool _descEditedManually;
-    private bool _tagsEditedManually;
-    private string _packDescription = string.Empty;
-    private string _packTags = string.Empty;
-    private bool _saveCurrentViewOnly;
-    private bool _includeRulesAndLenses = true;
-    private bool _includeOverlays = true;
-    private string? _saveError;
+    MailienAwAuiHost? host;
+    bool showSaveForm;
+    string packName = string.Empty;
+    string packSlug = string.Empty;
+    bool nameEditedManually;
+    bool slugEditedManually;
+    bool descEditedManually;
+    bool tagsEditedManually;
+    string packDescription = string.Empty;
+    string packTags = string.Empty;
+    bool saveCurrentViewOnly;
+    bool includeRulesAndLenses = true;
+    bool includeOverlays = true;
+    string? saveError;
 
     protected override void OnMount()
     {
-        _host = Use<MailienAwAuiHost>();
-        _host.State.Changed += OnStateChanged;
-        if (_host.State.ConsumePackPickerStartInSaveMode())
+        host = Use<MailienAwAuiHost>();
+        host.State.Changed += OnStateChanged;
+        if (host.State.ConsumePackPickerStartInSaveMode())
         {
-            BeginSaveForm(_host);
+            BeginSaveForm(host);
             Invalidate();
         }
     }
 
-    protected override void OnUnmount()
-    {
-        if (_host is not null)
-            _host.State.Changed -= OnStateChanged;
-    }
+    protected override void OnUnmount() => host?.State.Changed -= OnStateChanged;
 
-    private void OnStateChanged()
-    {
-        MailienAwAuiHost.PostToUi(Root, () =>
-        {
-            if (_host is not null && _host.State.ConsumePackPickerStartInSaveMode())
-                BeginSaveForm(_host);
-            Invalidate();
-        });
-    }
+    void OnStateChanged() => MailienAwAuiHost.PostToUi(Root, () =>
+                                  {
+                                      if (host is not null && host.State.ConsumePackPickerStartInSaveMode())
+                                          BeginSaveForm(host);
+                                      Invalidate();
+                                  });
 
-    private void BeginSaveForm(MailienAwAuiHost host)
+    void BeginSaveForm(MailienAwAuiHost host)
     {
-        _showSaveForm = true;
-        _saveError = null;
-        _nameEditedManually = false;
-        _slugEditedManually = false;
-        _descEditedManually = false;
-        _tagsEditedManually = false;
+        showSaveForm = true;
+        saveError = null;
+        nameEditedManually = false;
+        slugEditedManually = false;
+        descEditedManually = false;
+        tagsEditedManually = false;
 
-        var isBuiltInBase = host.State.PackCatalog.IsBuiltInSlug(host.State.BaseSpec.Metadata.Slug);
-        var hasMultipleViews = host.State.BaseSpec.Perspectives.Count > 1;
+        bool isBuiltInBase = host.State.PackCatalog.IsBuiltInSlug(host.State.BaseSpec.Metadata.Slug);
+        bool hasMultipleViews = host.State.BaseSpec.Perspectives.Count > 1;
         var activeView = host.State.ActivePerspective;
-        var isOnSecondaryView = activeView is not null &&
+        bool isOnSecondaryView = activeView is not null &&
                                 host.State.BaseSpec.Perspectives.Count > 1 &&
                                 !string.Equals(activeView.Id, host.State.BaseSpec.Perspectives[0].Id, StringComparison.Ordinal);
 
         // When sculpting a view (e.g. TweetDeck) on top of a built-in pack, default to saving just that view as a clean layout pack.
-        _saveCurrentViewOnly = activeView is not null && (isOnSecondaryView || (isBuiltInBase && hasMultipleViews));
-        _includeRulesAndLenses = !_saveCurrentViewOnly;
-        _includeOverlays = _includeRulesAndLenses && host.State.ActiveOverlayPacks.Count > 0;
+        saveCurrentViewOnly = activeView is not null && (isOnSecondaryView || (isBuiltInBase && hasMultipleViews));
+        includeRulesAndLenses = !saveCurrentViewOnly;
+        includeOverlays = includeRulesAndLenses && host.State.ActiveOverlayPacks.Count > 0;
 
         ApplySuggestedMetadata(host);
     }
 
-    private void ApplySuggestedMetadata(MailienAwAuiHost host)
+    void ApplySuggestedMetadata(MailienAwAuiHost host)
     {
         var current = host.State.BaseSpec.Metadata;
-        var isBuiltInBase = host.State.PackCatalog.IsBuiltInSlug(current.Slug);
+        bool isBuiltInBase = host.State.PackCatalog.IsBuiltInSlug(current.Slug);
         var activeView = host.State.ActivePerspective;
 
         string suggestedName;
@@ -1489,7 +1475,7 @@ public sealed class PackPickerDialog : Component
         string suggestedDesc;
         string suggestedTags;
 
-        if (_saveCurrentViewOnly && activeView is not null)
+        if (saveCurrentViewOnly && activeView is not null)
         {
             suggestedName = string.IsNullOrWhiteSpace(activeView.Title) ? "Custom Layout" : activeView.Title.Trim();
             suggestedSlug = StarterPackCatalog.Slugify(suggestedName);
@@ -1502,7 +1488,7 @@ public sealed class PackPickerDialog : Component
         {
             suggestedName = current.Name.Trim();
             suggestedSlug = !string.IsNullOrWhiteSpace(current.Slug)
-                ? current.Slug!
+                ? current.Slug
                 : StarterPackCatalog.Slugify(suggestedName);
             suggestedDesc = string.IsNullOrWhiteSpace(current.Description)
                 ? $"Custom workspace pack with {host.State.BaseSpec.Perspectives.Count} view(s)."
@@ -1511,7 +1497,7 @@ public sealed class PackPickerDialog : Component
         }
         else
         {
-            var baseTitle = activeView is not null && !string.IsNullOrWhiteSpace(activeView.Title)
+            string baseTitle = activeView is not null && !string.IsNullOrWhiteSpace(activeView.Title)
                 ? $"{activeView.Title.Trim()} Workspace"
                 : "My Custom Workspace";
             suggestedName = baseTitle;
@@ -1522,53 +1508,53 @@ public sealed class PackPickerDialog : Component
             suggestedTags = "workspace";
         }
 
-        if (!_nameEditedManually)
-            _packName = suggestedName;
-        if (!_slugEditedManually)
-            _packSlug = suggestedSlug;
-        if (!_descEditedManually)
-            _packDescription = suggestedDesc;
-        if (!_tagsEditedManually)
-            _packTags = suggestedTags;
+        if (!nameEditedManually)
+            packName = suggestedName;
+        if (!slugEditedManually)
+            packSlug = suggestedSlug;
+        if (!descEditedManually)
+            packDescription = suggestedDesc;
+        if (!tagsEditedManually)
+            packTags = suggestedTags;
     }
 
-    private void SaveCurrentPack(MailienAwAuiHost host)
+    void SaveCurrentPack(MailienAwAuiHost host)
     {
-        _saveError = null;
-        var tags = _packTags
+        saveError = null;
+        var tags = packTags
             .Split([',', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .ToList();
 
-        var onlyViewId = _saveCurrentViewOnly ? host.State.ActivePerspective?.Id : null;
+        string? onlyViewId = saveCurrentViewOnly ? host.State.ActivePerspective?.Id : null;
         var (ok, error, pack) = host.State.SaveCurrentWorkspaceAsPack(
-            name: _packName,
-            slug: _packSlug,
-            description: _packDescription,
+            name: packName,
+            slug: packSlug,
+            description: packDescription,
             tags: tags.Count > 0 ? tags : null,
-            includeOverlayRules: _includeRulesAndLenses && _includeOverlays,
+            includeOverlayRules: includeRulesAndLenses && includeOverlays,
             activateAfterSave: true,
             onlyPerspectiveId: onlyViewId,
-            includeRulesAndLenses: _includeRulesAndLenses);
+            includeRulesAndLenses: includeRulesAndLenses);
 
         if (!ok || pack is null)
         {
-            _saveError = error ?? "Could not save custom pack.";
+            saveError = error ?? "Could not save custom pack.";
             Invalidate();
             return;
         }
 
-        _showSaveForm = false;
+        showSaveForm = false;
         host.ShowToast("Custom pack saved", $"{pack.Name} ({pack.Slug})", ToastVariant.Success);
         Invalidate();
     }
 
     protected override Node Build()
     {
-        var host = _host ??= Use<MailienAwAuiHost>();
+        var host = this.host ??= Use<MailienAwAuiHost>();
         if (host.State.ConsumePackPickerStartInSaveMode())
             BeginSaveForm(host);
 
-        var baseSlug = host.State.BaseSpec.Metadata.Slug;
+        string? baseSlug = host.State.BaseSpec.Metadata.Slug;
         var activeOverlays = host.State.ActiveOverlayPacks;
         var activeView = host.State.ActivePerspective;
 
@@ -1582,13 +1568,13 @@ public sealed class PackPickerDialog : Component
         var topControls = UiHelpers.Box("mln-aw-thread-top",
             UiHelpers.Box("mln-aw-tag-row", summaryChips),
             UiHelpers.Btn(
-                _showSaveForm ? "Hide Save Form" : "Save Current as Pack",
+                showSaveForm ? "Hide Save Form" : "Save Current as Pack",
                 () =>
                 {
-                    if (_showSaveForm)
+                    if (showSaveForm)
                     {
-                        _showSaveForm = false;
-                        _saveError = null;
+                        showSaveForm = false;
+                        saveError = null;
                     }
                     else
                     {
@@ -1596,24 +1582,24 @@ public sealed class PackPickerDialog : Component
                     }
                     Invalidate();
                 },
-                _showSaveForm ? ButtonVariant.Outline : ButtonVariant.Default,
+                showSaveForm ? ButtonVariant.Outline : ButtonVariant.Default,
                 ButtonSize.Sm));
 
         var dialogBody = new List<Node>();
-        if (_showSaveForm)
+        if (showSaveForm)
         {
             var baseViews = host.State.BaseSpec.Perspectives;
-            var savedViews = _saveCurrentViewOnly && activeView is not null
+            var savedViews = saveCurrentViewOnly && activeView is not null
                 ? new[] { activeView }
-                : baseViews.ToArray();
-            var effectiveRuleCount = !_includeRulesAndLenses
+                : [.. baseViews];
+            int effectiveRuleCount = !includeRulesAndLenses
                 ? 0
-                : (_includeOverlays ? host.State.ActiveSpec.Rules.Count : host.State.BaseSpec.Rules.Count);
-            var effectiveLensCount = !_includeRulesAndLenses
+                : (includeOverlays ? host.State.ActiveSpec.Rules.Count : host.State.BaseSpec.Rules.Count);
+            int effectiveLensCount = !includeRulesAndLenses
                 ? 0
-                : (_includeOverlays ? host.State.ActiveSpec.Lenses.Count : host.State.BaseSpec.Lenses.Count);
-            var savedViewNames = string.Join(", ", savedViews.Select(v => v.Title));
-            var previewSummary = $"Will save: {savedViews.Length} view{(savedViews.Length == 1 ? "" : "s")} ({savedViewNames}) · {effectiveRuleCount} rule{(effectiveRuleCount == 1 ? "" : "s")} · {effectiveLensCount} lens{(effectiveLensCount == 1 ? "" : "es")}";
+                : (includeOverlays ? host.State.ActiveSpec.Lenses.Count : host.State.BaseSpec.Lenses.Count);
+            string savedViewNames = string.Join(", ", savedViews.Select(v => v.Title));
+            string previewSummary = $"Will save: {savedViews.Length} view{(savedViews.Length == 1 ? "" : "s")} ({savedViewNames}) · {effectiveRuleCount} rule{(effectiveRuleCount == 1 ? "" : "s")} · {effectiveLensCount} lens{(effectiveLensCount == 1 ? "" : "es")}";
 
             var scopeRow = new List<Node>();
             if (activeView is not null)
@@ -1622,26 +1608,26 @@ public sealed class PackPickerDialog : Component
                     $"Current view only ({activeView.Title})",
                     () =>
                     {
-                        _saveCurrentViewOnly = true;
-                        _includeRulesAndLenses = false;
-                        _includeOverlays = false;
+                        saveCurrentViewOnly = true;
+                        includeRulesAndLenses = false;
+                        includeOverlays = false;
                         ApplySuggestedMetadata(host);
                         Invalidate();
                     },
-                    _saveCurrentViewOnly ? ButtonVariant.Default : ButtonVariant.Outline,
+                    saveCurrentViewOnly ? ButtonVariant.Default : ButtonVariant.Outline,
                     ButtonSize.Xs));
             }
             scopeRow.Add(UiHelpers.Btn(
                 $"All views ({baseViews.Count})",
                 () =>
                 {
-                    _saveCurrentViewOnly = false;
-                    _includeRulesAndLenses = true;
-                    _includeOverlays = activeOverlays.Count > 0;
+                    saveCurrentViewOnly = false;
+                    includeRulesAndLenses = true;
+                    includeOverlays = activeOverlays.Count > 0;
                     ApplySuggestedMetadata(host);
                     Invalidate();
                 },
-                !_saveCurrentViewOnly ? ButtonVariant.Default : ButtonVariant.Outline,
+                !saveCurrentViewOnly ? ButtonVariant.Default : ButtonVariant.Outline,
                 ButtonSize.Xs));
 
             var formNodes = new List<Node>
@@ -1654,14 +1640,14 @@ public sealed class PackPickerDialog : Component
                     {
                         Key = "pack-save-name",
                         Class = "w-full min-w-0 overflow-hidden",
-                        Value = _packName,
+                        Value = packName,
                         ValueChanged = v =>
                         {
-                            _nameEditedManually = true;
-                            _packName = v;
-                            if (!_slugEditedManually)
+                            nameEditedManually = true;
+                            packName = v;
+                            if (!slugEditedManually)
                             {
-                                _packSlug = StarterPackCatalog.Slugify(v);
+                                packSlug = StarterPackCatalog.Slugify(v);
                                 Invalidate();
                             }
                         },
@@ -1671,11 +1657,11 @@ public sealed class PackPickerDialog : Component
                     {
                         Key = "pack-save-slug",
                         Class = "w-full min-w-0 overflow-hidden",
-                        Value = _packSlug,
+                        Value = packSlug,
                         ValueChanged = v =>
                         {
-                            _slugEditedManually = true;
-                            _packSlug = v;
+                            slugEditedManually = true;
+                            packSlug = v;
                         },
                         Placeholder = "e.g. tweetdeck-labels"
                     })),
@@ -1683,11 +1669,11 @@ public sealed class PackPickerDialog : Component
                 {
                     Key = "pack-save-desc",
                     Class = "w-full min-w-0 overflow-hidden",
-                    Value = _packDescription,
+                    Value = packDescription,
                     ValueChanged = v =>
                     {
-                        _descEditedManually = true;
-                        _packDescription = v;
+                        descEditedManually = true;
+                        packDescription = v;
                     },
                     Placeholder = "Short summary of views and rules in this pack"
                 }),
@@ -1695,29 +1681,29 @@ public sealed class PackPickerDialog : Component
                 {
                     Key = "pack-save-tags",
                     Class = "w-full min-w-0 overflow-hidden",
-                    Value = _packTags,
+                    Value = packTags,
                     ValueChanged = v =>
                     {
-                        _tagsEditedManually = true;
-                        _packTags = v;
+                        tagsEditedManually = true;
+                        packTags = v;
                     },
                     Placeholder = "tweetdeck, labels, workflow"
                 })
             };
 
-            var baseRuleCount = host.State.BaseSpec.Rules.Count;
-            var baseLensCount = host.State.BaseSpec.Lenses.Count;
+            int baseRuleCount = host.State.BaseSpec.Rules.Count;
+            int baseLensCount = host.State.BaseSpec.Lenses.Count;
             if (baseRuleCount > 0 || baseLensCount > 0 || activeOverlays.Count > 0)
             {
                 formNodes.Add(UiHelpers.Box("mln-aw-row",
                     new Switch
                     {
                         Id = "aw-pack-save-rules",
-                        Checked = _includeRulesAndLenses,
+                        Checked = includeRulesAndLenses,
                         CheckedChanged = v =>
                         {
-                            _includeRulesAndLenses = v;
-                            if (!v) _includeOverlays = false;
+                            includeRulesAndLenses = v;
+                            if (!v) includeOverlays = false;
                             Invalidate();
                         }
                     },
@@ -1728,14 +1714,14 @@ public sealed class PackPickerDialog : Component
                     }));
             }
 
-            if (_includeRulesAndLenses && activeOverlays.Count > 0)
+            if (includeRulesAndLenses && activeOverlays.Count > 0)
             {
                 formNodes.Add(UiHelpers.Box("mln-aw-row",
                     new Switch
                     {
                         Id = "aw-pack-save-overlays",
-                        Checked = _includeOverlays,
-                        CheckedChanged = v => { _includeOverlays = v; Invalidate(); }
+                        Checked = includeOverlays,
+                        CheckedChanged = v => { includeOverlays = v; Invalidate(); }
                     },
                     new Label
                     {
@@ -1746,18 +1732,18 @@ public sealed class PackPickerDialog : Component
 
             if (!string.IsNullOrWhiteSpace(host.State.PackCatalog.UserPacksDirectory))
             {
-                var previewSlug = string.IsNullOrWhiteSpace(_packSlug) ? "<slug>" : StarterPackCatalog.Slugify(_packSlug);
+                string previewSlug = string.IsNullOrWhiteSpace(packSlug) ? "<slug>" : StarterPackCatalog.Slugify(packSlug);
                 formNodes.Add(UiHelpers.Label(
                     $"Saved to {System.IO.Path.Combine(host.State.PackCatalog.UserPacksDirectory!, $"{previewSlug}.mailien.yaml")}",
                     "mln-aw-muted"));
             }
 
-            if (!string.IsNullOrWhiteSpace(_saveError))
-                formNodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(_saveError)));
+            if (!string.IsNullOrWhiteSpace(saveError))
+                formNodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(saveError)));
 
             formNodes.Add(UiHelpers.Box("mln-aw-row",
                 UiHelpers.Btn("Save Pack", () => SaveCurrentPack(host), ButtonVariant.Default, ButtonSize.Sm),
-                UiHelpers.Btn("Cancel", () => { _showSaveForm = false; _saveError = null; Invalidate(); }, ButtonVariant.Outline, ButtonSize.Sm)));
+                UiHelpers.Btn("Cancel", () => { showSaveForm = false; saveError = null; Invalidate(); }, ButtonVariant.Outline, ButtonSize.Sm)));
 
             dialogBody.Add(UiHelpers.Box("mln-aw-lens-card", formNodes));
         }
@@ -1765,13 +1751,13 @@ public sealed class PackPickerDialog : Component
         var cards = new List<Node>();
         foreach (var pack in host.State.PackCatalog.Packs)
         {
-            var isCurrentLayout = string.Equals(baseSlug, pack.Slug, StringComparison.OrdinalIgnoreCase);
-            var isOverlayEnabled = host.State.IsOverlayPackEnabled(pack.Slug);
+            bool isCurrentLayout = string.Equals(baseSlug, pack.Slug, StringComparison.OrdinalIgnoreCase);
+            bool isOverlayEnabled = host.State.IsOverlayPackEnabled(pack.Slug);
             var (viewCount, ruleCount, lensCount) = InspectPackCounts(pack.SpecYaml);
-            var countsLabel = $"{viewCount} view{(viewCount == 1 ? "" : "s")} · {ruleCount} rule{(ruleCount == 1 ? "" : "s")} · {lensCount} lens{(lensCount == 1 ? "" : "es")}";
+            string countsLabel = $"{viewCount} view{(viewCount == 1 ? "" : "s")} · {ruleCount} rule{(ruleCount == 1 ? "" : "s")} · {lensCount} lens{(lensCount == 1 ? "" : "es")}";
 
             var tagChips = new List<Node> { UiHelpers.Chip(countsLabel, BadgeVariant.Secondary) };
-            foreach (var t in pack.Tags)
+            foreach (string t in pack.Tags)
                 tagChips.Add(UiHelpers.Chip(t, BadgeVariant.Outline));
 
             var capturedPack = pack;
@@ -1782,7 +1768,7 @@ public sealed class PackPickerDialog : Component
                     () =>
                     {
                         host.State.SetSearchQuery(string.Empty);
-                        host.State.SwitchStarterPack(capturedPack.Slug);
+                        _ = host.State.SwitchStarterPack(capturedPack.Slug);
                         host.ShowToast("Layout pack applied", capturedPack.Name, ToastVariant.Success);
                     },
                     isCurrentLayout ? ButtonVariant.Outline : ButtonVariant.Default,
@@ -1791,7 +1777,7 @@ public sealed class PackPickerDialog : Component
 
             if (ruleCount > 0 || lensCount > 0)
             {
-                var switchId = $"aw-pack-overlay-{capturedPack.Slug}";
+                string switchId = $"aw-pack-overlay-{capturedPack.Slug}";
                 controls.Add(UiHelpers.Box("mln-aw-row",
                     new Switch
                     {
@@ -1799,7 +1785,7 @@ public sealed class PackPickerDialog : Component
                         Checked = isOverlayEnabled,
                         CheckedChanged = enabled =>
                         {
-                            host.State.SetOverlayPackEnabled(capturedPack.Slug, enabled);
+                            _ = host.State.SetOverlayPackEnabled(capturedPack.Slug, enabled);
                             host.ShowToast(
                                 enabled ? "Rules & lenses enabled" : "Rules & lenses disabled",
                                 capturedPack.Name,
@@ -1891,7 +1877,7 @@ public sealed class PackPickerDialog : Component
         };
     }
 
-    private static (int Views, int Rules, int Lenses) InspectPackCounts(string yaml)
+    static (int Views, int Rules, int Lenses) InspectPackCounts(string yaml)
     {
         try
         {
@@ -1907,12 +1893,12 @@ public sealed class PackPickerDialog : Component
 
 public sealed class LensInspectorDialog : Component
 {
-    private LensSpec? _loaded;
-    private string _name = string.Empty;
-    private string _ns = string.Empty;
-    private string _query = string.Empty;
-    private string _script = string.Empty;
-    private string? _error;
+    LensSpec? loaded;
+    string name = string.Empty;
+    string ns = string.Empty;
+    string query = string.Empty;
+    string script = string.Empty;
+    string? error;
 
     protected override Node Build()
     {
@@ -1921,25 +1907,25 @@ public sealed class LensInspectorDialog : Component
         if (lens is null)
             return UiHelpers.Box();
 
-        if (!ReferenceEquals(_loaded, lens))
+        if (!ReferenceEquals(loaded, lens))
         {
-            _loaded = lens;
-            _name = lens.Name;
-            _ns = lens.AnnotationNamespace;
-            _query = lens.MatchQuery;
-            _script = lens.ExtractorScript ?? string.Empty;
-            _error = null;
+            loaded = lens;
+            name = lens.Name;
+            ns = lens.AnnotationNamespace;
+            query = lens.MatchQuery;
+            script = lens.ExtractorScript ?? string.Empty;
+            error = null;
         }
 
         var body = new List<Node>
         {
-            UiHelpers.Field("Name", new Input { Value = _name, ValueChanged = v => _name = v }),
-            UiHelpers.Field("Annotation Namespace", new Input { Value = _ns, ValueChanged = v => _ns = v }),
-            UiHelpers.Field("Match Query", new Input { Value = _query, ValueChanged = v => _query = v }),
-            UiHelpers.Field("Extractor Script (optional Roslyn C#)", new Textarea { Value = _script, ValueChanged = v => _script = v, Rows = 5 })
+            UiHelpers.Field("Name", new Input { Value = name, ValueChanged = v => name = v }),
+            UiHelpers.Field("Annotation Namespace", new Input { Value = ns, ValueChanged = v => ns = v }),
+            UiHelpers.Field("Match Query", new Input { Value = query, ValueChanged = v => query = v }),
+            UiHelpers.Field("Extractor Script (optional Roslyn C#)", new Textarea { Value = script, ValueChanged = v => script = v, Rows = 5 })
         };
-        if (!string.IsNullOrWhiteSpace(_error))
-            body.Add(UiHelpers.Box("mln-aw-error-box", new UIText(_error)));
+        if (!string.IsNullOrWhiteSpace(error))
+            body.Add(UiHelpers.Box("mln-aw-error-box", new UIText(error)));
 
         return new Dialog
         {
@@ -1966,9 +1952,9 @@ public sealed class LensInspectorDialog : Component
                             [
                                 UiHelpers.Btn("Fork Lens", () =>
                                 {
-                                    var res = host.State.ForkLens(lens, _name);
-                                    _error = res.IsValid ? null : string.Join("; ", res.Errors.Select(e => e.Message));
-                                    if (res.IsValid) host.ShowToast("Lens forked", _name, ToastVariant.Success);
+                                    var res = host.State.ForkLens(lens, name);
+                                    error = res.IsValid ? null : string.Join("; ", res.Errors.Select(e => e.Message));
+                                    if (res.IsValid) host.ShowToast("Lens forked", name, ToastVariant.Success);
                                     Invalidate();
                                 }, ButtonVariant.Default),
                                 UiHelpers.Btn("Save to Spec", () =>
@@ -1976,18 +1962,18 @@ public sealed class LensInspectorDialog : Component
                                     var updated = new LensSpec
                                     {
                                         Id = lens.Id,
-                                        Name = _name,
+                                        Name = name,
                                         Description = lens.Description,
-                                        AnnotationNamespace = _ns,
-                                        MatchQuery = _query,
-                                        ExtractorScript = string.IsNullOrWhiteSpace(_script) ? null : _script,
+                                        AnnotationNamespace = ns,
+                                        MatchQuery = query,
+                                        ExtractorScript = string.IsNullOrWhiteSpace(script) ? null : script,
                                         RegexExtractors = lens.RegexExtractors,
                                         ListChipTemplate = lens.ListChipTemplate,
                                         Card = lens.Card
                                     };
                                     var res = host.State.SaveLens(updated);
-                                    _error = res.IsValid ? null : string.Join("; ", res.Errors.Select(e => e.Message));
-                                    if (res.IsValid) host.ShowToast("Lens saved", _name, ToastVariant.Success);
+                                    error = res.IsValid ? null : string.Join("; ", res.Errors.Select(e => e.Message));
+                                    if (res.IsValid) host.ShowToast("Lens saved", name, ToastVariant.Success);
                                     Invalidate();
                                 }, ButtonVariant.Outline)
                             ]
@@ -2001,8 +1987,8 @@ public sealed class LensInspectorDialog : Component
 
 public sealed class LabelPromptDialog : Component
 {
-    private static readonly string[] QuickLabels = ["VIP", "Work", "PaperTrail", "FollowUp"];
-    private string _labelInput = string.Empty;
+    static readonly string[] QuickLabels = ["VIP", "Work", "PaperTrail", "FollowUp"];
+    string labelInput = string.Empty;
 
     public UiThreadSummary? Thread { get; set; }
     public Action? OnClose { get; set; }
@@ -2034,7 +2020,7 @@ public sealed class LabelPromptDialog : Component
             .Take(8)
             .Select(lbl =>
             {
-                var hasIt = thread.Labels.Contains(lbl, StringComparer.OrdinalIgnoreCase);
+                bool hasIt = thread.Labels.Contains(lbl, StringComparer.OrdinalIgnoreCase);
                 return (Node)UiHelpers.Btn(
                     hasIt ? $"× {lbl}" : $"+ {lbl}",
                     () => _ = ApplyAsync(host, thread, hasIt ? "remove_label" : "label", lbl),
@@ -2067,11 +2053,11 @@ public sealed class LabelPromptDialog : Component
                         },
                         UiHelpers.Box("mln-aw-col",
                             UiHelpers.Box("mln-aw-row",
-                                new Input { Class = "flex-1", Placeholder = "New label...", Value = _labelInput, ValueChanged = v => _labelInput = v },
+                                new Input { Class = "flex-1", Placeholder = "New label...", Value = labelInput, ValueChanged = v => labelInput = v },
                                 UiHelpers.Btn("Add", () =>
                                 {
-                                    if (!string.IsNullOrWhiteSpace(_labelInput))
-                                        _ = ApplyAsync(host, thread, "label", _labelInput.Trim());
+                                    if (!string.IsNullOrWhiteSpace(labelInput))
+                                        _ = ApplyAsync(host, thread, "label", labelInput.Trim());
                                 }, ButtonVariant.Default)),
                             UiHelpers.Box("mln-aw-tag-row", chips))
                     ]
@@ -2080,12 +2066,12 @@ public sealed class LabelPromptDialog : Component
         };
     }
 
-    private async Task ApplyAsync(MailienAwAuiHost host, UiThreadSummary thread, string action, string label)
+    async Task ApplyAsync(MailienAwAuiHost host, UiThreadSummary thread, string action, string label)
     {
         await host.Data.ApplyThreadActionAsync(thread.Id, action, label).ConfigureAwait(false);
         MailienAwAuiHost.PostToUi(Root, () =>
         {
-            _labelInput = string.Empty;
+            labelInput = string.Empty;
             host.State.RaiseDataChanged();
             host.ShowToast(action == "label" ? $"Added '{label}'" : $"Removed '{label}'", thread.Subject, ToastVariant.Info);
             OnClose?.Invoke();

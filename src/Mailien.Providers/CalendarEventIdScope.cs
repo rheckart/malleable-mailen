@@ -9,11 +9,8 @@ public static class CalendarEventIdScope
         if (string.IsNullOrWhiteSpace(calendarId) || string.IsNullOrWhiteSpace(remoteEventId))
             return remoteEventId;
 
-        var prefix = calendarId + Separator;
-        if (remoteEventId.StartsWith(prefix, StringComparison.Ordinal))
-            return remoteEventId;
-
-        return prefix + remoteEventId;
+        string prefix = calendarId + Separator;
+        return remoteEventId.StartsWith(prefix, StringComparison.Ordinal) ? remoteEventId : prefix + remoteEventId;
     }
 
     public static string ExtractRemoteId(string calendarId, string eventId)
@@ -23,15 +20,12 @@ public static class CalendarEventIdScope
 
         if (!string.IsNullOrWhiteSpace(calendarId))
         {
-            var prefix = calendarId + Separator;
+            string prefix = calendarId + Separator;
             if (eventId.StartsWith(prefix, StringComparison.Ordinal))
                 return eventId[prefix.Length..];
         }
 
-        var idx = eventId.LastIndexOf(Separator, StringComparison.Ordinal);
-        if (idx >= 0)
-            return eventId[(idx + Separator.Length)..];
-
-        return eventId;
+        int idx = eventId.LastIndexOf(Separator, StringComparison.Ordinal);
+        return idx >= 0 ? eventId[(idx + Separator.Length)..] : eventId;
     }
 }

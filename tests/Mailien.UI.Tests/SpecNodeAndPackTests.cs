@@ -9,16 +9,13 @@ namespace Mailien.UI.Tests;
 
 public sealed class SpecNodeAndPackTests : BunitContext
 {
-    public SpecNodeAndPackTests()
-    {
-        Services.AddMailienUiServices();
-    }
+    public SpecNodeAndPackTests() => _ = Services.AddMailienUiServices();
 
     [Fact]
     public void UiComponentRegistry_MapsAll13SpecComponents()
     {
         Assert.Equal(13, ComponentRegistry.Components.Count);
-        foreach (var name in ComponentRegistry.Components.Keys)
+        foreach (string name in ComponentRegistry.Components.Keys)
         {
             Assert.True(UiComponentRegistry.TryResolve(name, out var type), $"Missing UI mapping for '{name}'.");
             Assert.NotNull(type);
@@ -104,26 +101,26 @@ public sealed class SpecNodeAndPackTests : BunitContext
         var cut = Render<SpecNode>(p => p.Add(x => x.Node, root));
 
         // Desktop: ScopeTree visible, CardRail filtered out.
-        Assert.Single(cut.FindAll("[data-component='ScopeTree']"));
+        _ = Assert.Single(cut.FindAll("[data-component='ScopeTree']"));
         Assert.Empty(cut.FindAll("[data-component='CardRail']"));
 
         // Switch breakpoint to mobile: CardRail visible, ScopeTree filtered out.
         state.SetBreakpoint("mobile");
         cut = Render<SpecNode>(p => p.Add(x => x.Node, root));
         Assert.Empty(cut.FindAll("[data-component='ScopeTree']"));
-        Assert.Single(cut.FindAll("[data-component='CardRail']"));
+        _ = Assert.Single(cut.FindAll("[data-component='CardRail']"));
 
         // Switch tab to drawer and expand it.
         cut.FindAll(".mln-tab-btn")[1].Click();
         Assert.Empty(cut.FindAll("[data-component='ScamFeed']"));
         cut.Find(".mln-drawer-toggle").Click();
-        Assert.Single(cut.FindAll("[data-component='ScamFeed']"));
+        _ = Assert.Single(cut.FindAll("[data-component='ScamFeed']"));
     }
 
     [Fact]
     public void CustomPacks_SavePersistReloadOverlayAndDelete_RoundTripCorrectly()
     {
-        var tempDir = Path.Combine(Path.GetTempPath(), $"mailien-custom-packs-{Guid.NewGuid():N}");
+        string tempDir = Path.Combine(Path.GetTempPath(), $"mailien-custom-packs-{Guid.NewGuid():N}");
         try
         {
             var catalog1 = new StarterPackCatalog(tempDir);
@@ -145,30 +142,30 @@ public sealed class SpecNodeAndPackTests : BunitContext
             Assert.True(state.ApplySpec(spec, "Added TweetDeck view", source: "ai-sculptor").IsValid);
 
             // Built-in slug collision is rejected.
-            var collision = state.SaveCurrentWorkspaceAsPack("Classic Copy", slug: "classic-omamail");
-            Assert.False(collision.Ok);
+            var (ok, _, _) = state.SaveCurrentWorkspaceAsPack("Classic Copy", slug: "classic-omamail");
+            Assert.False(ok);
 
             // Save with overlay rules included -> bakes auto-classify-inbox into the custom pack!
-            var saved = state.SaveCurrentWorkspaceAsPack(
+            var (savedOk, savedError, savedPack) = state.SaveCurrentWorkspaceAsPack(
                 name: "TweetDeck Labels",
                 slug: null,
                 description: "Label swimlanes with auto-labeling rules.",
                 tags: ["tweetdeck", "labels"],
                 includeOverlayRules: true,
                 activateAfterSave: true);
-            Assert.True(saved.Ok, saved.Error);
-            Assert.NotNull(saved.Pack);
-            Assert.Equal("tweetdeck-labels", saved.Pack!.Slug);
-            Assert.True(saved.Pack.IsCustom);
+            Assert.True(savedOk, savedError);
+            Assert.NotNull(savedPack);
+            Assert.Equal("tweetdeck-labels", savedPack!.Slug);
+            Assert.True(savedPack.IsCustom);
             Assert.True(File.Exists(Path.Combine(tempDir, "tweetdeck-labels.mailien.yaml")));
             Assert.Equal("tweetdeck-labels", state.BaseSpec.Metadata.Slug);
 
-            var savedSpec = WorkspaceSpecCodec.DeserializeYaml(saved.Pack.SpecYaml);
+            var savedSpec = WorkspaceSpecCodec.DeserializeYaml(savedPack.SpecYaml);
             Assert.Contains(savedSpec.Perspectives, p => p.Id == "tweetdeck");
             Assert.Contains(savedSpec.Rules, r => r.Id == "auto-classify-inbox");
 
             // Save ONLY the TweetDeck view without rules/lenses -> clean 1-view layout pack.
-            var viewOnly = state.SaveCurrentWorkspaceAsPack(
+            var (viewOnlyOk, viewOnlyError, viewOnlyPack) = state.SaveCurrentWorkspaceAsPack(
                 name: "TweetDeck Only",
                 slug: "tweetdeck-only",
                 description: "Pure TweetDeck layout.",
@@ -176,9 +173,9 @@ public sealed class SpecNodeAndPackTests : BunitContext
                 activateAfterSave: false,
                 onlyPerspectiveId: "tweetdeck",
                 includeRulesAndLenses: false);
-            Assert.True(viewOnly.Ok, viewOnly.Error);
-            var viewOnlySpec = WorkspaceSpecCodec.DeserializeYaml(viewOnly.Pack!.SpecYaml);
-            Assert.Single(viewOnlySpec.Perspectives);
+            Assert.True(viewOnlyOk, viewOnlyError);
+            var viewOnlySpec = WorkspaceSpecCodec.DeserializeYaml(viewOnlyPack!.SpecYaml);
+            _ = Assert.Single(viewOnlySpec.Perspectives);
             Assert.Equal("tweetdeck", viewOnlySpec.Perspectives[0].Id);
             Assert.Equal("Ctrl+1", viewOnlySpec.Perspectives[0].Shortcut);
             Assert.Empty(viewOnlySpec.Rules);

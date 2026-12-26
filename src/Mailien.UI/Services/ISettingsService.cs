@@ -21,11 +21,11 @@ public interface ISettingsService
     Task<string> SyncAllAccountsAsync(CancellationToken ct = default) => Task.FromResult("Sync unavailable.");
     async Task<UiSyncSummary> SyncAllAccountsDetailedAsync(CancellationToken ct = default)
     {
-        var summary = await SyncAllAccountsAsync(ct).ConfigureAwait(false);
+        string summary = await SyncAllAccountsAsync(ct).ConfigureAwait(false);
         var accounts = await GetAccountsAsync(ct).ConfigureAwait(false);
-        var enabled = accounts.Count(a => a.Enabled);
+        int enabled = accounts.Count(a => a.Enabled);
         var failing = accounts.Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.LastError)).ToList();
-        var ok = failing.Count == 0 && !summary.StartsWith("Sync failed:", StringComparison.OrdinalIgnoreCase);
+        bool ok = failing.Count == 0 && !summary.StartsWith("Sync failed:", StringComparison.OrdinalIgnoreCase);
         return new UiSyncSummary(ok, enabled, failing.Count, summary, failing.FirstOrDefault()?.LastError);
     }
     Task<(bool Ok, string Message)> TestAccountConnectionAsync(string accountId, CancellationToken ct = default) => Task.FromResult((false, "Connection test unavailable."));
@@ -46,78 +46,72 @@ public interface ISettingsService
     Task SaveSecurityMcpSettingsAsync(UiSecurityMcpSettings settings, CancellationToken ct = default);
 }
 
-public sealed class InMemorySettingsService : ISettingsService
+public sealed class InMemorySettingsService(ConfigurableChatClient chatClient) : ISettingsService
 {
-    private readonly ConfigurableChatClient _chatClient;
-    private readonly object _gate = new();
-    private AiClientConfig _aiConfig = new();
-    private string? _apiKey;
-    private readonly List<UiAccountSummary> _accounts = [];
-    private readonly List<UiErrorLogItem> _errorLogs = [];
-    private long _nextErrorLogId = 1;
-    private UiCloudSettings _cloud = new();
-    private string? _cloudPassphrase;
-    private string? _cloudAuthToken;
-    private string? _cloudUserId;
-    private long _cloudLastSeq;
-    private DateTimeOffset? _cloudLastSyncedAt;
-    private UiSecurityMcpSettings _security = new();
-
-    public InMemorySettingsService(ConfigurableChatClient chatClient)
-    {
-        _chatClient = chatClient ?? throw new ArgumentNullException(nameof(chatClient));
-    }
+    readonly ConfigurableChatClient chatClient = chatClient ?? throw new ArgumentNullException(nameof(chatClient));
+    readonly Lock gate = new();
+    AiClientConfig aiConfig = new();
+    string? apiKey;
+    readonly List<UiAccountSummary> accounts = [];
+    readonly List<UiErrorLogItem> errorLogs = [];
+    long nextErrorLogId = 1;
+    UiCloudSettings cloud = new();
+    string? cloudPassphrase;
+    string? cloudUserId;
+    long cloudLastSeq;
+    DateTimeOffset? cloudLastSyncedAt;
+    UiSecurityMcpSettings security = new();
 
     public Task<AiClientConfig> GetAiConfigAsync(CancellationToken ct = default)
     {
-        lock (_gate)
-            return Task.FromResult(_aiConfig);
+        lock (gate)
+            return Task.FromResult(aiConfig);
     }
 
     public Task<AiConnectionTestResult> TestAiConnectionAsync(AiClientConfig config, string? apiKeyOverride, CancellationToken ct = default)
     {
         string? effectiveKey;
-        lock (_gate)
-            effectiveKey = !string.IsNullOrWhiteSpace(apiKeyOverride) ? apiKeyOverride : _apiKey;
+        lock (gate)
+            effectiveKey = !string.IsNullOrWhiteSpace(apiKeyOverride) ? apiKeyOverride : apiKey;
 
-        return _chatClient.TestConnectionAsync(config, effectiveKey, ct);
+        return this.chatClient.TestConnectionAsync(config, effectiveKey, ct);
     }
 
     public Task SaveAiConfigAsync(AiClientConfig config, string? apiKeyOverride, bool clearApiKey = false, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(config);
-        var provider = AiProviderKind.Normalize(config.Provider);
+        string provider = AiProviderKind.Normalize(config.Provider);
         string? effectiveKey;
         AiClientConfig stored;
-        lock (_gate)
+        lock (gate)
         {
             if (clearApiKey)
             {
-                _apiKey = null;
+                apiKey = null;
             }
             else if (!string.IsNullOrWhiteSpace(apiKeyOverride))
             {
-                _apiKey = apiKeyOverride.Trim();
+                apiKey = apiKeyOverride.Trim();
             }
 
-            effectiveKey = _apiKey;
+            effectiveKey = apiKey;
             stored = new AiClientConfig(
                 Provider: provider,
                 Model: string.IsNullOrWhiteSpace(config.Model) ? AiProviderDefaults.DefaultModel(provider) : config.Model.Trim(),
                 BaseUrl: string.IsNullOrWhiteSpace(config.BaseUrl) ? AiProviderDefaults.DefaultBaseUrl(provider) : config.BaseUrl.Trim(),
                 Enabled: config.Enabled && provider != AiProviderKind.None,
                 HasApiKey: !string.IsNullOrEmpty(effectiveKey));
-            _aiConfig = stored;
+            aiConfig = stored;
         }
 
-        _chatClient.Configure(stored, effectiveKey);
+        this.chatClient.Configure(stored, effectiveKey);
         return Task.CompletedTask;
     }
 
     public Task<IReadOnlyList<UiAccountSummary>> GetAccountsAsync(CancellationToken ct = default)
     {
-        lock (_gate)
-            return Task.FromResult<IReadOnlyList<UiAccountSummary>>(_accounts.ToList());
+        lock (gate)
+            return Task.FromResult<IReadOnlyList<UiAccountSummary>>([.. accounts]);
     }
 
     public Task<UiAccountSummary> AddAccountAsync(UiAddAccountRequest request, CancellationToken ct = default)
@@ -131,29 +125,29 @@ public sealed class InMemorySettingsService : ISettingsService
             ServerUrl: string.IsNullOrWhiteSpace(request.ServerUrl) ? null : request.ServerUrl.Trim(),
             Enabled: true);
 
-        lock (_gate)
-            _accounts.Add(summary);
+        lock (gate)
+            accounts.Add(summary);
 
         return Task.FromResult(summary);
     }
 
     public Task RemoveAccountAsync(string accountId, CancellationToken ct = default)
     {
-        lock (_gate)
-            _accounts.RemoveAll(a => string.Equals(a.Id, accountId, StringComparison.Ordinal));
+        lock (gate)
+            _ = accounts.RemoveAll(a => string.Equals(a.Id, accountId, StringComparison.Ordinal));
 
         return Task.CompletedTask;
     }
 
     public Task<string> SyncAccountAsync(string accountId, CancellationToken ct = default)
     {
-        lock (_gate)
+        lock (gate)
         {
-            var idx = _accounts.FindIndex(a => string.Equals(a.Id, accountId, StringComparison.Ordinal));
+            int idx = accounts.FindIndex(a => string.Equals(a.Id, accountId, StringComparison.Ordinal));
             if (idx >= 0)
             {
-                _accounts[idx] = _accounts[idx] with { LastSyncedAt = DateTimeOffset.UtcNow };
-                return Task.FromResult($"Synced {_accounts[idx].Email}.");
+                accounts[idx] = accounts[idx] with { LastSyncedAt = DateTimeOffset.UtcNow };
+                return Task.FromResult($"Synced {accounts[idx].Email}.");
             }
         }
         return Task.FromResult("Account not found.");
@@ -161,18 +155,18 @@ public sealed class InMemorySettingsService : ISettingsService
 
     public Task<string> SyncAllAccountsAsync(CancellationToken ct = default)
     {
-        lock (_gate)
+        lock (gate)
         {
-            if (_accounts.Count == 0)
+            if (accounts.Count == 0)
                 return Task.FromResult("No accounts configured.");
 
             var now = DateTimeOffset.UtcNow;
-            var synced = 0;
-            for (var i = 0; i < _accounts.Count; i++)
+            int synced = 0;
+            for (int i = 0; i < accounts.Count; i++)
             {
-                if (_accounts[i].Enabled)
+                if (accounts[i].Enabled)
                 {
-                    _accounts[i] = _accounts[i] with { LastSyncedAt = now };
+                    accounts[i] = accounts[i] with { LastSyncedAt = now };
                     synced++;
                 }
             }
@@ -182,9 +176,9 @@ public sealed class InMemorySettingsService : ISettingsService
 
     public Task<(bool Ok, string Message)> TestAccountConnectionAsync(string accountId, CancellationToken ct = default)
     {
-        lock (_gate)
+        lock (gate)
         {
-            var account = _accounts.FirstOrDefault(a => string.Equals(a.Id, accountId, StringComparison.Ordinal));
+            var account = accounts.FirstOrDefault(a => string.Equals(a.Id, accountId, StringComparison.Ordinal));
             if (account is null)
                 return Task.FromResult((false, "Account not found."));
             return Task.FromResult((true, $"Connected to {account.Email}."));
@@ -194,43 +188,43 @@ public sealed class InMemorySettingsService : ISettingsService
     public void AddErrorLog(UiErrorLogItem entry)
     {
         ArgumentNullException.ThrowIfNull(entry);
-        lock (_gate)
+        lock (gate)
         {
-            var id = entry.Id > 0 ? entry.Id : _nextErrorLogId++;
-            if (entry.Id >= _nextErrorLogId)
-                _nextErrorLogId = entry.Id + 1;
-            _errorLogs.Add(entry with { Id = id });
+            long id = entry.Id > 0 ? entry.Id : nextErrorLogId++;
+            if (entry.Id >= nextErrorLogId)
+                nextErrorLogId = entry.Id + 1;
+            errorLogs.Add(entry with { Id = id });
         }
     }
 
     public Task<UiSyncSummary> SyncAllAccountsDetailedAsync(CancellationToken ct = default)
     {
-        lock (_gate)
+        lock (gate)
         {
-            if (_accounts.Count == 0)
+            if (accounts.Count == 0)
                 return Task.FromResult(new UiSyncSummary(true, 0, 0, "No accounts configured."));
 
             var now = DateTimeOffset.UtcNow;
-            var synced = 0;
-            var failed = 0;
+            int synced = 0;
+            int failed = 0;
             string? firstError = null;
-            for (var i = 0; i < _accounts.Count; i++)
+            for (int i = 0; i < accounts.Count; i++)
             {
-                if (!_accounts[i].Enabled)
+                if (!accounts[i].Enabled)
                     continue;
                 synced++;
-                if (!string.IsNullOrWhiteSpace(_accounts[i].LastError))
+                if (!string.IsNullOrWhiteSpace(accounts[i].LastError))
                 {
                     failed++;
-                    firstError ??= _accounts[i].LastError;
+                    firstError ??= accounts[i].LastError;
                 }
                 else
                 {
-                    _accounts[i] = _accounts[i] with { LastSyncedAt = now };
+                    accounts[i] = accounts[i] with { LastSyncedAt = now };
                 }
             }
 
-            var summary = failed == 0
+            string summary = failed == 0
                 ? $"Synced {synced} account(s)."
                 : $"Synced {synced} account(s) ({failed} with errors).";
             return Task.FromResult(new UiSyncSummary(failed == 0, synced, failed, summary, firstError));
@@ -240,22 +234,22 @@ public sealed class InMemorySettingsService : ISettingsService
     public Task<(bool Ok, string Message)> UpdateAccountCredentialsAsync(UiUpdateAccountCredentialsRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        lock (_gate)
+        lock (gate)
         {
-            var idx = _accounts.FindIndex(a => string.Equals(a.Id, request.AccountId, StringComparison.Ordinal));
+            int idx = accounts.FindIndex(a => string.Equals(a.Id, request.AccountId, StringComparison.Ordinal));
             if (idx < 0)
                 return Task.FromResult((false, "Account not found."));
 
-            _accounts[idx] = _accounts[idx] with { LastError = null };
-            return Task.FromResult((true, $"Updated credentials for {_accounts[idx].Email}."));
+            accounts[idx] = accounts[idx] with { LastError = null };
+            return Task.FromResult((true, $"Updated credentials for {accounts[idx].Email}."));
         }
     }
 
     public Task<IReadOnlyList<UiErrorLogItem>> GetErrorLogsAsync(int limit = 200, CancellationToken ct = default)
     {
-        lock (_gate)
+        lock (gate)
         {
-            var items = _errorLogs
+            var items = errorLogs
                 .OrderByDescending(e => e.CreatedAt)
                 .ThenByDescending(e => e.Id)
                 .Take(Math.Max(0, limit))
@@ -266,8 +260,8 @@ public sealed class InMemorySettingsService : ISettingsService
 
     public Task ClearErrorLogsAsync(CancellationToken ct = default)
     {
-        lock (_gate)
-            _errorLogs.Clear();
+        lock (gate)
+            errorLogs.Clear();
         return Task.CompletedTask;
     }
 
@@ -276,28 +270,28 @@ public sealed class InMemorySettingsService : ISettingsService
 
     public Task<UiCloudSettings> GetCloudSettingsAsync(CancellationToken ct = default)
     {
-        lock (_gate)
-            return Task.FromResult(_cloud);
+        lock (gate)
+            return Task.FromResult(cloud);
     }
 
     public Task SaveCloudSettingsAsync(UiCloudSettings settings, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        lock (_gate)
-            _cloud = settings with { ServerUrl = string.IsNullOrWhiteSpace(settings.ServerUrl) ? UiCloudSettings.DefaultServerUrl : settings.ServerUrl.Trim() };
+        lock (gate)
+            cloud = settings with { ServerUrl = string.IsNullOrWhiteSpace(settings.ServerUrl) ? UiCloudSettings.DefaultServerUrl : settings.ServerUrl.Trim() };
         return Task.CompletedTask;
     }
 
     public Task<UiCloudSyncStatus> GetCloudSyncStatusAsync(CancellationToken ct = default)
     {
-        lock (_gate)
+        lock (gate)
         {
-            var configured = !string.IsNullOrWhiteSpace(_cloudPassphrase) && !string.IsNullOrWhiteSpace(_cloudUserId);
+            bool configured = !string.IsNullOrWhiteSpace(cloudPassphrase) && !string.IsNullOrWhiteSpace(cloudUserId);
             return Task.FromResult(new UiCloudSyncStatus(
                 configured,
-                _cloud.ServerUrl,
-                _cloudLastSeq,
-                _cloudLastSyncedAt,
+                cloud.ServerUrl,
+                cloudLastSeq,
+                cloudLastSyncedAt,
                 0,
                 null));
         }
@@ -309,54 +303,52 @@ public sealed class InMemorySettingsService : ISettingsService
         string? userId = null,
         CancellationToken ct = default)
     {
-        lock (_gate)
+        lock (gate)
         {
             if (!string.IsNullOrWhiteSpace(passphrase))
-                _cloudPassphrase = passphrase.Trim();
-            if (!string.IsNullOrWhiteSpace(authToken))
-                _cloudAuthToken = authToken.Trim();
+                cloudPassphrase = passphrase.Trim();
             if (!string.IsNullOrWhiteSpace(userId))
-                _cloudUserId = userId.Trim();
+                cloudUserId = userId.Trim();
 
-            var configured = !string.IsNullOrWhiteSpace(_cloudPassphrase) && !string.IsNullOrWhiteSpace(_cloudUserId);
+            bool configured = !string.IsNullOrWhiteSpace(cloudPassphrase) && !string.IsNullOrWhiteSpace(cloudUserId);
             if (!configured)
             {
                 return Task.FromResult(new UiCloudSyncStatus(
                     false,
-                    _cloud.ServerUrl,
-                    _cloudLastSeq,
-                    _cloudLastSyncedAt,
+                    cloud.ServerUrl,
+                    cloudLastSeq,
+                    cloudLastSyncedAt,
                     0,
                     null,
                     "Cloud sync requires both a user ID and passphrase.",
                     false));
             }
 
-            _cloudLastSeq++;
-            _cloudLastSyncedAt = DateTimeOffset.UtcNow;
+            cloudLastSeq++;
+            cloudLastSyncedAt = DateTimeOffset.UtcNow;
             return Task.FromResult(new UiCloudSyncStatus(
                 true,
-                _cloud.ServerUrl,
-                _cloudLastSeq,
-                _cloudLastSyncedAt,
+                cloud.ServerUrl,
+                cloudLastSeq,
+                cloudLastSyncedAt,
                 0,
                 null,
-                $"Synced (seq {_cloudLastSeq}).",
+                $"Synced (seq {cloudLastSeq}).",
                 true));
         }
     }
 
     public Task<UiSecurityMcpSettings> GetSecurityMcpSettingsAsync(CancellationToken ct = default)
     {
-        lock (_gate)
-            return Task.FromResult(_security);
+        lock (gate)
+            return Task.FromResult(security);
     }
 
     public Task SaveSecurityMcpSettingsAsync(UiSecurityMcpSettings settings, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
-        lock (_gate)
-            _security = settings;
+        lock (gate)
+            security = settings;
         return Task.CompletedTask;
     }
 }

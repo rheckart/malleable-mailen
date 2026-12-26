@@ -4,30 +4,21 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace Mailien.Scripting;
 
-internal sealed class BudgetAndRegexRewriter : CSharpSyntaxRewriter
+sealed class BudgetAndRegexRewriter(SemanticModel semanticModel, SyntaxNode userMethodBody) : CSharpSyntaxRewriter
 {
-    private static readonly StatementSyntax TickStatement =
+    static readonly StatementSyntax TickStatement =
         SyntaxFactory.ParseStatement("budget.Tick();\n");
 
-    private readonly SemanticModel _semanticModel;
-    private readonly SyntaxNode _userMethodBody;
+    readonly SemanticModel semanticModel = semanticModel;
+    readonly SyntaxNode userMethodBody = userMethodBody;
 
-    public BudgetAndRegexRewriter(SemanticModel semanticModel, SyntaxNode userMethodBody)
-    {
-        _semanticModel = semanticModel;
-        _userMethodBody = userMethodBody;
-    }
+    bool IsInUserRegion(SyntaxNode node) =>
+        this.userMethodBody.Span.Contains(node.Span);
 
-    private bool IsInUserRegion(SyntaxNode node) =>
-        _userMethodBody.Span.Contains(node.Span);
-
-    private static BlockSyntax PrependTick(StatementSyntax statement)
-    {
-        if (statement is BlockSyntax block)
-            return block.WithStatements(block.Statements.Insert(0, TickStatement));
-
-        return SyntaxFactory.Block(TickStatement, statement);
-    }
+    static BlockSyntax PrependTick(StatementSyntax statement) =>
+        statement is BlockSyntax block
+            ? block.WithStatements(block.Statements.Insert(0, TickStatement))
+            : SyntaxFactory.Block(TickStatement, statement);
 
     public override SyntaxNode? VisitForStatement(ForStatementSyntax node)
     {
@@ -55,7 +46,7 @@ internal sealed class BudgetAndRegexRewriter : CSharpSyntaxRewriter
 
     public override SyntaxNode? VisitLocalFunctionStatement(LocalFunctionStatementSyntax node)
     {
-        var isVoid = _semanticModel.GetDeclaredSymbol(node) is IMethodSymbol { ReturnsVoid: true };
+        bool isVoid = this.semanticModel.GetDeclaredSymbol(node) is IMethodSymbol { ReturnsVoid: true };
         var visited = (LocalFunctionStatementSyntax)base.VisitLocalFunctionStatement(node)!;
         if (!IsInUserRegion(node))
             return visited;
@@ -81,27 +72,25 @@ internal sealed class BudgetAndRegexRewriter : CSharpSyntaxRewriter
 
     public override SyntaxNode? VisitSimpleLambdaExpression(SimpleLambdaExpressionSyntax node)
     {
-        var isVoid = _semanticModel.GetSymbolInfo(node).Symbol is IMethodSymbol { ReturnsVoid: true };
+        bool isVoid = this.semanticModel.GetSymbolInfo(node).Symbol is IMethodSymbol { ReturnsVoid: true };
         var visited = (SimpleLambdaExpressionSyntax)base.VisitSimpleLambdaExpression(node)!;
-        if (!IsInUserRegion(node))
-            return visited;
-
-        return RewriteLambda(visited, visited.Block, visited.ExpressionBody, isVoid,
-            b => visited.WithBody(b));
+        return !IsInUserRegion(node)
+            ? visited
+            : RewriteLambda(visited, visited.Block, visited.ExpressionBody, isVoid,
+            visited.WithBody);
     }
 
     public override SyntaxNode? VisitParenthesizedLambdaExpression(ParenthesizedLambdaExpressionSyntax node)
     {
-        var isVoid = _semanticModel.GetSymbolInfo(node).Symbol is IMethodSymbol { ReturnsVoid: true };
+        bool isVoid = this.semanticModel.GetSymbolInfo(node).Symbol is IMethodSymbol { ReturnsVoid: true };
         var visited = (ParenthesizedLambdaExpressionSyntax)base.VisitParenthesizedLambdaExpression(node)!;
-        if (!IsInUserRegion(node))
-            return visited;
-
-        return RewriteLambda(visited, visited.Block, visited.ExpressionBody, isVoid,
-            b => visited.WithBody(b));
+        return !IsInUserRegion(node)
+            ? visited
+            : RewriteLambda(visited, visited.Block, visited.ExpressionBody, isVoid,
+            visited.WithBody);
     }
 
-    private static TNode RewriteLambda<TNode>(
+    static TNode RewriteLambda<TNode>(
         TNode node,
         BlockSyntax? block,
         ExpressionSyntax? exprBody,

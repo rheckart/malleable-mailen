@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.RegularExpressions;
 using Mailien.Domain;
@@ -34,20 +35,20 @@ public static partial class VCardCodec
 
         var logicalLines = UnfoldByteLines(Encoding.UTF8.GetBytes(vcf.TrimStart('\uFEFF')));
         var cards = new List<VCardData>();
-        var inCard = false;
+        bool inCard = false;
 
-        var version = "3.0";
-        var uid = string.Empty;
-        var fn = string.Empty;
-        var given = string.Empty;
-        var family = string.Empty;
-        var middle = string.Empty;
-        var prefix = string.Empty;
-        var suffix = string.Empty;
-        var org = string.Empty;
-        var title = string.Empty;
-        var note = string.Empty;
-        var bday = string.Empty;
+        string version = "3.0";
+        string uid = string.Empty;
+        string fn = string.Empty;
+        string given = string.Empty;
+        string family = string.Empty;
+        string middle = string.Empty;
+        string prefix = string.Empty;
+        string suffix = string.Empty;
+        string org = string.Empty;
+        string title = string.Empty;
+        string note = string.Empty;
+        string bday = string.Empty;
         string? photo = null;
         var urls = new List<string>();
         var groups = new List<string>();
@@ -74,10 +75,10 @@ public static partial class VCardCodec
             groups = [];
             pendingEmails = [];
             pendingPhones = [];
-            groupLabels = new(StringComparer.OrdinalIgnoreCase);
+            groupLabels = [with(StringComparer.OrdinalIgnoreCase)];
         }
 
-        foreach (var rawLine in logicalLines)
+        foreach (byte[] rawLine in logicalLines)
         {
             var prop = ParseLine(rawLine);
             if (string.IsNullOrEmpty(prop.Name))
@@ -97,7 +98,7 @@ public static partial class VCardCodec
             {
                 var emails = FinalizeFields(pendingEmails, groupLabels);
                 var phones = FinalizeFields(pendingPhones, groupLabels);
-                var display = !string.IsNullOrWhiteSpace(fn)
+                string display = !string.IsNullOrWhiteSpace(fn)
                     ? fn
                     : string.Join(' ', new[] { given, family }.Where(s => !string.IsNullOrWhiteSpace(s))).Trim();
                 if (string.IsNullOrWhiteSpace(display) && emails.Count > 0)
@@ -119,13 +120,13 @@ public static partial class VCardCodec
                     Note: note,
                     Birthday: bday,
                     Urls: urls,
-                    Groups: groups.Distinct(StringComparer.OrdinalIgnoreCase).ToList(),
+                    Groups: [.. groups.Distinct(StringComparer.OrdinalIgnoreCase)],
                     PhotoBase64: photo));
                 inCard = false;
                 continue;
             }
 
-            var isQp = prop.Encoding.Equals("QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase);
+            bool isQp = prop.Encoding.Equals("QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase);
             switch (prop.Name)
             {
                 case "VERSION":
@@ -138,29 +139,29 @@ public static partial class VCardCodec
                     fn = DecodeText(prop.RawValue, isQp, prop.Charset).Trim();
                     break;
                 case "N":
-                {
-                    var parts = SplitUnquoted(prop.RawValue, (byte)';');
-                    family = parts.Count > 0 ? DecodeText(parts[0], isQp, prop.Charset).Trim() : string.Empty;
-                    given = parts.Count > 1 ? DecodeText(parts[1], isQp, prop.Charset).Trim() : string.Empty;
-                    middle = parts.Count > 2 ? DecodeText(parts[2], isQp, prop.Charset).Trim() : string.Empty;
-                    prefix = parts.Count > 3 ? DecodeText(parts[3], isQp, prop.Charset).Trim() : string.Empty;
-                    suffix = parts.Count > 4 ? DecodeText(parts[4], isQp, prop.Charset).Trim() : string.Empty;
-                    break;
-                }
+                    {
+                        var parts = SplitUnquoted(prop.RawValue, (byte)';');
+                        family = parts.Count > 0 ? DecodeText(parts[0], isQp, prop.Charset).Trim() : string.Empty;
+                        given = parts.Count > 1 ? DecodeText(parts[1], isQp, prop.Charset).Trim() : string.Empty;
+                        middle = parts.Count > 2 ? DecodeText(parts[2], isQp, prop.Charset).Trim() : string.Empty;
+                        prefix = parts.Count > 3 ? DecodeText(parts[3], isQp, prop.Charset).Trim() : string.Empty;
+                        suffix = parts.Count > 4 ? DecodeText(parts[4], isQp, prop.Charset).Trim() : string.Empty;
+                        break;
+                    }
                 case "EMAIL":
-                {
-                    var val = DecodeText(prop.RawValue, isQp, prop.Charset).Trim();
-                    if (!string.IsNullOrEmpty(val))
-                        pendingEmails.Add((new VCardTypedValue(val, SelectLabel(prop.Types), prop.HasPrefType), prop.Group, prop.PrefRank));
-                    break;
-                }
+                    {
+                        string val = DecodeText(prop.RawValue, isQp, prop.Charset).Trim();
+                        if (!string.IsNullOrEmpty(val))
+                            pendingEmails.Add((new VCardTypedValue(val, SelectLabel(prop.Types), prop.HasPrefType), prop.Group, prop.PrefRank));
+                        break;
+                    }
                 case "TEL":
-                {
-                    var val = DecodeText(prop.RawValue, isQp, prop.Charset).Trim();
-                    if (!string.IsNullOrEmpty(val))
-                        pendingPhones.Add((new VCardTypedValue(val, SelectLabel(prop.Types), prop.HasPrefType), prop.Group, prop.PrefRank));
-                    break;
-                }
+                    {
+                        string val = DecodeText(prop.RawValue, isQp, prop.Charset).Trim();
+                        if (!string.IsNullOrEmpty(val))
+                            pendingPhones.Add((new VCardTypedValue(val, SelectLabel(prop.Types), prop.HasPrefType), prop.Group, prop.PrefRank));
+                        break;
+                    }
                 case "ORG":
                     org = string.Join(" — ", SplitUnquoted(prop.RawValue, (byte)';')
                         .Select(p => DecodeText(p, isQp, prop.Charset).Trim())
@@ -176,33 +177,36 @@ public static partial class VCardCodec
                     bday = NormalizeBirthday(DecodeText(prop.RawValue, isQp, prop.Charset));
                     break;
                 case "URL":
-                {
-                    var val = DecodeText(prop.RawValue, isQp, prop.Charset).Trim();
-                    if (!string.IsNullOrEmpty(val))
-                        urls.Add(val);
-                    break;
-                }
-                case "CATEGORIES":
-                {
-                    foreach (var p in SplitUnquoted(prop.RawValue, (byte)','))
                     {
-                        var g = DecodeText(p, isQp, prop.Charset).Trim();
-                        if (!string.IsNullOrEmpty(g))
-                            groups.Add(g);
+                        string val = DecodeText(prop.RawValue, isQp, prop.Charset).Trim();
+                        if (!string.IsNullOrEmpty(val))
+                            urls.Add(val);
+                        break;
                     }
-                    break;
-                }
+                case "CATEGORIES":
+                    {
+                        foreach (byte[] p in SplitUnquoted(prop.RawValue, (byte)','))
+                        {
+                            string g = DecodeText(p, isQp, prop.Charset).Trim();
+                            if (!string.IsNullOrEmpty(g))
+                                groups.Add(g);
+                        }
+                        break;
+                    }
                 case "X-ABLABEL":
                     if (!string.IsNullOrEmpty(prop.Group))
                         groupLabels[prop.Group] = CleanAppleLabel(DecodeText(prop.RawValue, isQp, prop.Charset));
                     break;
                 case "PHOTO":
-                {
-                    var raw = Encoding.UTF8.GetString(prop.RawValue).Trim();
-                    if (!string.IsNullOrEmpty(raw))
-                        photo = raw;
+                    {
+                        string raw = Encoding.UTF8.GetString(prop.RawValue).Trim();
+                        if (!string.IsNullOrEmpty(raw))
+                            photo = raw;
+                        break;
+                    }
+
+                default:
                     break;
-                }
             }
         }
 
@@ -210,20 +214,20 @@ public static partial class VCardCodec
     }
 
     public static IReadOnlyList<ContactRecord> ParseContacts(string vcf) =>
-        Parse(vcf).Select(ToContactRecord).ToList();
+        [.. Parse(vcf).Select(ToContactRecord)];
 
     public static ContactRecord ToContactRecord(VCardData card) =>
         new(
             Id: card.Uid,
             DisplayName: card.DisplayName,
-            Emails: (card.Emails ?? []).Select(e => e.Value).ToList(),
+            Emails: [.. (card.Emails ?? []).Select(e => e.Value)],
             Groups: card.Groups ?? []);
 
     public static string Serialize(VCardData card, string version = "4.0")
     {
         ArgumentNullException.ThrowIfNull(card);
-        var isV4 = version.Trim().StartsWith('4');
-        var v = isV4 ? "4.0" : "3.0";
+        bool isV4 = version.Trim().StartsWith('4');
+        string v = isV4 ? "4.0" : "3.0";
 
         var sb = new StringBuilder();
         AppendFolded(sb, "BEGIN:VCARD");
@@ -234,24 +238,24 @@ public static partial class VCardCodec
 
         if (card.Emails is { Count: > 0 })
         {
-            var prefIdx = 1;
+            int prefIdx = 1;
             foreach (var email in card.Emails)
             {
                 if (string.IsNullOrWhiteSpace(email.Value))
                     continue;
-                var typeParam = BuildTypeParam(email, isV4, ref prefIdx, defaultInternet: !isV4);
+                string typeParam = BuildTypeParam(email, isV4, ref prefIdx, defaultInternet: !isV4);
                 AppendFolded(sb, $"EMAIL{typeParam}:{EscapeValue(email.Value.Trim())}");
             }
         }
 
         if (card.Phones is { Count: > 0 })
         {
-            var prefIdx = 1;
+            int prefIdx = 1;
             foreach (var phone in card.Phones)
             {
                 if (string.IsNullOrWhiteSpace(phone.Value))
                     continue;
-                var typeParam = BuildTypeParam(phone, isV4, ref prefIdx, defaultInternet: false);
+                string typeParam = BuildTypeParam(phone, isV4, ref prefIdx, defaultInternet: false);
                 AppendFolded(sb, $"TEL{typeParam}:{EscapeValue(phone.Value.Trim())}");
             }
         }
@@ -266,7 +270,7 @@ public static partial class VCardCodec
             AppendFolded(sb, $"BDAY:{card.Birthday.Trim()}");
         if (card.Urls is { Count: > 0 })
         {
-            foreach (var url in card.Urls)
+            foreach (string url in card.Urls)
             {
                 if (!string.IsNullOrWhiteSpace(url))
                     AppendFolded(sb, $"URL:{url.Trim()}");
@@ -282,9 +286,9 @@ public static partial class VCardCodec
     public static string SerializeContact(ContactRecord contact, string version = "4.0")
     {
         ArgumentNullException.ThrowIfNull(contact);
-        var parts = contact.DisplayName.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
-        var given = parts.Length > 0 ? parts[0] : contact.DisplayName;
-        var family = parts.Length > 1 ? parts[1] : string.Empty;
+        string[] parts = contact.DisplayName.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
+        string given = parts.Length > 0 ? parts[0] : contact.DisplayName;
+        string family = parts.Length > 1 ? parts[1] : string.Empty;
         var emails = contact.Emails
             .Select((e, i) => new VCardTypedValue(e, IsPrimary: i == 0))
             .ToList();
@@ -301,19 +305,30 @@ public static partial class VCardCodec
     public static string EscapeValue(string value)
     {
         var sb = new StringBuilder(value.Length + 8);
-        for (var i = 0; i < value.Length; i++)
+        for (int i = 0; i < value.Length; i++)
         {
-            var c = value[i];
-            if (c == '\\') sb.Append("\\\\");
+            char c = value[i];
+            if (c == '\\')
+            {
+                _ = sb.Append("\\\\");
+            }
             else if (c == '\r')
             {
                 if (i + 1 < value.Length && value[i + 1] == '\n') i++;
-                sb.Append("\\n");
+                _ = sb.Append("\\n");
             }
-            else if (c == '\n') sb.Append("\\n");
-            else if (c == ',') sb.Append("\\,");
-            else if (c == ';') sb.Append("\\;");
-            else sb.Append(c);
+            else if (c == '\n')
+            {
+                _ = sb.Append("\\n");
+            }
+            else if (c == ',')
+            {
+                _ = sb.Append("\\,");
+            }
+            else
+            {
+                _ = c == ';' ? sb.Append("\\;") : sb.Append(c);
+            }
         }
         return sb.ToString();
     }
@@ -321,15 +336,15 @@ public static partial class VCardCodec
     public static string UnescapeValue(string value)
     {
         var sb = new StringBuilder(value.Length);
-        for (var i = 0; i < value.Length; i++)
+        for (int i = 0; i < value.Length; i++)
         {
             if (value[i] == '\\' && i + 1 < value.Length)
             {
-                var next = value[i + 1];
-                if (next is 'n' or 'N') { sb.Append('\n'); i++; continue; }
-                if (next is ',' or ';' or '\\') { sb.Append(next); i++; continue; }
+                char next = value[i + 1];
+                if (next is 'n' or 'N') { _ = sb.Append('\n'); i++; continue; }
+                if (next is ',' or ';' or '\\') { _ = sb.Append(next); i++; continue; }
             }
-            sb.Append(value[i]);
+            _ = sb.Append(value[i]);
         }
         return sb.ToString();
     }
@@ -337,16 +352,16 @@ public static partial class VCardCodec
     public static string FoldLine(string line, int maxOctets = 75) =>
         IcalCodec.FoldLine(line, maxOctets);
 
-    private static string BuildTypeParam(VCardTypedValue f, bool isV4, ref int prefIdx, bool defaultInternet)
+    static string BuildTypeParam(VCardTypedValue f, bool isV4, ref int prefIdx, bool defaultInternet)
     {
         var sb = new StringBuilder();
-        var lbl = f.Label.Trim();
+        string lbl = f.Label.Trim();
         if (isV4)
         {
             if (!string.IsNullOrEmpty(lbl))
-                sb.Append($";TYPE={lbl.ToLowerInvariant()}");
+                _ = sb.Append(CultureInfo.InvariantCulture, $";TYPE={lbl.ToLowerInvariant()}");
             if (f.IsPrimary)
-                sb.Append($";PREF={prefIdx++}");
+                _ = sb.Append(CultureInfo.InvariantCulture, $";PREF={prefIdx++}");
         }
         else
         {
@@ -358,28 +373,28 @@ public static partial class VCardCodec
             if (f.IsPrimary)
                 types.Add("PREF");
             if (types.Count > 0)
-                sb.Append($";TYPE={string.Join(',', types)}");
+                _ = sb.Append(CultureInfo.InvariantCulture, $";TYPE={string.Join(',', types)}");
         }
         return sb.ToString();
     }
 
-    private static void AppendFolded(StringBuilder sb, string line)
+    static void AppendFolded(StringBuilder sb, string line)
     {
-        sb.Append(FoldLine(line));
-        sb.Append("\r\n");
+        _ = sb.Append(FoldLine(line));
+        _ = sb.Append("\r\n");
     }
 
-    private static List<VCardTypedValue> FinalizeFields(
+    static List<VCardTypedValue> FinalizeFields(
         List<(VCardTypedValue Value, string Group, int PrefRank)> pending,
         Dictionary<string, string> groupLabels)
     {
-        var anyPrimary = false;
-        var bestIdx = -1;
-        var bestRank = int.MaxValue;
-        for (var i = 0; i < pending.Count; i++)
+        bool anyPrimary = false;
+        int bestIdx = -1;
+        int bestRank = int.MaxValue;
+        for (int i = 0; i < pending.Count; i++)
         {
             var item = pending[i];
-            if (string.IsNullOrEmpty(item.Value.Label) && !string.IsNullOrEmpty(item.Group) && groupLabels.TryGetValue(item.Group, out var gl))
+            if (string.IsNullOrEmpty(item.Value.Label) && !string.IsNullOrEmpty(item.Group) && groupLabels.TryGetValue(item.Group, out string? gl))
                 item = (item.Value with { Label = gl }, item.Group, item.PrefRank);
             pending[i] = item;
             if (item.Value.IsPrimary)
@@ -392,14 +407,14 @@ public static partial class VCardCodec
         }
         if (!anyPrimary && bestIdx >= 0)
             pending[bestIdx] = (pending[bestIdx].Value with { IsPrimary = true }, pending[bestIdx].Group, pending[bestIdx].PrefRank);
-        return pending.Select(p => p.Value).ToList();
+        return [.. pending.Select(p => p.Value)];
     }
 
-    private static List<byte[]> UnfoldByteLines(byte[] raw)
+    static List<byte[]> UnfoldByteLines(byte[] raw)
     {
         var phys = new List<byte[]>();
-        var start = 0;
-        for (var i = 0; i < raw.Length; i++)
+        int start = 0;
+        for (int i = 0; i < raw.Length; i++)
         {
             if (raw[i] is (byte)'\r' or (byte)'\n')
             {
@@ -413,13 +428,13 @@ public static partial class VCardCodec
             phys.Add(raw[start..]);
 
         var logical = new List<byte[]>();
-        for (var i = 0; i < phys.Count; i++)
+        for (int i = 0; i < phys.Count; i++)
         {
             var cur = phys[i].ToList();
             while (i + 1 < phys.Count)
             {
-                var next = phys[i + 1];
-                var qpSoftBreak = IsQpHeader(cur) && cur.Count > 0 && cur[^1] == (byte)'=';
+                byte[] next = phys[i + 1];
+                bool qpSoftBreak = IsQpHeader(cur) && cur.Count > 0 && cur[^1] == (byte)'=';
                 if (next.Length > 0 && next[0] is (byte)' ' or (byte)'\t' && !qpSoftBreak)
                 {
                     cur.AddRange(next.AsSpan(1));
@@ -441,19 +456,17 @@ public static partial class VCardCodec
         return logical;
     }
 
-    private static bool IsQpHeader(List<byte> line)
+    static bool IsQpHeader(List<byte> line)
     {
-        var arr = line.ToArray();
-        var colon = FindUnquotedColon(arr);
-        if (colon <= 0)
-            return false;
-        return Encoding.ASCII.GetString(arr, 0, colon).Contains("QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase);
+        byte[] arr = [.. line];
+        int colon = FindUnquotedColon(arr);
+        return colon > 0 && Encoding.ASCII.GetString(arr, 0, colon).Contains("QUOTED-PRINTABLE", StringComparison.OrdinalIgnoreCase);
     }
 
-    private static int FindUnquotedColon(byte[] line)
+    static int FindUnquotedColon(byte[] line)
     {
-        var inQuotes = false;
-        for (var i = 0; i < line.Length; i++)
+        bool inQuotes = false;
+        for (int i = 0; i < line.Length; i++)
         {
             if (line[i] == (byte)'"' && (i == 0 || line[i - 1] != (byte)'\\'))
                 inQuotes = !inQuotes;
@@ -463,16 +476,19 @@ public static partial class VCardCodec
         return -1;
     }
 
-    private static List<byte[]> SplitUnquoted(byte[] data, byte sep)
+    static List<byte[]> SplitUnquoted(byte[] data, byte sep)
     {
         var parts = new List<byte[]>();
-        var start = 0;
-        var inQuotes = false;
-        for (var i = 0; i < data.Length; i++)
+        int start = 0;
+        bool inQuotes = false;
+        for (int i = 0; i < data.Length; i++)
         {
-            var c = data[i];
+            byte c = data[i];
             if (c == (byte)'\\' && i + 1 < data.Length) { i++; continue; }
-            if (c == (byte)'"') inQuotes = !inQuotes;
+            if (c == (byte)'"')
+            {
+                inQuotes = !inQuotes;
+            }
             else if (c == sep && !inQuotes)
             {
                 parts.Add(data[start..i]);
@@ -483,26 +499,24 @@ public static partial class VCardCodec
         return parts;
     }
 
-    private static string DecodeText(byte[] raw, bool isQp, string charset)
+    static string DecodeText(byte[] raw, bool isQp, string charset)
     {
-        var bytes = isQp ? DecodeQuotedPrintable(raw) : raw;
-        string decoded;
-        if (charset.Equals("iso-8859-1", StringComparison.OrdinalIgnoreCase)
-            || charset.Equals("latin1", StringComparison.OrdinalIgnoreCase))
-            decoded = Encoding.Latin1.GetString(bytes);
-        else
-            decoded = Encoding.UTF8.GetString(bytes);
+        byte[] bytes = isQp ? DecodeQuotedPrintable(raw) : raw;
+        string decoded = charset.Equals("iso-8859-1", StringComparison.OrdinalIgnoreCase)
+            || charset.Equals("latin1", StringComparison.OrdinalIgnoreCase)
+            ? Encoding.Latin1.GetString(bytes)
+            : Encoding.UTF8.GetString(bytes);
         return UnescapeValue(decoded);
     }
 
-    private static byte[] DecodeQuotedPrintable(byte[] raw)
+    static byte[] DecodeQuotedPrintable(byte[] raw)
     {
         var outBytes = new List<byte>(raw.Length);
-        for (var i = 0; i < raw.Length; i++)
+        for (int i = 0; i < raw.Length; i++)
         {
             if (raw[i] == (byte)'=' && i + 2 < raw.Length
-                && TryHexDigit(raw[i + 1], out var hi)
-                && TryHexDigit(raw[i + 2], out var lo))
+                && TryHexDigit(raw[i + 1], out int hi)
+                && TryHexDigit(raw[i + 2], out int lo))
             {
                 outBytes.Add((byte)((hi << 4) | lo));
                 i += 2;
@@ -515,7 +529,7 @@ public static partial class VCardCodec
         return [.. outBytes];
     }
 
-    private static bool TryHexDigit(byte b, out int value)
+    static bool TryHexDigit(byte b, out int value)
     {
         if (b is >= (byte)'0' and <= (byte)'9') { value = b - '0'; return true; }
         if (b is >= (byte)'A' and <= (byte)'F') { value = b - 'A' + 10; return true; }
@@ -524,12 +538,12 @@ public static partial class VCardCodec
         return false;
     }
 
-    private static string SelectLabel(List<string> types)
+    static string SelectLabel(List<string> types)
     {
         string fallback = string.Empty;
-        foreach (var t in types)
+        foreach (string t in types)
         {
-            var low = t.Trim().ToLowerInvariant();
+            string low = t.Trim().ToLowerInvariant();
             if (low.Length == 0 || low is "internet" or "pref")
                 continue;
             if (low == "voice") { fallback = low; continue; }
@@ -538,70 +552,68 @@ public static partial class VCardCodec
         return fallback;
     }
 
-    private static string CleanAppleLabel(string raw)
+    static string CleanAppleLabel(string raw)
     {
-        var s = raw.Trim();
+        string s = raw.Trim();
         if (s.StartsWith("_$!<", StringComparison.Ordinal) && s.EndsWith(">!$_", StringComparison.Ordinal) && s.Length > 8)
             s = s[4..^4];
         return s.Trim().ToLowerInvariant();
     }
 
-    private static string NormalizeBirthday(string raw)
+    static string NormalizeBirthday(string raw)
     {
-        var s = raw.Trim();
+        string s = raw.Trim();
         var m = FullDateRegex().Match(s);
         if (m.Success)
             return $"{m.Groups[1].Value}-{m.Groups[2].Value}-{m.Groups[3].Value}";
         var ym = YearlessDateRegex().Match(s);
-        if (ym.Success)
-            return $"--{ym.Groups[1].Value}-{ym.Groups[2].Value}";
-        return s;
+        return ym.Success ? $"--{ym.Groups[1].Value}-{ym.Groups[2].Value}" : s;
     }
 
-    private static ParsedProp ParseLine(byte[] line)
+    static ParsedProp ParseLine(byte[] line)
     {
-        var colon = FindUnquotedColon(line);
+        int colon = FindUnquotedColon(line);
         if (colon <= 0)
             return default;
-        var headerBytes = line[..colon];
-        var rawValue = line[(colon + 1)..];
+        byte[] headerBytes = line[..colon];
+        byte[] rawValue = line[(colon + 1)..];
         var segs = SplitUnquoted(headerBytes, (byte)';');
         if (segs.Count == 0)
             return default;
 
-        var nameToken = Encoding.UTF8.GetString(segs[0]).Trim();
-        var dot = nameToken.IndexOf('.');
-        var group = dot >= 0 ? nameToken[..dot].Trim().ToLowerInvariant() : string.Empty;
-        var name = (dot >= 0 ? nameToken[(dot + 1)..] : nameToken).Trim().ToUpperInvariant();
+        string nameToken = Encoding.UTF8.GetString(segs[0]).Trim();
+        int dot = nameToken.IndexOf('.');
+        string group = dot >= 0 ? nameToken[..dot].Trim().ToLowerInvariant() : string.Empty;
+        string name = (dot >= 0 ? nameToken[(dot + 1)..] : nameToken).Trim().ToUpperInvariant();
         var types = new List<string>();
-        var encoding = string.Empty;
-        var charset = string.Empty;
-        var prefRank = -1;
-        var hasPref = false;
+        string encoding = string.Empty;
+        string charset = string.Empty;
+        int prefRank = -1;
+        bool hasPref = false;
 
-        for (var i = 1; i < segs.Count; i++)
+        for (int i = 1; i < segs.Count; i++)
         {
-            var param = Encoding.UTF8.GetString(segs[i]).Trim();
+            string param = Encoding.UTF8.GetString(segs[i]).Trim();
             if (param.Length == 0)
                 continue;
-            var eq = param.IndexOf('=');
+            int eq = param.IndexOf('=');
             if (eq < 0)
             {
-                var bare = param.ToUpperInvariant();
+                string bare = param.ToUpperInvariant();
                 if (bare == "QUOTED-PRINTABLE") encoding = "QUOTED-PRINTABLE";
                 else if (bare is "BASE64" or "B") encoding = "B";
                 else if (bare == "PREF") hasPref = true;
                 else types.Add(bare.ToLowerInvariant());
                 continue;
             }
-            var key = param[..eq].Trim().ToUpperInvariant();
-            var val = param[(eq + 1)..].Trim().Trim('"');
+            string key = param[..eq].Trim().ToUpperInvariant();
+            string val = param[(eq + 1)..].Trim().Trim('"');
             switch (key)
             {
                 case "ENCODING": encoding = val.ToUpperInvariant(); break;
                 case "CHARSET": charset = val; break;
                 case "PREF":
-                    if (int.TryParse(val, out var rank) && rank > 0)
+                    if (int.TryParse(val, out int rank) && rank > 0)
                     {
                         prefRank = rank;
                         if (rank == 1) hasPref = true;
@@ -613,12 +625,14 @@ public static partial class VCardCodec
                     }
                     break;
                 case "TYPE":
-                    foreach (var tp in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+                    foreach (string tp in val.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
                     {
-                        var clean = tp.Trim().Trim('"').ToLowerInvariant();
+                        string clean = tp.Trim().Trim('"').ToLowerInvariant();
                         if (clean == "pref") hasPref = true;
                         else if (clean.Length > 0) types.Add(clean);
                     }
+                    break;
+                default:
                     break;
             }
         }
@@ -626,7 +640,7 @@ public static partial class VCardCodec
         return new ParsedProp(group, name, types, encoding, charset, prefRank, hasPref, rawValue);
     }
 
-    private readonly record struct ParsedProp(
+    readonly record struct ParsedProp(
         string Group,
         string Name,
         List<string> Types,

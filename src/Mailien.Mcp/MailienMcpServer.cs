@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -5,7 +6,6 @@ using Mailien.AI;
 using Mailien.Domain;
 using Mailien.Domain.Contracts;
 using Mailien.Scripting;
-using Mailien.Specs;
 using static Mailien.Mcp.JsonRpcHelpers;
 
 namespace Mailien.Mcp;
@@ -16,36 +16,36 @@ namespace Mailien.Mcp;
 /// </summary>
 public sealed partial class MailienMcpServer
 {
-    private readonly MailienMcpOptions _options;
-    private readonly RoslynScriptCompiler _compiler;
-    private readonly InboxSimulator _simulator;
-    private readonly WorkspaceSculptorService? _sculptor;
-    private McpPolicy _policy;
+    readonly MailienMcpOptions options;
+    readonly RoslynScriptCompiler compiler;
+    readonly InboxSimulator simulator;
+    readonly WorkspaceSculptorService? sculptor;
+    McpPolicy policy;
 
     public MailienMcpServer(MailienMcpOptions options)
     {
-        _options = options ?? throw new ArgumentNullException(nameof(options));
-        if (_options.LocalStore is null)
+        this.options = options ?? throw new ArgumentNullException(nameof(options));
+        if (this.options.LocalStore is null)
             throw new ArgumentException("LocalStore is required.", nameof(options));
 
-        _policy = _options.Policy;
-        _compiler = _options.ScriptCompiler ?? new RoslynScriptCompiler();
-        _simulator = _options.Simulator ?? new InboxSimulator(_compiler);
-        _sculptor = _options.SculptorService ?? (_options.ChatClient is not null
-            ? new WorkspaceSculptorService(_options.ChatClient, _compiler)
+        policy = this.options.Policy;
+        compiler = this.options.ScriptCompiler ?? new RoslynScriptCompiler();
+        simulator = this.options.Simulator ?? new InboxSimulator(compiler);
+        sculptor = this.options.SculptorService ?? (this.options.ChatClient is not null
+            ? new WorkspaceSculptorService(this.options.ChatClient, compiler)
             : null);
     }
 
     public McpPolicy Policy
     {
-        get => Volatile.Read(ref _policy);
-        set => Volatile.Write(ref _policy, value ?? throw new ArgumentNullException(nameof(value)));
+        get => Volatile.Read(ref policy);
+        set => Volatile.Write(ref policy, value ?? throw new ArgumentNullException(nameof(value)));
     }
 
     public async Task<byte[]?> HandlePayloadAsync(ReadOnlyMemory<byte> rawJson, CancellationToken ct = default)
     {
-        var text = Encoding.UTF8.GetString(rawJson.Span);
-        var response = await HandlePayloadAsync(text, ct).ConfigureAwait(false);
+        string text = Encoding.UTF8.GetString(rawJson.Span);
+        string? response = await HandlePayloadAsync(text, ct).ConfigureAwait(false);
         return response is null ? null : Encoding.UTF8.GetBytes(response);
     }
 
@@ -114,7 +114,7 @@ public sealed partial class MailienMcpServer
         return resources;
     }
 
-    public JsonArray ListResourceTemplatesJson() => McpToolCatalog.BuildResourceTemplates();
+    public static JsonArray ListResourceTemplatesJson() => McpToolCatalog.BuildResourceTemplates();
 
     public async Task<JsonArray> ListPromptsJsonAsync(CancellationToken ct = default)
     {
@@ -125,13 +125,13 @@ public sealed partial class MailienMcpServer
         return prompts;
     }
 
-    private async Task<(JsonObject? Response, bool HasResponse)> HandleSingleRequestAsync(
+    async Task<(JsonObject? Response, bool HasResponse)> HandleSingleRequestAsync(
         JsonObject req,
         CancellationToken ct)
     {
-        var hasId = req.TryGetPropertyValue("id", out var idNode);
-        var jsonrpc = GetString(req, "jsonrpc");
-        var method = GetString(req, "method");
+        bool hasId = req.TryGetPropertyValue("id", out var idNode);
+        string jsonrpc = GetString(req, "jsonrpc");
+        string method = GetString(req, "method");
 
         if (jsonrpc != "2.0" || string.IsNullOrEmpty(method))
         {
@@ -150,14 +150,14 @@ public sealed partial class MailienMcpServer
 
         var paramsObj = req.TryGetPropertyValue("params", out var pNode) && pNode is JsonObject po
             ? po
-            : new JsonObject();
+            : [];
 
         switch (method)
         {
             case "initialize":
             {
-                var clientProto = GetString(paramsObj, "protocolVersion");
-                var negotiated = clientProto is "2024-11-05" or "2025-03-26"
+                    string clientProto = GetString(paramsObj, "protocolVersion");
+                    string negotiated = clientProto is "2024-11-05" or "2025-03-26"
                     ? clientProto
                     : DefaultProtocolVersion;
 
@@ -173,7 +173,7 @@ public sealed partial class MailienMcpServer
                     ["serverInfo"] = new JsonObject
                     {
                         ["name"] = "mailien",
-                        ["version"] = _options.ServerVersion
+                        ["version"] = options.ServerVersion
                     },
                     ["instructions"] =
                         "Mailien MCP provides access to configured email accounts, calendars, contacts, Scam Shield, " +
@@ -194,16 +194,16 @@ public sealed partial class MailienMcpServer
 
             case "tools/call":
             {
-                var toolName = GetString(paramsObj, "name").Trim();
+                    string toolName = GetString(paramsObj, "name").Trim();
                 if (string.IsNullOrEmpty(toolName))
                     return (MakeErrorResponse(idNode, -32602, "Missing required 'name' parameter."), true);
 
                 var arguments = paramsObj.TryGetPropertyValue("arguments", out var argsNode) && argsNode is JsonObject ao
                     ? ao
-                    : new JsonObject();
+                    : [];
 
                 var (payload, isError) = await DispatchToolAsync(toolName, arguments, policy, ct).ConfigureAwait(false);
-                var auditName = await ResolveAuditToolNameAsync(toolName, ct).ConfigureAwait(false);
+                    string auditName = await ResolveAuditToolNameAsync(toolName, ct).ConfigureAwait(false);
                 EmitAudit(auditName, !isError);
                 return (MakeResultResponse(idNode, MakeToolCallResponse(payload, isError)), true);
             }
@@ -219,7 +219,7 @@ public sealed partial class MailienMcpServer
 
             case "resources/read":
             {
-                var uri = GetString(paramsObj, "uri").Trim();
+                    string uri = GetString(paramsObj, "uri").Trim();
                 if (string.IsNullOrEmpty(uri))
                     return (MakeErrorResponse(idNode, -32602, "Missing required 'uri' parameter."), true);
 
@@ -237,13 +237,13 @@ public sealed partial class MailienMcpServer
 
             case "prompts/get":
             {
-                var promptName = GetString(paramsObj, "name").Trim();
+                    string promptName = GetString(paramsObj, "name").Trim();
                 if (string.IsNullOrEmpty(promptName))
                     return (MakeErrorResponse(idNode, -32602, "Missing required 'name' parameter."), true);
 
                 var promptArgs = paramsObj.TryGetPropertyValue("arguments", out var paNode) && paNode is JsonObject pao
                     ? pao
-                    : new JsonObject();
+                    : [];
 
                 var (res, errCode, errMsg) = await DispatchPromptGetAsync(promptName, promptArgs, ct).ConfigureAwait(false);
                 if (errCode != 0)
@@ -256,38 +256,35 @@ public sealed partial class MailienMcpServer
         }
     }
 
-    private async Task<string> ResolveAuditToolNameAsync(string toolName, CancellationToken ct)
+    async Task<string> ResolveAuditToolNameAsync(string toolName, CancellationToken ct)
     {
         if (McpToolCatalog.CoreAndSculptingToolNames.Contains(toolName))
             return toolName;
 
         var spec = await LoadActiveWorkspaceSpecAsync(ct).ConfigureAwait(false);
-        if (spec is not null && spec.McpExports.Any(e =>
+        return spec is not null && spec.McpExports.Any(e =>
                 string.Equals(e.Kind, "tool", StringComparison.OrdinalIgnoreCase) &&
-                string.Equals(e.Name, toolName, StringComparison.Ordinal)))
-        {
-            return toolName;
-        }
-
-        return "(unknown)";
+                string.Equals(e.Name, toolName, StringComparison.Ordinal))
+            ? toolName
+            : "(unknown)";
     }
 
-    private void EmitAudit(string toolName, bool ok)
+    void EmitAudit(string toolName, bool ok)
     {
-        if (_options.AuditCallback is null)
+        if (options.AuditCallback is null)
             return;
 
         // Metadata-only audit entry: zero email bodies, subjects, recipients, or arguments.
-        _options.AuditCallback(new McpAuditEntry(
+        options.AuditCallback(new McpAuditEntry(
             Id: 0,
-            UserId: _options.AuditUserId,
-            TokenId: _options.AuditTokenId,
+            UserId: options.AuditUserId,
+            TokenId: options.AuditTokenId,
             ToolName: toolName,
             Ok: ok,
             ExecutedAt: DateTimeOffset.UtcNow));
     }
 
-    private async Task<(JsonObject Payload, bool IsError)> DispatchToolAsync(
+    async Task<(JsonObject Payload, bool IsError)> DispatchToolAsync(
         string name,
         JsonObject args,
         McpPolicy policy,
@@ -350,7 +347,7 @@ public sealed partial class MailienMcpServer
         }
     }
 
-    private async Task<(JsonObject? Result, int ErrorCode, string ErrorMessage)> DispatchResourceReadAsync(
+    async Task<(JsonObject? Result, int ErrorCode, string ErrorMessage)> DispatchResourceReadAsync(
         string uri,
         CancellationToken ct)
     {
@@ -372,7 +369,7 @@ public sealed partial class MailienMcpServer
 
         if (uri == "mailien://mailboxes")
         {
-            var (res, _) = await ToolListMailboxesAsync(new JsonObject(), ct).ConfigureAwait(false);
+            var (res, _) = await ToolListMailboxesAsync([], ct).ConfigureAwait(false);
             return (WrapJson(res), 0, string.Empty);
         }
 
@@ -384,10 +381,10 @@ public sealed partial class MailienMcpServer
                 ["limit"] = 20
             }, ct).ConfigureAwait(false);
 
-            var allInbox = await _options.LocalStore.ListThreadsAsync(label: "inbox", limit: 1000, ct: ct).ConfigureAwait(false);
-            var unreadInbox = allInbox.Count(t => t.UnreadCount > 0);
-            var allStarred = allInbox.Count(t => t.IsStarred && t.UnreadCount > 0);
-            var drafts = await _options.LocalStore.ListDraftsAsync(ct: ct).ConfigureAwait(false);
+            var allInbox = await options.LocalStore.ListThreadsAsync(label: "inbox", limit: 1000, ct: ct).ConfigureAwait(false);
+            int unreadInbox = allInbox.Count(t => t.UnreadCount > 0);
+            int allStarred = allInbox.Count(t => t.IsStarred && t.UnreadCount > 0);
+            var drafts = await options.LocalStore.ListDraftsAsync(ct: ct).ConfigureAwait(false);
 
             var summary = new JsonObject
             {
@@ -404,7 +401,7 @@ public sealed partial class MailienMcpServer
 
         if (uri.StartsWith("mailien://thread/", StringComparison.Ordinal))
         {
-            var threadId = Uri.UnescapeDataString(uri["mailien://thread/".Length..]);
+            string threadId = Uri.UnescapeDataString(uri["mailien://thread/".Length..]);
             var (res, isErr) = await ToolGetThreadAsync(new JsonObject { ["thread_id"] = threadId }, ct).ConfigureAwait(false);
             if (isErr)
                 return (null, -32002, GetString(res, "error", "Thread not found."));
@@ -413,7 +410,7 @@ public sealed partial class MailienMcpServer
 
         if (uri.StartsWith("mailien://message/", StringComparison.Ordinal))
         {
-            var msgId = Uri.UnescapeDataString(uri["mailien://message/".Length..]);
+            string msgId = Uri.UnescapeDataString(uri["mailien://message/".Length..]);
             var (res, isErr) = await ToolGetMessageAsync(new JsonObject { ["message_id"] = msgId }, ct).ConfigureAwait(false);
             if (isErr)
                 return (null, -32002, GetString(res, "error", "Message not found."));
@@ -422,7 +419,7 @@ public sealed partial class MailienMcpServer
 
         if (uri.StartsWith("mailien://exports/", StringComparison.Ordinal))
         {
-            var exportId = Uri.UnescapeDataString(uri["mailien://exports/".Length..]);
+            string exportId = Uri.UnescapeDataString(uri["mailien://exports/".Length..]);
             var (res, errCode, errMsg) = await ReadDynamicResourceAsync(exportId, ct).ConfigureAwait(false);
             if (errCode != 0)
                 return (null, errCode, errMsg);
@@ -432,7 +429,7 @@ public sealed partial class MailienMcpServer
         return (null, -32002, $"Resource not found: {uri}");
     }
 
-    private async Task<(JsonObject? Result, int ErrorCode, string ErrorMessage)> DispatchPromptGetAsync(
+    async Task<(JsonObject? Result, int ErrorCode, string ErrorMessage)> DispatchPromptGetAsync(
         string name,
         JsonObject args,
         CancellationToken ct)
@@ -449,8 +446,8 @@ public sealed partial class MailienMcpServer
 
         if (name == "triage_inbox")
         {
-            var acc = GetString(args, "account_id").Trim();
-            var focus = string.IsNullOrEmpty(acc) ? "all accounts" : $"account {acc}";
+            string acc = GetString(args, "account_id").Trim();
+            string focus = string.IsNullOrEmpty(acc) ? "all accounts" : $"account {acc}";
             return (new JsonObject
             {
                 ["description"] = "Triage unread inbox emails",
@@ -463,12 +460,12 @@ public sealed partial class MailienMcpServer
 
         if (name == "draft_reply")
         {
-            var tid = GetString(args, "thread_id").Trim();
+            string tid = GetString(args, "thread_id").Trim();
             if (string.IsNullOrEmpty(tid))
                 return (null, -32602, "Missing required prompt argument 'thread_id'.");
 
-            var intent = GetString(args, "intent").Trim();
-            var intentClause = string.IsNullOrEmpty(intent)
+            string intent = GetString(args, "intent").Trim();
+            string intentClause = string.IsNullOrEmpty(intent)
                 ? "Draft an appropriate, clear, concise reply."
                 : $"Reply intent: {intent}";
 
@@ -482,7 +479,7 @@ public sealed partial class MailienMcpServer
 
         if (name == "daily_briefing")
         {
-            var today = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd");
+            string today = DateTimeOffset.UtcNow.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
             return (new JsonObject
             {
                 ["description"] = "Daily schedule and unread email briefing",
@@ -495,23 +492,23 @@ public sealed partial class MailienMcpServer
         return await GetDynamicPromptAsync(name, args, ct).ConfigureAwait(false);
     }
 
-    private IMailProvider? ResolveMailProvider(string accountId) =>
-        _options.MailProviderResolver?.Invoke(accountId) ?? _options.MailProvider;
+    IMailProvider? ResolveMailProvider(string accountId) =>
+        options.MailProviderResolver?.Invoke(accountId) ?? options.MailProvider;
 
-    private async Task<(AccountRecord? Account, IdentityRecord? Identity, string? Error)> ResolveIdentityAsync(
+    async Task<(AccountRecord? Account, IdentityRecord? Identity, string? Error)> ResolveIdentityAsync(
         string accountId,
         string identityId,
         string fromEmail,
         CancellationToken ct)
     {
-        var accounts = await _options.LocalStore.GetAccountsAsync(ct).ConfigureAwait(false);
+        var accounts = await options.LocalStore.GetAccountsAsync(ct).ConfigureAwait(false);
         if (accounts.Count == 0)
             return (null, null, "No email accounts are configured.");
 
         var allIdentities = new List<IdentityRecord>();
         foreach (var acc in accounts)
         {
-            var ids = await _options.LocalStore.GetIdentitiesAsync(acc.Id, ct).ConfigureAwait(false);
+            var ids = await options.LocalStore.GetIdentitiesAsync(acc.Id, ct).ConfigureAwait(false);
             allIdentities.AddRange(ids);
         }
 
@@ -528,7 +525,7 @@ public sealed partial class MailienMcpServer
 
         if (!string.IsNullOrWhiteSpace(fromEmail))
         {
-            var wanted = fromEmail.Trim();
+            string wanted = fromEmail.Trim();
             var match = allIdentities.FirstOrDefault(i =>
                 string.Equals(i.Email, wanted, StringComparison.OrdinalIgnoreCase) &&
                 (string.IsNullOrWhiteSpace(accountId) || i.AccountId == accountId.Trim()));

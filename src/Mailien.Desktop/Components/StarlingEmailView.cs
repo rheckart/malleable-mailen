@@ -3,7 +3,6 @@ using System.Threading;
 using System.Threading.Tasks;
 using AwAUI;
 using AwAUI.Graphics;
-using AwAUI.Shadcn;
 using AwAUI.UI;
 using Mailien.Intelligence;
 using Microsoft.Extensions.DependencyInjection;
@@ -22,10 +21,7 @@ public sealed record StarlingRenderedDocument(
     int CssWidth,
     int CssHeight) : IDisposable
 {
-    public void Dispose()
-    {
-        Page.Dispose();
-    }
+    public void Dispose() => Page.Dispose();
 }
 
 /// <summary>
@@ -34,23 +30,23 @@ public sealed record StarlingRenderedDocument(
 /// </summary>
 public sealed class StarlingEmailRenderer : IDisposable
 {
-    private readonly StarlingEngine _engine;
-    private readonly ServiceProvider? _ownedProvider;
-    private readonly SemaphoreSlim _concurrency = new(2, 2);
+    readonly StarlingEngine engine;
+    readonly ServiceProvider? ownedProvider;
+    readonly SemaphoreSlim concurrency = new(2, 2);
 
     public StarlingEmailRenderer(StarlingEngine? engine = null)
     {
         if (engine is not null)
         {
-            _engine = engine;
+            this.engine = engine;
         }
         else
         {
             var services = new ServiceCollection();
-            services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
-            services.AddStarlingEngine();
-            _ownedProvider = services.BuildServiceProvider();
-            _engine = _ownedProvider.GetRequiredService<StarlingEngine>();
+            _ = services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+            _ = services.AddStarlingEngine();
+            ownedProvider = services.BuildServiceProvider();
+            this.engine = ownedProvider.GetRequiredService<StarlingEngine>();
         }
     }
 
@@ -64,22 +60,22 @@ public sealed class StarlingEmailRenderer : IDisposable
         if (string.IsNullOrWhiteSpace(rawOrSanitizedHtml))
             return (null, "Empty HTML document.");
 
-        var docHtml = rawOrSanitizedHtml.Contains("http-equiv=\"Content-Security-Policy\"", StringComparison.OrdinalIgnoreCase)
+        string docHtml = rawOrSanitizedHtml.Contains("http-equiv=\"Content-Security-Policy\"", StringComparison.OrdinalIgnoreCase)
             ? rawOrSanitizedHtml
             : HtmlEmailSanitizer.SanitizeForWebEngine(rawOrSanitizedHtml, allowRemoteImages).Html;
 
         if (string.IsNullOrWhiteSpace(docHtml))
             return (null, "Sanitized HTML document is empty.");
 
-        var dataUrl = $"data:text/html;charset=utf-8,{Uri.EscapeDataString(docHtml)}";
-        var width = Math.Clamp(viewportWidth, 360, 1200);
+        string dataUrl = $"data:text/html;charset=utf-8,{Uri.EscapeDataString(docHtml)}";
+        int width = Math.Clamp(viewportWidth, 360, 1200);
         var opts = new StarlingRenderOptions(new ViewportSize(width, 900), 16f)
         {
             PreferredColorScheme = paperSurface ? ColorScheme.Light : ColorScheme.Dark,
             DeviceScaleFactor = 1.0
         };
 
-        await _concurrency.WaitAsync(ct).ConfigureAwait(false);
+        await concurrency.WaitAsync(ct).ConfigureAwait(false);
         try
         {
             return await Task.Run(async () =>
@@ -87,7 +83,7 @@ public sealed class StarlingEmailRenderer : IDisposable
                 LaidOutPage? page = null;
                 try
                 {
-                    var layoutResult = await _engine.LayoutPageAsync(dataUrl, opts, ct).ConfigureAwait(false);
+                    var layoutResult = await engine.LayoutPageAsync(dataUrl, opts, ct).ConfigureAwait(false);
                     if (!layoutResult.IsOk)
                         return (null, layoutResult.Error?.ToString() ?? "Starling layout failed.");
 
@@ -95,11 +91,11 @@ public sealed class StarlingEmailRenderer : IDisposable
                     if (page is null)
                         return (null, "Starling returned an empty page.");
 
-                    var measured = Math.Max(page.DocumentHeight, page.Root.Frame.Height);
-                    var fullHeight = (int)Math.Ceiling(Math.Clamp(measured + 16.0, 120.0, 8192.0));
+                    double measured = Math.Max(page.DocumentHeight, page.Root.Frame.Height);
+                    int fullHeight = (int)Math.Ceiling(Math.Clamp(measured + 16.0, 120.0, 8192.0));
                     if (fullHeight != opts.Viewport.Height)
                     {
-                        var relaid = _engine.RelayoutPage(page, opts with { Viewport = new ViewportSize(width, fullHeight) });
+                        var relaid = engine.RelayoutPage(page, opts with { Viewport = new ViewportSize(width, fullHeight) });
                         if (!ReferenceEquals(relaid, page))
                         {
                             page.Dispose();
@@ -107,7 +103,7 @@ public sealed class StarlingEmailRenderer : IDisposable
                         }
                     }
 
-                    using var rendered = _engine.RenderViewport(page, 1f, null);
+                    using var rendered = engine.RenderViewport(page, 1f, null);
                     if (rendered.Width <= 0 || rendered.Height <= 0 || rendered.Rgba.Length == 0)
                     {
                         page.Dispose();
@@ -139,33 +135,33 @@ public sealed class StarlingEmailRenderer : IDisposable
         }
         finally
         {
-            _concurrency.Release();
+            _ = concurrency.Release();
         }
     }
 
     public static string? HitTestLinkHref(LaidOutPage page, double docX, double docY)
     {
         var hit = BoxHitTester.HitTest(page.Root, docX, docY);
-        var href = hit.LinkAnchor?.GetAttribute("href");
+        string? href = hit.LinkAnchor?.GetAttribute("href");
         return string.IsNullOrWhiteSpace(href) ? null : href;
     }
 
     public void Dispose()
     {
-        _concurrency.Dispose();
-        _ownedProvider?.Dispose();
+        concurrency.Dispose();
+        ownedProvider?.Dispose();
     }
 }
 
 public sealed class StarlingEmailView : Component
 {
-    private StarlingRenderedDocument? _rendered;
-    private CancellationTokenSource? _cts;
-    private int _generation;
-    private bool _loading;
-    private bool _unmounted;
-    private string? _error;
-    private string? _hoveredHref;
+    StarlingRenderedDocument? rendered;
+    CancellationTokenSource? cts;
+    int generation;
+    bool loading;
+    bool unmounted;
+    string? error;
+    string? hoveredHref;
 
     public string Html { get; set; } = string.Empty;
     public string FallbackNativeHtml { get; set; } = string.Empty;
@@ -175,33 +171,26 @@ public sealed class StarlingEmailView : Component
     public EmailImageLoader? FallbackImageLoader { get; set; }
     public Action<string>? OnOpenLink { get; set; }
 
-    protected override void OnMount()
-    {
-        StartRender();
-    }
+    protected override void OnMount() => StartRender();
 
     protected override void OnUnmount()
     {
-        _unmounted = true;
+        unmounted = true;
         CancelAndDisposeRender();
     }
 
-    protected override bool PropsEqual(Component other)
-    {
-        if (other is not StarlingEmailView o)
-            return false;
-        return string.Equals(Html, o.Html, StringComparison.Ordinal)
-               && AllowRemoteImages == o.AllowRemoteImages
-               && PaperSurface == o.PaperSurface
-               && ReferenceEquals(Renderer, o.Renderer);
-    }
+    protected override bool PropsEqual(Component other) => other is StarlingEmailView o
+            && string.Equals(Html, o.Html, StringComparison.Ordinal)
+            && AllowRemoteImages == o.AllowRemoteImages
+            && PaperSurface == o.PaperSurface
+            && ReferenceEquals(Renderer, o.Renderer);
 
     protected override void AdoptProps(Component other)
     {
         if (other is not StarlingEmailView o)
             return;
 
-        var needsRender = !string.Equals(Html, o.Html, StringComparison.Ordinal)
+        bool needsRender = !string.Equals(Html, o.Html, StringComparison.Ordinal)
                           || AllowRemoteImages != o.AllowRemoteImages
                           || PaperSurface != o.PaperSurface
                           || !ReferenceEquals(Renderer, o.Renderer);
@@ -218,31 +207,31 @@ public sealed class StarlingEmailView : Component
             StartRender();
     }
 
-    private void StartRender()
+    void StartRender()
     {
         CancelPending();
         var renderer = Renderer;
         if (renderer is null)
         {
-            _error = "Starling renderer is not configured.";
-            _loading = false;
+            error = "Starling renderer is not configured.";
+            loading = false;
             return;
         }
 
-        var html = Html;
-        var allowImages = AllowRemoteImages;
-        var paper = PaperSurface;
+        string html = Html;
+        bool allowImages = AllowRemoteImages;
+        bool paper = PaperSurface;
         var cts = new CancellationTokenSource();
-        _cts = cts;
-        var gen = ++_generation;
-        _loading = true;
-        _error = null;
-        _hoveredHref = null;
+        this.cts = cts;
+        int gen = ++generation;
+        loading = true;
+        error = null;
+        hoveredHref = null;
 
         _ = RenderCoreAsync(renderer, html, allowImages, paper, gen, cts);
     }
 
-    private async Task RenderCoreAsync(
+    async Task RenderCoreAsync(
         StarlingEmailRenderer renderer,
         string html,
         bool allowImages,
@@ -255,16 +244,16 @@ public sealed class StarlingEmailView : Component
             var (doc, error) = await renderer.RenderAsync(html, allowImages, paper, 720, cts.Token).ConfigureAwait(false);
             MailienAwAuiHost.PostToUi(Root, () =>
             {
-                if (_unmounted || gen != _generation || cts.IsCancellationRequested)
+                if (unmounted || gen != generation || cts.IsCancellationRequested)
                 {
                     doc?.Dispose();
                     return;
                 }
 
-                _rendered?.Dispose();
-                _rendered = doc;
-                _error = error;
-                _loading = false;
+                rendered?.Dispose();
+                rendered = doc;
+                this.error = error;
+                loading = false;
                 Invalidate();
             });
         }
@@ -276,42 +265,42 @@ public sealed class StarlingEmailView : Component
         {
             MailienAwAuiHost.PostToUi(Root, () =>
             {
-                if (_unmounted || gen != _generation)
+                if (unmounted || gen != generation)
                     return;
 
-                _error = ex.Message;
-                _loading = false;
+                this.error = ex.Message;
+                loading = false;
                 Invalidate();
             });
         }
     }
 
-    private void CancelPending()
+    void CancelPending()
     {
-        if (_cts is { } old)
+        if (cts is { } old)
         {
-            _cts = null;
+            cts = null;
             old.Cancel();
             old.Dispose();
         }
     }
 
-    private void CancelAndDisposeRender()
+    void CancelAndDisposeRender()
     {
         CancelPending();
-        _rendered?.Dispose();
-        _rendered = null;
+        rendered?.Dispose();
+        rendered = null;
     }
 
     protected override Node Build()
     {
-        if (_error is not null)
+        if (error is not null)
         {
             return new Div
             {
                 Class = "mln-aw-col",
-                Children = new NodeList([
-                    UiHelpers.Label($"Starling fallback: {_error}", "mln-aw-muted"),
+                Children = [with([
+                    UiHelpers.Label($"Starling fallback: {error}", "mln-aw-muted"),
                     new HtmlEmailView
                     {
                         Html = !string.IsNullOrWhiteSpace(FallbackNativeHtml) ? FallbackNativeHtml : Html,
@@ -319,28 +308,28 @@ public sealed class StarlingEmailView : Component
                         ImageLoader = FallbackImageLoader,
                         OnOpenLink = OnOpenLink
                     }
-                ])
+                ])]
             };
         }
 
-        var surfaceClass = PaperSurface ? "mln-aw-starling-surface" : "mln-aw-starling-surface dark";
-        if (_rendered is null)
+        string surfaceClass = PaperSurface ? "mln-aw-starling-surface" : "mln-aw-starling-surface dark";
+        if (rendered is null)
         {
             return new Div
             {
                 Class = surfaceClass,
-                Children = new NodeList([
+                Children = [with([
                     new Div
                     {
                         Class = "mln-aw-empty",
-                        Children = new NodeList([new UIText(_loading ? "Rendering with Starling..." : "Preparing email view...")])
+                        Children = [with([new UIText(loading ? "Rendering with Starling..." : "Preparing email view...")])]
                     }
-                ])
+                ])]
             };
         }
 
-        var doc = _rendered;
-        var hasHoveredLink = !string.IsNullOrWhiteSpace(_hoveredHref);
+        var doc = rendered;
+        bool hasHoveredLink = !string.IsNullOrWhiteSpace(hoveredHref);
         var img = new Image
         {
             Source = doc.ImageSource,
@@ -352,64 +341,61 @@ public sealed class StarlingEmailView : Component
             OnPointerLeave = _ => ClearHoveredHref()
         };
 
-        if (string.IsNullOrWhiteSpace(_hoveredHref))
-        {
-            return new Div
+        return string.IsNullOrWhiteSpace(hoveredHref)
+            ? new Div
             {
                 Class = surfaceClass,
-                Children = new NodeList([img])
-            };
-        }
-
-        return new Div
+                Children = [with([img])]
+            }
+            : new Div
         {
             Class = surfaceClass,
-            Children = new NodeList([
+            Children = [with([
                 img,
                 new Div
                 {
                     Class = "mln-aw-starling-statusbar",
-                    Children = new NodeList([new UIText(_hoveredHref)])
+                    Children = [with([new UIText(hoveredHref)])]
                 }
-            ])
+            ])]
         };
     }
 
-    private void HandleClick(PointerEvent e)
+    void HandleClick(PointerEvent e)
     {
-        if (TryHitTestHref(e, out var href) && !string.IsNullOrWhiteSpace(href))
+        if (TryHitTestHref(e, out string? href) && !string.IsNullOrWhiteSpace(href))
             OnOpenLink?.Invoke(href);
     }
 
-    private void HandlePointerMove(PointerEvent e)
+    void HandlePointerMove(PointerEvent e)
     {
-        TryHitTestHref(e, out var href);
-        if (!string.Equals(_hoveredHref, href, StringComparison.Ordinal))
+        _ = TryHitTestHref(e, out string? href);
+        if (!string.Equals(hoveredHref, href, StringComparison.Ordinal))
         {
-            _hoveredHref = href;
+            hoveredHref = href;
             Invalidate();
         }
     }
 
-    private void ClearHoveredHref()
+    void ClearHoveredHref()
     {
-        if (_hoveredHref is not null)
+        if (hoveredHref is not null)
         {
-            _hoveredHref = null;
+            hoveredHref = null;
             Invalidate();
         }
     }
 
-    private bool TryHitTestHref(PointerEvent e, out string? href)
+    bool TryHitTestHref(PointerEvent e, out string? href)
     {
         href = null;
-        var doc = _rendered;
+        var doc = rendered;
         var rect = e.CurrentTarget?.BoundingRect ?? default;
         if (doc is null || rect.Width <= 0 || rect.Height <= 0)
             return false;
 
-        var docX = (e.Position.X - rect.X) * (doc.CssWidth / rect.Width);
-        var docY = (e.Position.Y - rect.Y) * (doc.CssHeight / rect.Height);
+        float docX = (e.Position.X - rect.X) * (doc.CssWidth / rect.Width);
+        float docY = (e.Position.Y - rect.Y) * (doc.CssHeight / rect.Height);
         href = StarlingEmailRenderer.HitTestLinkHref(doc.Page, docX, docY);
         return true;
     }

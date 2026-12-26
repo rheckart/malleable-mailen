@@ -8,8 +8,9 @@ public sealed record UserLabelOption(string Id, string Name);
 /// </summary>
 public static class UserLabelResolver
 {
-    private static readonly HashSet<string> SystemRolesAndLabels = new(StringComparer.OrdinalIgnoreCase)
-    {
+    static readonly HashSet<string> SystemRolesAndLabels =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "inbox",
         "sent",
         "draft",
@@ -38,24 +39,19 @@ public static class UserLabelResolver
         "\\important",
         "\\all",
         "\\flagged"
-    };
+    ];
 
     public static bool IsSystemOrCategoryLabel(string? label)
     {
         if (string.IsNullOrWhiteSpace(label))
             return true;
 
-        var trimmed = label.Trim();
+        string trimmed = label.Trim();
         if (SystemRolesAndLabels.Contains(trimmed))
             return true;
 
-        if (trimmed.StartsWith("CATEGORY_", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("category:", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        return false;
+        return trimmed.StartsWith("CATEGORY_", StringComparison.OrdinalIgnoreCase) ||
+            trimmed.StartsWith("category:", StringComparison.OrdinalIgnoreCase);
     }
 
     public static bool IsUserLabel(string? label) => !IsSystemOrCategoryLabel(label);
@@ -65,7 +61,7 @@ public static class UserLabelResolver
         if (labels is null)
             return false;
 
-        foreach (var label in labels)
+        foreach (string label in labels)
         {
             if (IsUserLabel(label))
                 return true;
@@ -79,7 +75,7 @@ public static class UserLabelResolver
         if (labels is null)
             return false;
 
-        foreach (var label in labels)
+        foreach (string? label in labels)
         {
             if (string.Equals(label?.Trim(), "inbox", StringComparison.OrdinalIgnoreCase) ||
                 string.Equals(label?.Trim(), "\\inbox", StringComparison.OrdinalIgnoreCase))
@@ -103,11 +99,11 @@ public static class UserLabelResolver
 
         var segments = new List<string>();
         var visited = new HashSet<string>(StringComparer.Ordinal);
-        MailboxRecord? current = mailbox;
+        var current = mailbox;
 
         while (current is not null && visited.Add(current.Id))
         {
-            var seg = string.IsNullOrWhiteSpace(current.Name) ? current.Id : current.Name.Trim();
+            string seg = string.IsNullOrWhiteSpace(current.Name) ? current.Id : current.Name.Trim();
             segments.Add(seg);
             if (string.IsNullOrWhiteSpace(current.ParentId) ||
                 !mailboxesById.TryGetValue(current.ParentId, out var parent))
@@ -145,7 +141,7 @@ public static class UserLabelResolver
             if (!string.IsNullOrWhiteSpace(mb.Role))
                 continue;
 
-            var fullPath = BuildMailboxPath(mb, byId);
+            string fullPath = BuildMailboxPath(mb, byId);
             if (IsSystemOrCategoryLabel(fullPath) || IsSystemOrCategoryLabel(mb.Id))
                 continue;
 
@@ -168,13 +164,13 @@ public static class UserLabelResolver
         if (mailboxes is null || mailboxes.Count == 0 || string.IsNullOrWhiteSpace(labelNameOrId))
             return null;
 
-        var needle = labelNameOrId.Trim();
+        string needle = labelNameOrId.Trim();
         var byId = mailboxes
             .Where(m => !string.IsNullOrWhiteSpace(m.Id))
             .GroupBy(m => m.Id, StringComparer.Ordinal)
             .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
 
-        IEnumerable<MailboxRecord> candidates = userLabelsOnly
+        var candidates = userLabelsOnly
             ? mailboxes.Where(m => string.IsNullOrWhiteSpace(m.Role) && !IsSystemOrCategoryLabel(m.Id))
             : mailboxes;
 
@@ -183,7 +179,7 @@ public static class UserLabelResolver
         {
             if (string.Equals(mb.Id, needle, StringComparison.Ordinal))
             {
-                var path = string.IsNullOrWhiteSpace(mb.Role) ? BuildMailboxPath(mb, byId) : mb.Role!;
+                string path = string.IsNullOrWhiteSpace(mb.Role) ? BuildMailboxPath(mb, byId) : mb.Role;
                 if (!userLabelsOnly || IsUserLabel(path))
                     return new UserLabelOption(mb.Id, path);
             }
@@ -192,7 +188,7 @@ public static class UserLabelResolver
         // 2. Full hierarchical path match (case-insensitive)
         foreach (var mb in candidates)
         {
-            var path = string.IsNullOrWhiteSpace(mb.Role) ? BuildMailboxPath(mb, byId) : mb.Role!;
+            string path = string.IsNullOrWhiteSpace(mb.Role) ? BuildMailboxPath(mb, byId) : mb.Role;
             if (string.Equals(path, needle, StringComparison.OrdinalIgnoreCase))
             {
                 if (!userLabelsOnly || IsUserLabel(path))
@@ -205,7 +201,7 @@ public static class UserLabelResolver
         {
             if (string.Equals(mb.Name?.Trim(), needle, StringComparison.OrdinalIgnoreCase))
             {
-                var path = string.IsNullOrWhiteSpace(mb.Role) ? BuildMailboxPath(mb, byId) : mb.Role!;
+                string path = string.IsNullOrWhiteSpace(mb.Role) ? BuildMailboxPath(mb, byId) : mb.Role;
                 if (!userLabelsOnly || IsUserLabel(path))
                     return new UserLabelOption(mb.Id, path);
             }

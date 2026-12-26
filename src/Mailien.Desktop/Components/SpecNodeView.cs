@@ -1,7 +1,6 @@
 using System;
 using System.Collections.Generic;
 using System.Globalization;
-using System.Linq;
 using AwAUI.Shadcn;
 using AwAUI.UI;
 using Mailien.Specs;
@@ -11,7 +10,7 @@ namespace Mailien.Desktop.Components;
 
 public sealed class SpecNodeView : Component
 {
-    private string _activeTab = "0";
+    string activeTab = "0";
 
     public LayoutNode? Node { get; set; }
 
@@ -23,7 +22,7 @@ public sealed class SpecNodeView : Component
         if (other is SpecNodeView o && !ReferenceEquals(Node, o.Node))
         {
             Node = o.Node;
-            _activeTab = "0";
+            activeTab = "0";
         }
     }
 
@@ -33,27 +32,24 @@ public sealed class SpecNodeView : Component
         if (node is null)
             return UiHelpers.Box();
 
-        if (node.Children.Count > 0)
-        {
-            return (node.Type ?? "split").ToLowerInvariant() switch
+        return node.Children.Count > 0
+            ? (node.Type ?? "split").ToLowerInvariant() switch
             {
                 "grid" => BuildContainer("mln-aw-grid", node.Children),
                 "stack" => BuildContainer("mln-aw-split-v", node.Children),
                 "tabs" => BuildTabs(node.Children),
                 _ => BuildContainer(string.Equals(node.Direction, "vertical", StringComparison.OrdinalIgnoreCase) ? "mln-aw-split-v" : "mln-aw-split-h", node.Children)
-            };
-        }
-
-        return RenderWidget(node.Component, node.Props);
+            }
+            : RenderWidget(node.Component, node.Props);
     }
 
-    private Node BuildContainer(string className, IReadOnlyList<LayoutNode> children)
+    static Div BuildContainer(string className, List<LayoutNode> children)
     {
         var items = new List<Node>(children.Count);
         for (int i = 0; i < children.Count; i++)
         {
             var child = children[i];
-            var ratio = child.Ratio is { } r && r > 0 ? r : 1.0;
+            double ratio = child.Ratio is { } r && r > 0 ? r : 1.0;
             var slot = new Div
             {
                 Key = $"{i}:{child.Component ?? child.Type}:{child.Props.Count}",
@@ -66,33 +62,33 @@ public sealed class SpecNodeView : Component
         return UiHelpers.Box(className, items);
     }
 
-    private Node BuildTabs(IReadOnlyList<LayoutNode> children)
+    Tabs BuildTabs(List<LayoutNode> children)
     {
         var triggers = new List<Node>(children.Count);
         var contents = new List<Node>(children.Count);
         for (int i = 0; i < children.Count; i++)
         {
-            var key = i.ToString(CultureInfo.InvariantCulture);
+            string key = i.ToString(CultureInfo.InvariantCulture);
             var child = children[i];
-            var title = child.Component ?? $"Tab {i + 1}";
+            string title = child.Component ?? $"Tab {i + 1}";
             triggers.Add(new TabsTrigger { Value = key, Children = [new UIText(title)] });
             contents.Add(new TabsContent { Value = key, Children = [new SpecNodeView { Node = child }] });
         }
 
         return new Tabs
         {
-            Value = _activeTab,
-            ValueChanged = v => { if (!string.IsNullOrEmpty(v)) { _activeTab = v; Invalidate(); } },
+            Value = activeTab,
+            ValueChanged = v => { if (!string.IsNullOrEmpty(v)) { activeTab = v; Invalidate(); } },
             Class = "flex flex-col flex-1 min-h-0",
             Children =
             [
-                new TabsList { Children = new NodeList(triggers) },
-                new Fragment(new NodeList(contents))
+                new TabsList { Children = [.. triggers] },
+                new Fragment([.. contents])
             ]
         };
     }
 
-    private static Node RenderWidget(string? componentName, Dictionary<string, object?> props)
+    static Node RenderWidget(string? componentName, Dictionary<string, object?> props)
     {
         IReadOnlyDictionary<string, object?> p = props;
         return componentName switch

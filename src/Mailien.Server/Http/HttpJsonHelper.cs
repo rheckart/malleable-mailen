@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -25,7 +26,7 @@ public static class HttpJsonHelper
     };
 
     public static Guid? GetUserId(HttpContext ctx) =>
-        ctx.Items.TryGetValue(UserIdItemKey, out var value) && value is Guid id && id != Guid.Empty
+        ctx.Items.TryGetValue(UserIdItemKey, out object? value) && value is Guid id && id != Guid.Empty
             ? id
             : null;
 
@@ -37,7 +38,7 @@ public static class HttpJsonHelper
         int retryAfterSec = 0)
     {
         if (retryAfterSec > 0)
-            ctx.Response.Headers["Retry-After"] = retryAfterSec.ToString();
+            ctx.Response.Headers.RetryAfter = retryAfterSec.ToString(CultureInfo.InvariantCulture);
 
         ctx.Response.StatusCode = statusCode;
         ctx.Response.ContentType = "application/json; charset=utf-8";
@@ -61,7 +62,7 @@ public static class HttpJsonHelper
             return (false, true, []);
 
         using var ms = new MemoryStream();
-        var buffer = new byte[8192];
+        byte[] buffer = new byte[8192];
         int read;
         while ((read = await req.Body.ReadAsync(buffer, ct)) > 0)
         {
@@ -98,16 +99,16 @@ public static class HttpJsonHelper
     {
         if (ctx.Request.Headers.TryGetValue("X-Real-IP", out var xri))
         {
-            var cand = xri.ToString().Trim();
+            string cand = xri.ToString().Trim();
             if (IPAddress.TryParse(cand, out var ip))
                 return ip.ToString();
         }
 
         if (ctx.Request.Headers.TryGetValue("X-Forwarded-For", out var xff))
         {
-            foreach (var part in xff.ToString().Split(','))
+            foreach (string part in xff.ToString().Split(','))
             {
-                var cand = part.Trim();
+                string cand = part.Trim();
                 if (IPAddress.TryParse(cand, out var ip))
                     return ip.ToString();
             }

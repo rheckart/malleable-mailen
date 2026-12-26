@@ -10,76 +10,71 @@ namespace Mailien.Desktop.Components;
 
 public partial class MailienShell : Component
 {
-    private MailienAwAuiHost? _host;
-    private UiThreadSummary? _labelThread;
-    private bool _syncing;
-    private int _syncErrorCount;
-    private string? _firstSyncError;
-    private bool _errorStripDismissed;
-    private bool _notifiedInitialSyncErrors;
+    MailienAwAuiHost? host;
+    UiThreadSummary? labelThread;
+    bool syncing;
+    int syncErrorCount;
+    string? firstSyncError;
+    bool errorStripDismissed;
+    bool notifiedInitialSyncErrors;
 
-    private string SyncButtonLabel =>
-        _syncing
+    string SyncButtonLabel =>
+        syncing
             ? "Syncing..."
-            : _syncErrorCount > 0
-                ? $"Sync ({_syncErrorCount}!)"
+            : syncErrorCount > 0
+                ? $"Sync ({syncErrorCount}!)"
                 : "Sync";
 
-    private string ErrorStripMessage =>
-        string.IsNullOrWhiteSpace(_firstSyncError)
-            ? $"{_syncErrorCount} account(s) failed to sync."
-            : $"{_syncErrorCount} account(s) failed to sync — {_firstSyncError}";
+    string ErrorStripMessage =>
+        string.IsNullOrWhiteSpace(firstSyncError)
+            ? $"{syncErrorCount} account(s) failed to sync."
+            : $"{syncErrorCount} account(s) failed to sync — {firstSyncError}";
 
-    protected MailienAwAuiHost Host => _host ?? Use<MailienAwAuiHost>();
+    protected MailienAwAuiHost Host => host ?? Use<MailienAwAuiHost>();
 
     protected override void OnMount()
     {
-        _host = Use<MailienAwAuiHost>();
-        _host.State.Changed += OnStateChanged;
-        _host.State.DataChanged += OnDataChanged;
-        _host.LabelPromptRequested += OnLabelPromptRequested;
-        if (_host.DesktopBridge is not null)
-            _host.DesktopBridge.MailtoRequested += OnMailtoRequested;
-        UiHelpers.ApplyOmarchyTheme(Root, _host.State);
+        host = Use<MailienAwAuiHost>();
+        host.State.Changed += OnStateChanged;
+        host.State.DataChanged += OnDataChanged;
+        host.LabelPromptRequested += OnLabelPromptRequested;
+        host.DesktopBridge?.MailtoRequested += OnMailtoRequested;
+        UiHelpers.ApplyOmarchyTheme(Root, host.State);
         _ = RefreshSyncErrorsAsync(notifyOnInitialErrors: true);
-        if (!_host.Options.Demo && _host.SyncEngine is not null && _host.TryClaimStartupSync())
+        if (!host.Options.Demo && host.SyncEngine is not null && host.TryClaimStartupSync())
             SyncAll();
     }
 
     protected override void OnUnmount()
     {
-        if (_host is not null)
+        if (host is not null)
         {
-            _host.State.Changed -= OnStateChanged;
-            _host.State.DataChanged -= OnDataChanged;
-            _host.LabelPromptRequested -= OnLabelPromptRequested;
-            if (_host.DesktopBridge is not null)
-                _host.DesktopBridge.MailtoRequested -= OnMailtoRequested;
+            host.State.Changed -= OnStateChanged;
+            host.State.DataChanged -= OnDataChanged;
+            host.LabelPromptRequested -= OnLabelPromptRequested;
+            host.DesktopBridge?.MailtoRequested -= OnMailtoRequested;
         }
     }
 
-    private void OnMailtoRequested(string uri)
+    void OnMailtoRequested(string uri)
     {
         if (ComposeHtmlHelper.TryParseMailtoUri(uri, out var req) && req is not null)
         {
-            MailienAwAuiHost.PostToUi(Root, () => _host?.State.OpenCompose(req));
+            MailienAwAuiHost.PostToUi(Root, () => host?.State.OpenCompose(req));
         }
     }
 
-    private void OnDataChanged()
-    {
-        _ = RefreshSyncErrorsAsync(notifyOnInitialErrors: false);
-    }
+    void OnDataChanged() => _ = RefreshSyncErrorsAsync(notifyOnInitialErrors: false);
 
-    private void DismissErrorStrip()
+    void DismissErrorStrip()
     {
-        _errorStripDismissed = true;
+        errorStripDismissed = true;
         Invalidate();
     }
 
-    private async Task RefreshSyncErrorsAsync(bool notifyOnInitialErrors)
+    async Task RefreshSyncErrorsAsync(bool notifyOnInitialErrors)
     {
-        var host = _host;
+        var host = this.host;
         if (host is null)
             return;
 
@@ -92,18 +87,18 @@ public partial class MailienShell : Component
 
             MailienAwAuiHost.PostToUi(Root, () =>
             {
-                var previousCount = _syncErrorCount;
-                _syncErrorCount = failing.Count;
-                _firstSyncError = failing.FirstOrDefault()?.LastError;
-                if (_syncErrorCount > previousCount)
-                    _errorStripDismissed = false;
+                int previousCount = syncErrorCount;
+                syncErrorCount = failing.Count;
+                firstSyncError = failing.FirstOrDefault()?.LastError;
+                if (syncErrorCount > previousCount)
+                    errorStripDismissed = false;
 
-                if (notifyOnInitialErrors && !_notifiedInitialSyncErrors && _syncErrorCount > 0)
+                if (notifyOnInitialErrors && !notifiedInitialSyncErrors && syncErrorCount > 0)
                 {
-                    _notifiedInitialSyncErrors = true;
-                    var desc = string.IsNullOrWhiteSpace(_firstSyncError)
-                        ? $"{_syncErrorCount} account(s) failed to sync."
-                        : $"{_syncErrorCount} account(s) failed to sync. {_firstSyncError}";
+                    notifiedInitialSyncErrors = true;
+                    string desc = string.IsNullOrWhiteSpace(firstSyncError)
+                        ? $"{syncErrorCount} account(s) failed to sync."
+                        : $"{syncErrorCount} account(s) failed to sync. {firstSyncError}";
                     host.ShowErrorToastWithLogsAction("Sync errors detected", desc);
                 }
 
@@ -116,56 +111,47 @@ public partial class MailienShell : Component
         }
     }
 
-    private void OnStateChanged()
-    {
-        MailienAwAuiHost.PostToUi(Root, () =>
-        {
-            if (_host is not null)
-                UiHelpers.ApplyOmarchyTheme(Root, _host.State);
-            Invalidate();
-        });
-    }
+    void OnStateChanged() => MailienAwAuiHost.PostToUi(Root, () =>
+                                  {
+                                      if (host is not null)
+                                          UiHelpers.ApplyOmarchyTheme(Root, host.State);
+                                      Invalidate();
+                                  });
 
-    private void OnLabelPromptRequested(UiThreadSummary thread)
-    {
-        MailienAwAuiHost.PostToUi(Root, () =>
-        {
-            _labelThread = thread;
-            Invalidate();
-        });
-    }
+    void OnLabelPromptRequested(UiThreadSummary thread) => MailienAwAuiHost.PostToUi(Root, () =>
+                                                                {
+                                                                    labelThread = thread;
+                                                                    Invalidate();
+                                                                });
 
-    private void CloseLabelPrompt()
+    void CloseLabelPrompt()
     {
-        _labelThread = null;
+        labelThread = null;
         Invalidate();
     }
 
-    private void CloseSculptor() => Host.State.ToggleSculptor(false);
+    void CloseSculptor() => Host.State.ToggleSculptor(false);
 
-    private void ToggleBreakpoint()
-    {
-        Host.State.SetBreakpoint(Host.State.IsMobile ? "desktop" : "mobile");
-    }
+    void ToggleBreakpoint() => Host.State.SetBreakpoint(Host.State.IsMobile ? "desktop" : "mobile");
 
-    private void SyncAll()
+    void SyncAll()
     {
-        if (_syncing)
+        if (syncing)
             return;
         _ = RunSyncAllAsync();
     }
 
-    private async Task RunSyncAllAsync()
+    async Task RunSyncAllAsync()
     {
-        _syncing = true;
+        syncing = true;
         Invalidate();
         try
         {
             var result = await Host.Settings.SyncAllAccountsDetailedAsync().ConfigureAwait(false);
             MailienAwAuiHost.PostToUi(Root, () =>
             {
-                _syncErrorCount = result.FailedAccounts;
-                _firstSyncError = result.FirstError;
+                syncErrorCount = result.FailedAccounts;
+                firstSyncError = result.FirstError;
                 Host.State.RaiseDataChanged();
                 if (result.Ok)
                 {
@@ -173,8 +159,8 @@ public partial class MailienShell : Component
                 }
                 else
                 {
-                    _errorStripDismissed = false;
-                    var desc = string.IsNullOrWhiteSpace(result.FirstError)
+                    errorStripDismissed = false;
+                    string desc = string.IsNullOrWhiteSpace(result.FirstError)
                         ? result.Summary
                         : $"{result.Summary} {result.FirstError}";
                     Host.ShowErrorToastWithLogsAction("Sync error", desc);
@@ -185,22 +171,22 @@ public partial class MailienShell : Component
         {
             MailienAwAuiHost.PostToUi(Root, () =>
             {
-                _errorStripDismissed = false;
+                errorStripDismissed = false;
                 Host.ShowErrorToastWithLogsAction("Sync failed", ex.Message);
             });
         }
         finally
         {
-            _syncing = false;
+            syncing = false;
             MailienAwAuiHost.PostToUi(Root, Invalidate);
         }
     }
 
-    private void HandleKeyDown(KeyEvent e)
+    void HandleKeyDown(KeyEvent e)
     {
         if (string.Equals(e.Key, "Escape", StringComparison.Ordinal))
         {
-            if (_labelThread is not null) { CloseLabelPrompt(); e.PreventDefault(); return; }
+            if (labelThread is not null) { CloseLabelPrompt(); e.PreventDefault(); return; }
             if (Host.State.IsSettingsOpen) { Host.State.ToggleSettings(false); e.PreventDefault(); return; }
             if (Host.State.InspectedLens is not null) { Host.State.CloseLensInspector(); e.PreventDefault(); return; }
             if (Host.State.IsComposeOpen) { Host.State.ToggleCompose(false); e.PreventDefault(); return; }
@@ -209,23 +195,23 @@ public partial class MailienShell : Component
             return;
         }
 
-        var isTextInput = e.Target is InputElement || Root?.FocusManager.FocusedElement is InputElement;
+        bool isTextInput = e.Target is InputElement || Root?.FocusManager.FocusedElement is InputElement;
         if (isTextInput)
             return;
 
-        var ctrl = (e.Modifiers & KeyModifiers.Control) != 0;
-        var shift = (e.Modifiers & KeyModifiers.Shift) != 0;
-        var alt = (e.Modifiers & KeyModifiers.Alt) != 0;
-        var meta = (e.Modifiers & KeyModifiers.Meta) != 0;
+        bool ctrl = (e.Modifiers & KeyModifiers.Control) != 0;
+        bool shift = (e.Modifiers & KeyModifiers.Shift) != 0;
+        bool alt = (e.Modifiers & KeyModifiers.Alt) != 0;
+        bool meta = (e.Modifiers & KeyModifiers.Meta) != 0;
 
-        var modalOpen = Host.State.IsSettingsOpen || Host.State.IsComposeOpen ||
+        bool modalOpen = Host.State.IsSettingsOpen || Host.State.IsComposeOpen ||
                         Host.State.IsPackPickerOpen || Host.State.IsSculptorOpen ||
                         Host.State.InspectedLens is not null ||
-                        _labelThread is not null;
+                        labelThread is not null;
         if (modalOpen && !ctrl && !meta)
             return;
 
-        var chord = KeymapService.NormalizeKeyChord(e.Key, ctrl, shift, alt, meta);
+        string chord = KeymapService.NormalizeKeyChord(e.Key, ctrl, shift, alt, meta);
         if (!string.IsNullOrWhiteSpace(chord))
             _ = Host.Keymaps.TryDispatchKeyAsync(chord);
     }

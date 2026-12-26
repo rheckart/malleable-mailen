@@ -8,7 +8,6 @@ using Mailien.Intelligence;
 using Mailien.Providers;
 using Mailien.Scripting;
 using Mailien.Scripting.Api;
-using Mailien.Specs;
 using Mailien.UI.Services;
 
 namespace Mailien.Desktop;
@@ -18,66 +17,57 @@ namespace Mailien.Desktop;
 /// <see cref="IQueryEngine"/>, <see cref="ISyncEngine"/>, <see cref="IScamShieldEngine"/>,
 /// AngleSharp-based <see cref="HtmlEmailSanitizer"/>, <see cref="LensRuntime"/>, and <see cref="DemoSeedProvider"/>.
 /// </summary>
-public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
+public sealed partial class LocalCoreUiDataAdapter(
+    LocalDbStore store,
+    IQueryEngine queryEngine,
+    ISyncEngine syncEngine,
+    IScamShieldEngine scamShield,
+    IHtmlEmailSanitizer sanitizer,
+    LensRuntime lensRuntime,
+    DesktopLaunchOptions options) : IMailienUiDataAdapter, IDisposable
 {
-    private readonly LocalDbStore _store;
-    private readonly IQueryEngine _queryEngine;
-    private readonly ISyncEngine _syncEngine;
-    private readonly IScamShieldEngine _scamShield;
-    private readonly IHtmlEmailSanitizer _sanitizer;
-    private readonly LensRuntime _lensRuntime;
-    private readonly DesktopLaunchOptions _options;
-    private readonly SemaphoreSlim _initGate = new(1, 1);
-    private bool _initialized;
+    readonly LocalDbStore store = store ?? throw new ArgumentNullException(nameof(store));
+    readonly IQueryEngine queryEngine = queryEngine ?? throw new ArgumentNullException(nameof(queryEngine));
+    readonly ISyncEngine syncEngine = syncEngine ?? throw new ArgumentNullException(nameof(syncEngine));
+    readonly IScamShieldEngine scamShield = scamShield ?? throw new ArgumentNullException(nameof(scamShield));
+    readonly IHtmlEmailSanitizer sanitizer = sanitizer ?? throw new ArgumentNullException(nameof(sanitizer));
+    readonly LensRuntime lensRuntime = lensRuntime ?? throw new ArgumentNullException(nameof(lensRuntime));
+    readonly DesktopLaunchOptions options = options ?? throw new ArgumentNullException(nameof(options));
+    readonly SemaphoreSlim initGate = new(1, 1);
+    bool initialized;
 
-    public LocalCoreUiDataAdapter(
-        LocalDbStore store,
-        IQueryEngine queryEngine,
-        ISyncEngine syncEngine,
-        IScamShieldEngine scamShield,
-        IHtmlEmailSanitizer sanitizer,
-        LensRuntime lensRuntime,
-        DesktopLaunchOptions options)
-    {
-        _store = store ?? throw new ArgumentNullException(nameof(store));
-        _queryEngine = queryEngine ?? throw new ArgumentNullException(nameof(queryEngine));
-        _syncEngine = syncEngine ?? throw new ArgumentNullException(nameof(syncEngine));
-        _scamShield = scamShield ?? throw new ArgumentNullException(nameof(scamShield));
-        _sanitizer = sanitizer ?? throw new ArgumentNullException(nameof(sanitizer));
-        _lensRuntime = lensRuntime ?? throw new ArgumentNullException(nameof(lensRuntime));
-        _options = options ?? throw new ArgumentNullException(nameof(options));
-    }
+    public void Dispose() => initGate.Dispose();
 
     public async Task EnsureInitializedAsync(CancellationToken ct = default)
     {
-        if (_initialized)
+        if (initialized)
             return;
 
-        await _initGate.WaitAsync(ct).ConfigureAwait(false);
+        await initGate.WaitAsync(ct).ConfigureAwait(false);
         try
         {
-            if (_initialized)
+            if (initialized)
                 return;
 
-            await _store.InitializeAsync(ct).ConfigureAwait(false);
-            if (_options.Demo)
+            await this.store.InitializeAsync(ct).ConfigureAwait(false);
+            if (this.options.Demo)
             {
-                var accounts = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
+                var accounts = await this.store.GetAccountsAsync(ct).ConfigureAwait(false);
                 if (accounts.Count == 0)
-                    await DemoSeedProvider.SeedAsync(_store, ct: ct).ConfigureAwait(false);
+                    _ = await DemoSeedProvider.SeedAsync(this.store, ct: ct).ConfigureAwait(false);
             }
-            _initialized = true;
+            initialized = true;
         }
         finally
         {
-            _initGate.Release();
+            _ = initGate.Release();
         }
     }
 
     public async Task<IReadOnlyList<UiScopeItem>> GetScopesAsync(CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var threads = await _store.ListThreadsAsync(limit: 500, ct: ct).ConfigureAwait(false);
+        var threads = await this.store.ListThreadsAsync(limit: 500, ct: ct).ConfigureAwait(false);
         int CountUnread(string label) => threads
             .Where(t => t.Labels.Contains(label, StringComparer.OrdinalIgnoreCase))
             .Sum(t => t.UnreadCount);
@@ -98,9 +88,9 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(l => l, StringComparer.OrdinalIgnoreCase);
 
-        foreach (var label in customLabels)
+        foreach (string? label in customLabels)
         {
-            var queryToken = label.Any(char.IsWhiteSpace)
+            string queryToken = label.Any(char.IsWhiteSpace)
                 ? $"label:\"{label.Replace("\"", "\\\"", StringComparison.Ordinal)}\""
                 : $"label:{label}";
             scopes.Add(new UiScopeItem($"lbl-{label.ToLowerInvariant()}", "Labels", label, queryToken, CountUnread(label), "tag"));
@@ -112,12 +102,12 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
     public async Task<IReadOnlyList<UiThreadSummary>> QueryThreadsAsync(string query, string? sort = null, CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var effectiveQuery = query ?? string.Empty;
+        string effectiveQuery = query ?? string.Empty;
         if (!string.IsNullOrWhiteSpace(sort) && !effectiveQuery.Contains("sort:", StringComparison.OrdinalIgnoreCase))
             effectiveQuery = $"{effectiveQuery} sort:{sort}".Trim();
 
-        var threads = await _queryEngine.QueryThreadsAsync(effectiveQuery, limit: 200, offset: 0, ct: ct).ConfigureAwait(false);
-        var contacts = await _store.GetContactsAsync(limit: 1000, ct: ct).ConfigureAwait(false);
+        var threads = await this.queryEngine.QueryThreadsAsync(effectiveQuery, limit: 200, offset: 0, ct: ct).ConfigureAwait(false);
+        var contacts = await this.store.GetContactsAsync(limit: 1000, ct: ct).ConfigureAwait(false);
         var contactEmails = new HashSet<string>(
             contacts.SelectMany(c => c.Emails).Select(e => e.Trim()),
             StringComparer.OrdinalIgnoreCase);
@@ -125,13 +115,13 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         var summaries = new List<UiThreadSummary>(threads.Count);
         foreach (var th in threads)
         {
-            var msgs = await _store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false);
+            var msgs = await this.store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false);
             var latest = msgs.OrderByDescending(m => m.Date).FirstOrDefault();
-            var senderName = latest?.From.Name ?? string.Empty;
-            var senderEmail = latest?.From.Email ?? string.Empty;
-            var hasUnsub = msgs.Any(m => m.HasListUnsubscribe);
-            var inContacts = !string.IsNullOrEmpty(senderEmail) && contactEmails.Contains(senderEmail);
-            var scamScore = msgs.Count > 0 ? msgs.Max(m => m.LocalScamScore) : 0;
+            string senderName = latest?.From.Name ?? string.Empty;
+            string senderEmail = latest?.From.Email ?? string.Empty;
+            bool hasUnsub = msgs.Any(m => m.HasListUnsubscribe);
+            bool inContacts = !string.IsNullOrEmpty(senderEmail) && contactEmails.Contains(senderEmail);
+            int scamScore = msgs.Count > 0 ? msgs.Max(m => m.LocalScamScore) : 0;
             var chips = latest is null ? [] : BuildLensChips(latest);
 
             summaries.Add(new UiThreadSummary(
@@ -148,25 +138,24 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
     public async Task<IReadOnlyList<UiMessageView>> GetThreadMessagesAsync(string threadId, bool allowRemoteImages = false, CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var msgs = await _store.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false);
-        var threadAllowed = await _store.IsRemoteImageAllowedAsync("thread", threadId, ct).ConfigureAwait(false);
+        var msgs = await this.store.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false);
+        bool threadAllowed = await this.store.IsRemoteImageAllowedAsync("thread", threadId, ct).ConfigureAwait(false);
         var result = new List<UiMessageView>(msgs.Count);
 
         foreach (var m in msgs.OrderBy(m => m.Date))
         {
-            var senderAllowed = await _store.IsRemoteImageAllowedAsync("sender", m.From.Email, ct).ConfigureAwait(false);
-            var allow = allowRemoteImages || threadAllowed || senderAllowed;
-            var hasHtml = !string.IsNullOrWhiteSpace(m.BodyHtml) || HtmlTagRegex().IsMatch(m.BodyText);
-            var rawHtml = !string.IsNullOrWhiteSpace(m.BodyHtml) ? m.BodyHtml! : FormatMessageHtml(m.BodyText);
-            var sanitized = _sanitizer.Sanitize(rawHtml, allow);
+            bool senderAllowed = await this.store.IsRemoteImageAllowedAsync("sender", m.From.Email, ct).ConfigureAwait(false);
+            bool allow = allowRemoteImages || threadAllowed || senderAllowed;
+            bool hasHtml = !string.IsNullOrWhiteSpace(m.BodyHtml) || HtmlTagRegex().IsMatch(m.BodyText);
+            string rawHtml = !string.IsNullOrWhiteSpace(m.BodyHtml) ? m.BodyHtml! : FormatMessageHtml(m.BodyText);
+            var sanitized = this.sanitizer.Sanitize(rawHtml, allow);
             var rich = hasHtml ? HtmlEmailSanitizer.SanitizeForWebEngine(rawHtml, allow) : null;
 
-            var hasBlocked = sanitized.HasBlockedRemoteImages || (rich?.HasBlockedRemoteImages ?? false);
+            bool hasBlocked = sanitized.HasBlockedRemoteImages || (rich?.HasBlockedRemoteImages ?? false);
             var blockedUrls = rich is { BlockedImageUrls.Count: > 0 }
-                ? sanitized.BlockedImageUrls
+                ? [.. sanitized.BlockedImageUrls
                     .Concat(rich.BlockedImageUrls)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList()
+                    .Distinct(StringComparer.OrdinalIgnoreCase)]
                 : sanitized.BlockedImageUrls;
 
             result.Add(new UiMessageView(
@@ -190,14 +179,14 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         List<MessageRecord> targetMessages;
         if (!string.IsNullOrWhiteSpace(threadId))
         {
-            targetMessages = (await _store.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false)).ToList();
+            targetMessages = [.. (await this.store.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false))];
         }
         else
         {
-            var threads = await _store.ListThreadsAsync(limit: 50, ct: ct).ConfigureAwait(false);
+            var threads = await this.store.ListThreadsAsync(limit: 50, ct: ct).ConfigureAwait(false);
             targetMessages = [];
             foreach (var th in threads)
-                targetMessages.AddRange(await _store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false));
+                targetMessages.AddRange(await this.store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false));
         }
 
         var cards = new List<UiLensCardView>();
@@ -207,17 +196,19 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             {
                 if (namespaces is { Count: > 0 } &&
                     !namespaces.Any(ns => string.Equals(ns, builtIn.Spec.AnnotationNamespace, StringComparison.OrdinalIgnoreCase)))
+                {
                     continue;
+                }
 
                 var eval = builtIn.Evaluate(msg);
                 if (!eval.Matched)
                     continue;
 
                 var cardSpec = builtIn.Spec.Card;
-                var severity = string.IsNullOrWhiteSpace(cardSpec?.Severity) ? "info" : cardSpec.Severity;
-                var title = string.IsNullOrWhiteSpace(cardSpec?.Title) ? builtIn.Name : cardSpec.Title;
-                var badge = cardSpec?.Badge;
-                var subtitle = msg.From.Name;
+                string severity = string.IsNullOrWhiteSpace(cardSpec?.Severity) ? "info" : cardSpec.Severity;
+                string title = string.IsNullOrWhiteSpace(cardSpec?.Title) ? builtIn.Name : cardSpec.Title;
+                string? badge = cardSpec?.Badge;
+                string subtitle = msg.From.Name;
 
                 cards.Add(new UiLensCardView(
                     LensId: builtIn.Id,
@@ -243,14 +234,14 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
     public async Task<IReadOnlyList<UiCalendarInfo>> GetCalendarsAsync(CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var accounts = (await _store.GetAccountsAsync(ct).ConfigureAwait(false))
+        var accounts = (await this.store.GetAccountsAsync(ct).ConfigureAwait(false))
             .ToDictionary(a => a.Id, a => a.Email, StringComparer.Ordinal);
-        var calendars = await _store.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
-        return calendars
+        var calendars = await this.store.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
+        return [.. calendars
             .Select(c => new UiCalendarInfo(
                 Id: c.Id,
                 AccountId: c.AccountId,
-                AccountEmail: accounts.TryGetValue(c.AccountId, out var email) ? email : string.Empty,
+                AccountEmail: accounts.TryGetValue(c.AccountId, out string? email) ? email : string.Empty,
                 Name: c.Name,
                 Color: CalendarViewHelper.SafeColor(c.Color),
                 IsDefault: c.IsDefault,
@@ -258,8 +249,7 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
                 IsVisible: c.IsVisible))
             .OrderByDescending(c => c.IsDefault)
             .ThenBy(c => c.AccountEmail, StringComparer.OrdinalIgnoreCase)
-            .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            .ThenBy(c => c.Name, StringComparer.OrdinalIgnoreCase)];
     }
 
     public async Task SetCalendarVisibleAsync(string calendarId, bool isVisible, CancellationToken ct = default)
@@ -267,17 +257,17 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         if (string.IsNullOrWhiteSpace(calendarId))
             return;
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var calendars = await _store.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
+        var calendars = await this.store.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
         var target = calendars.FirstOrDefault(c => string.Equals(c.Id, calendarId, StringComparison.Ordinal));
         if (target is null || target.IsVisible == isVisible)
             return;
-        await _store.UpsertCalendarAsync(target with { IsVisible = isVisible }, ct).ConfigureAwait(false);
+        await this.store.UpsertCalendarAsync(target with { IsVisible = isVisible }, ct).ConfigureAwait(false);
     }
 
     public async Task<bool> GetCalendarDeduplicateAsync(CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var raw = await _store.GetSettingAsync(CalendarViewHelper.SettingDeduplicateEvents, ct).ConfigureAwait(false);
+        string? raw = await this.store.GetSettingAsync(CalendarViewHelper.SettingDeduplicateEvents, ct).ConfigureAwait(false);
         return string.Equals(raw?.Trim(), "1", StringComparison.Ordinal)
                || string.Equals(raw?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
     }
@@ -285,7 +275,7 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
     public async Task SetCalendarDeduplicateAsync(bool enabled, CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        await _store.SetSettingAsync(CalendarViewHelper.SettingDeduplicateEvents, enabled ? "1" : "0", ct).ConfigureAwait(false);
+        await this.store.SetSettingAsync(CalendarViewHelper.SettingDeduplicateEvents, enabled ? "1" : "0", ct).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<UiCalendarEventView>> GetCalendarEventsAsync(string mode = "month", CancellationToken ct = default)
@@ -309,19 +299,19 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
         var calInfos = await GetCalendarsAsync(ct).ConfigureAwait(false);
         var calById = calInfos.ToDictionary(c => c.Id, StringComparer.Ordinal);
-        var events = await _store.GetCalendarEventsAsync(start, end, ct: ct).ConfigureAwait(false);
+        var events = await this.store.GetCalendarEventsAsync(start, end, ct: ct).ConfigureAwait(false);
 
         var mapped = new List<UiCalendarEventView>(events.Count);
         foreach (var e in events)
         {
-            var hasCal = calById.TryGetValue(e.CalendarId, out var cal);
+            bool hasCal = calById.TryGetValue(e.CalendarId, out var cal);
             if (!includeHiddenCalendars && hasCal && !cal!.IsVisible)
                 continue;
 
-            var calName = cal?.Name ?? e.CalendarId;
-            var calColor = cal?.Color ?? CalendarViewHelper.SafeColor(null);
-            var isReadOnly = cal?.IsReadOnly ?? false;
-            var isRecurring = !string.IsNullOrWhiteSpace(e.RRule);
+            string calName = cal?.Name ?? e.CalendarId;
+            string calColor = cal?.Color ?? CalendarViewHelper.SafeColor(null);
+            bool isReadOnly = cal?.IsReadOnly ?? false;
+            bool isRecurring = !string.IsNullOrWhiteSpace(e.RRule);
 
             if (isRecurring)
             {
@@ -335,7 +325,7 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
                     Description: e.Description,
                     Location: e.Location,
                     RRule: e.RRule,
-                    Attendees: e.AttendeeEmails.Select(em => new IcalAttendee(em)).ToList());
+                    Attendees: [.. e.AttendeeEmails.Select(em => new IcalAttendee(em))]);
 
                 var expanded = IcalCodec.ExpandRecurrence(ical, start, end, maxOccurrences: 250);
                 foreach (var occ in expanded)
@@ -388,17 +378,16 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
         var contacts = string.IsNullOrWhiteSpace(query)
-            ? await _store.GetContactsAsync(limit: 500, ct: ct).ConfigureAwait(false)
-            : await _store.SearchContactsAsync(query.Trim(), limit: 200, ct: ct).ConfigureAwait(false);
+            ? await this.store.GetContactsAsync(limit: 500, ct: ct).ConfigureAwait(false)
+            : await this.store.SearchContactsAsync(query.Trim(), limit: 200, ct: ct).ConfigureAwait(false);
 
         IEnumerable<ContactRecord> filtered = contacts;
         if (!string.IsNullOrWhiteSpace(group))
             filtered = filtered.Where(c => c.Groups.Any(g => string.Equals(g, group, StringComparison.OrdinalIgnoreCase)));
 
-        return filtered
+        return [.. filtered
             .OrderBy(c => c.DisplayName, StringComparer.OrdinalIgnoreCase)
-            .Select(c => new UiContactView(c.Id, c.DisplayName, c.Emails, c.Groups))
-            .ToList();
+            .Select(c => new UiContactView(c.Id, c.DisplayName, c.Emails, c.Groups))];
     }
 
     public async Task<UiDossierView?> GetDossierAsync(string? senderEmail, CancellationToken ct = default)
@@ -407,12 +396,12 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         if (string.IsNullOrWhiteSpace(senderEmail))
             return null;
 
-        var email = senderEmail.Trim();
-        var matchingContacts = await _store.SearchContactsAsync(email, limit: 10, ct: ct).ConfigureAwait(false);
+        string email = senderEmail.Trim();
+        var matchingContacts = await this.store.SearchContactsAsync(email, limit: 10, ct: ct).ConfigureAwait(false);
         var contact = matchingContacts.FirstOrDefault(c => c.Emails.Any(e => string.Equals(e, email, StringComparison.OrdinalIgnoreCase)));
 
-        var domain = ExtractDomain(email);
-        var intel = string.IsNullOrEmpty(domain) ? null : await _store.GetDomainIntelAsync(domain, ct).ConfigureAwait(false);
+        string domain = ExtractDomain(email);
+        var intel = string.IsNullOrEmpty(domain) ? null : await this.store.GetDomainIntelAsync(domain, ct).ConfigureAwait(false);
 
         var recentThreads = (await QueryThreadsAsync($"from:{email}", "date_desc", ct).ConfigureAwait(false)).Take(5).ToList();
         var meetings = (await GetCalendarEventsAsync("month", ct).ConfigureAwait(false))
@@ -420,7 +409,7 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             .Take(5)
             .ToList();
 
-        var displayName = contact?.DisplayName ?? recentThreads.FirstOrDefault()?.SenderName ?? email;
+        string displayName = contact?.DisplayName ?? recentThreads.FirstOrDefault()?.SenderName ?? email;
         int? latestScore = recentThreads.Count > 0 ? recentThreads.Max(t => t.LocalScamScore) : null;
         return new UiDossierView(email, displayName, contact, intel, recentThreads, meetings, latestScore);
     }
@@ -432,51 +421,50 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var records = await _queryEngine.QueryAnnotationsAsync(@namespace, query, limit: 200, ct: ct).ConfigureAwait(false);
+        var records = await this.queryEngine.QueryAnnotationsAsync(@namespace, query, limit: 200, ct: ct).ConfigureAwait(false);
         var rows = new List<UiAnnotationRow>(records.Count);
         foreach (var rec in records)
         {
             var fields = ParseJsonFields(rec.JsonPayload);
-            var threadId = rec.EntityType.Equals("thread", StringComparison.OrdinalIgnoreCase)
+            string threadId = rec.EntityType.Equals("thread", StringComparison.OrdinalIgnoreCase)
                 ? rec.EntityId
-                : (await _store.GetMessageAsync(rec.EntityId, ct).ConfigureAwait(false))?.ThreadId ?? rec.EntityId;
+                : (await this.store.GetMessageAsync(rec.EntityId, ct).ConfigureAwait(false))?.ThreadId ?? rec.EntityId;
             rows.Add(new UiAnnotationRow(rec.EntityId, threadId, rec.Namespace, rec.UpdatedAt, fields));
         }
 
-        if (!string.IsNullOrWhiteSpace(sortBy))
-            return rows.OrderBy(r => r.Fields.TryGetValue(sortBy, out var val) ? val : string.Empty, StringComparer.OrdinalIgnoreCase).ToList();
-
-        return rows.OrderByDescending(r => r.UpdatedAt).ToList();
+        return !string.IsNullOrWhiteSpace(sortBy)
+            ? rows.OrderBy(r => r.Fields.TryGetValue(sortBy, out string? val) ? val : string.Empty, StringComparer.OrdinalIgnoreCase).ToList()
+            : [.. rows.OrderByDescending(r => r.UpdatedAt)];
     }
 
     public async Task<IReadOnlyList<UiScamAlertView>> GetScamAlertsAsync(int minScore = 25, bool includeTrusted = false, CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var trusted = (await _store.GetTrustedSendersAsync(ct).ConfigureAwait(false))
+        var trusted = (await this.store.GetTrustedSendersAsync(ct).ConfigureAwait(false))
             .Select(t => t.SenderEmail)
             .ToHashSet(StringComparer.OrdinalIgnoreCase);
 
-        var assessments = (await _store.ListScamAssessmentsAsync(limit: 200, ct: ct).ConfigureAwait(false))
+        var assessments = (await this.store.ListScamAssessmentsAsync(limit: 200, ct: ct).ConfigureAwait(false))
             .ToDictionary(a => a.MessageId, StringComparer.Ordinal);
 
-        var threads = await _store.ListThreadsAsync(limit: 200, ct: ct).ConfigureAwait(false);
+        var threads = await this.store.ListThreadsAsync(limit: 200, ct: ct).ConfigureAwait(false);
         var alerts = new List<UiScamAlertView>();
         foreach (var th in threads)
         {
-            var msgs = await _store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false);
+            var msgs = await this.store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false);
             foreach (var msg in msgs)
             {
-                assessments.TryGetValue(msg.Id, out var assessment);
-                var score = Math.Max(msg.LocalScamScore, assessment?.LocalScore ?? 0);
+                _ = assessments.TryGetValue(msg.Id, out var assessment);
+                int score = Math.Max(msg.LocalScamScore, assessment?.LocalScore ?? 0);
                 if (score < minScore)
                     continue;
 
-                var isTrusted = trusted.Contains(msg.From.Email);
+                bool isTrusted = trusted.Contains(msg.From.Email);
                 if (!includeTrusted && isTrusted)
                     continue;
 
-                var domain = ExtractDomain(msg.From.Email);
-                var intel = assessment?.DomainIntel ?? (string.IsNullOrEmpty(domain) ? null : await _store.GetDomainIntelAsync(domain, ct).ConfigureAwait(false));
+                string domain = ExtractDomain(msg.From.Email);
+                var intel = assessment?.DomainIntel ?? (string.IsNullOrEmpty(domain) ? null : await this.store.GetDomainIntelAsync(domain, ct).ConfigureAwait(false));
 
                 alerts.Add(new UiScamAlertView(
                     msg.Id, msg.ThreadId, msg.Subject, msg.From.Name, msg.From.Email,
@@ -491,17 +479,17 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             }
         }
 
-        return alerts.OrderByDescending(a => a.LocalScore).ToList();
+        return [.. alerts.OrderByDescending(a => a.LocalScore)];
     }
 
     public async Task ApplyThreadActionAsync(string threadId, string action, string? value = null, CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var msgs = await _store.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false);
+        var msgs = await this.store.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false);
         if (msgs.Count == 0)
             return;
 
-        var accountId = msgs[0].AccountId;
+        string accountId = msgs[0].AccountId;
         var ids = msgs.Select(m => m.Id).ToList();
 
         MailMutationRequest? req = action.ToLowerInvariant() switch
@@ -522,23 +510,23 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
 
         if (req is not null)
         {
-            await _syncEngine.EnqueueMutationAsync(req, ct).ConfigureAwait(false);
-            if (!_options.Demo)
+            await this.syncEngine.EnqueueMutationAsync(req, ct).ConfigureAwait(false);
+            if (!this.options.Demo)
                 _ = FlushOutboxBestEffortAsync(accountId);
             return;
         }
 
         if (string.Equals(action, "snooze", StringComparison.OrdinalIgnoreCase))
         {
-            var hours = 16;
-            if (int.TryParse(value, out var parsedHours) && parsedHours > 0)
+            int hours = 16;
+            if (int.TryParse(value, out int parsedHours) && parsedHours > 0)
                 hours = parsedHours;
-            await _syncEngine.EnqueueMutationAsync(new(accountId, MailMutationKind.RemoveLabel, ids, Label: "Inbox", ThreadId: threadId), ct).ConfigureAwait(false);
-            await _syncEngine.EnqueueMutationAsync(new(accountId, MailMutationKind.AddLabel, ids, Label: "Snoozed", ThreadId: threadId), ct).ConfigureAwait(false);
-            if (!_options.Demo)
+            await this.syncEngine.EnqueueMutationAsync(new(accountId, MailMutationKind.RemoveLabel, ids, Label: "Inbox", ThreadId: threadId), ct).ConfigureAwait(false);
+            await this.syncEngine.EnqueueMutationAsync(new(accountId, MailMutationKind.AddLabel, ids, Label: "Snoozed", ThreadId: threadId), ct).ConfigureAwait(false);
+            if (!this.options.Demo)
                 _ = FlushOutboxBestEffortAsync(accountId);
             var until = DateTimeOffset.UtcNow.AddHours(hours);
-            await _store.UpsertAnnotationAsync(new AnnotationRecord(
+            await this.store.UpsertAnnotationAsync(new AnnotationRecord(
                 "thread",
                 threadId,
                 "mailien.snooze",
@@ -548,7 +536,7 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         else if (string.Equals(action, "scam_check", StringComparison.OrdinalIgnoreCase))
         {
             var latest = msgs.OrderByDescending(m => m.Date).First();
-            await _scamShield.AssessMessageAsync(latest, allowRemoteAi: true, ct: ct).ConfigureAwait(false);
+            _ = await this.scamShield.AssessMessageAsync(latest, allowRemoteAi: true, ct: ct).ConfigureAwait(false);
         }
     }
 
@@ -556,34 +544,34 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(senderEmail))
-            await _store.UpsertRemoteImageAllowEntryAsync(new RemoteImageAllowEntry("sender", senderEmail.Trim().ToLowerInvariant(), DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+            await this.store.UpsertRemoteImageAllowEntryAsync(new RemoteImageAllowEntry("sender", senderEmail.Trim().ToLowerInvariant(), DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
     }
 
     public async Task SetScamVerdictAsync(string messageId, string verdict, CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        await _scamShield.SetUserVerdictAsync(messageId, verdict, ct).ConfigureAwait(false);
+        await this.scamShield.SetUserVerdictAsync(messageId, verdict, ct).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<UiSendIdentity>> GetSendIdentitiesAsync(CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var accounts = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
+        var accounts = await this.store.GetAccountsAsync(ct).ConfigureAwait(false);
         var enabledAccounts = accounts.Where(a => a.Enabled).ToList();
         var list = new List<UiSendIdentity>();
-        var firstAccountId = enabledAccounts.FirstOrDefault()?.Id;
+        string? firstAccountId = enabledAccounts.FirstOrDefault()?.Id;
 
         foreach (var account in enabledAccounts)
         {
-            var identities = await _store.GetIdentitiesAsync(account.Id, ct).ConfigureAwait(false);
+            var identities = await this.store.GetIdentitiesAsync(account.Id, ct).ConfigureAwait(false);
             var seenEmails = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
             foreach (var id in identities.Where(i => i.MaySend && !string.IsNullOrWhiteSpace(i.Email)))
             {
-                var email = id.Email.Trim();
+                string email = id.Email.Trim();
                 if (!seenEmails.Add(email))
                     continue;
-                var displayName = string.IsNullOrWhiteSpace(id.Name) ? account.DisplayName : id.Name.Trim();
+                string displayName = string.IsNullOrWhiteSpace(id.Name) ? account.DisplayName : id.Name.Trim();
                 list.Add(new UiSendIdentity(
                     Key: $"{account.Id}:{id.Id}",
                     AccountId: account.Id,
@@ -609,21 +597,20 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             }
         }
 
-        return list
+        return [.. list
             .OrderByDescending(i => string.Equals(i.AccountId, firstAccountId, StringComparison.Ordinal) && i.IsDefault)
             .ThenByDescending(i => i.IsDefault)
-            .ThenBy(i => i.Email, StringComparer.OrdinalIgnoreCase)
-            .ToList();
+            .ThenBy(i => i.Email, StringComparer.OrdinalIgnoreCase)];
     }
 
     public async Task<IReadOnlyList<UiDraftSummary>> GetDraftsAsync(CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var drafts = await _store.ListDraftsAsync(ct: ct).ConfigureAwait(false);
-        return drafts
+        var drafts = await this.store.ListDraftsAsync(ct: ct).ConfigureAwait(false);
+        return [.. drafts
             .Select(d =>
             {
-                var text = !string.IsNullOrWhiteSpace(d.BodyText) ? d.BodyText : ComposeHtmlHelper.HtmlToPlainText(d.BodyHtml);
+                string text = !string.IsNullOrWhiteSpace(d.BodyText) ? d.BodyText : ComposeHtmlHelper.HtmlToPlainText(d.BodyHtml);
                 return new UiDraftSummary(
                     Id: d.Id,
                     AccountId: d.AccountId,
@@ -633,22 +620,21 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
                     Snippet: ComposeHtmlHelper.BuildSnippet(text, 80),
                     UpdatedAt: d.UpdatedAt,
                     AttachmentCount: d.Attachments.Count);
-            })
-            .ToList();
+            })];
     }
 
     public async Task<UiComposeDraft?> GetDraftAsync(string draftId, CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var record = await _store.GetDraftAsync(draftId, ct).ConfigureAwait(false);
+        var record = await this.store.GetDraftAsync(draftId, ct).ConfigureAwait(false);
         if (record is null)
             return null;
 
-        var account = await _store.GetAccountAsync(record.AccountId, ct).ConfigureAwait(false);
+        var account = await this.store.GetAccountAsync(record.AccountId, ct).ConfigureAwait(false);
         IdentityRecord? identity = null;
         if (!string.IsNullOrWhiteSpace(record.IdentityId) && account is not null)
         {
-            var ids = await _store.GetIdentitiesAsync(account.Id, ct).ConfigureAwait(false);
+            var ids = await this.store.GetIdentitiesAsync(account.Id, ct).ConfigureAwait(false);
             identity = ids.FirstOrDefault(i => string.Equals(i.Id, record.IdentityId, StringComparison.Ordinal));
         }
 
@@ -702,14 +688,11 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         ArgumentNullException.ThrowIfNull(draft);
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
 
-        var accounts = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
-        var account = ResolveTargetAccount(accounts, draft.AccountId, draft.FromEmail);
-        if (account is null)
-            throw new InvalidOperationException("Add a mail account in Settings -> Accounts before saving drafts.");
-
-        var id = string.IsNullOrWhiteSpace(draft.DraftId) ? $"draft-{Guid.NewGuid():N}" : draft.DraftId!.Trim();
-        var bodyHtml = string.IsNullOrWhiteSpace(draft.BodyHtml) ? null : draft.BodyHtml;
-        var bodyText = !string.IsNullOrWhiteSpace(draft.BodyText)
+        var accounts = await this.store.GetAccountsAsync(ct).ConfigureAwait(false);
+        var account = ResolveTargetAccount(accounts, draft.AccountId, draft.FromEmail) ?? throw new InvalidOperationException("Add a mail account in Settings -> Accounts before saving drafts.");
+        string id = string.IsNullOrWhiteSpace(draft.DraftId) ? $"draft-{Guid.NewGuid():N}" : draft.DraftId!.Trim();
+        string? bodyHtml = string.IsNullOrWhiteSpace(draft.BodyHtml) ? null : draft.BodyHtml;
+        string bodyText = !string.IsNullOrWhiteSpace(draft.BodyText)
             ? draft.BodyText
             : ComposeHtmlHelper.HtmlToPlainText(bodyHtml);
 
@@ -735,7 +718,7 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             Attachments: attachments,
             UpdatedAt: DateTimeOffset.UtcNow);
 
-        await _store.UpsertDraftAsync(record, ct).ConfigureAwait(false);
+        await this.store.UpsertDraftAsync(record, ct).ConfigureAwait(false);
         return id;
     }
 
@@ -744,7 +727,7 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         if (string.IsNullOrWhiteSpace(draftId))
             return;
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        await _store.DeleteDraftAsync(draftId.Trim(), ct).ConfigureAwait(false);
+        await this.store.DeleteDraftAsync(draftId.Trim(), ct).ConfigureAwait(false);
     }
 
     public async Task SendMessageAsync(UiComposeDraft draft, CancellationToken ct = default)
@@ -752,7 +735,7 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         ArgumentNullException.ThrowIfNull(draft);
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
 
-        var accounts = await _store.GetAccountsAsync(ct).ConfigureAwait(false);
+        var accounts = await this.store.GetAccountsAsync(ct).ConfigureAwait(false);
         var (account, matchedIdentity) = await ResolveSendTargetAsync(accounts, draft, ct).ConfigureAwait(false);
         if (account is null)
             throw new InvalidOperationException("No mail account configured. Add an account in Settings -> Accounts.");
@@ -770,10 +753,10 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         if (toList.Count == 0 && ccList.Count == 0 && bccList.Count == 0)
             throw new InvalidOperationException("Enter at least one recipient email address.");
 
-        var fromEmail = !string.IsNullOrWhiteSpace(draft.FromEmail)
+        string fromEmail = !string.IsNullOrWhiteSpace(draft.FromEmail)
             ? draft.FromEmail!.Trim()
             : matchedIdentity?.Email ?? account.Email;
-        var fromName = !string.IsNullOrWhiteSpace(draft.FromName)
+        string fromName = !string.IsNullOrWhiteSpace(draft.FromName)
             ? draft.FromName!.Trim()
             : matchedIdentity?.Name ?? account.DisplayName;
         var from = new EmailAddress(fromName, fromEmail);
@@ -790,8 +773,8 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             replyTo = ComposeHtmlHelper.ParseSingleAddress(matchedIdentity.ReplyTo);
         }
 
-        var bodyHtml = string.IsNullOrWhiteSpace(draft.BodyHtml) ? null : draft.BodyHtml;
-        var bodyText = !string.IsNullOrWhiteSpace(draft.BodyText)
+        string? bodyHtml = string.IsNullOrWhiteSpace(draft.BodyHtml) ? null : draft.BodyHtml;
+        string bodyText = !string.IsNullOrWhiteSpace(draft.BodyText)
             ? draft.BodyText
             : ComposeHtmlHelper.HtmlToPlainText(bodyHtml);
 
@@ -805,10 +788,10 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             : null;
 
         var now = DateTimeOffset.UtcNow;
-        var id = $"msg-local-{Guid.NewGuid():N}";
-        var threadId = string.IsNullOrWhiteSpace(draft.ReplyToThreadId) ? $"th-local-{Guid.NewGuid():N}" : draft.ReplyToThreadId!;
+        string id = $"msg-local-{Guid.NewGuid():N}";
+        string threadId = string.IsNullOrWhiteSpace(draft.ReplyToThreadId) ? $"th-local-{Guid.NewGuid():N}" : draft.ReplyToThreadId!;
 
-        if (!_options.Demo && _syncEngine is SyncEngine concrete && await concrete.HasProviderForAccountAsync(account, ct).ConfigureAwait(false))
+        if (!this.options.Demo && this.syncEngine is SyncEngine concrete && await concrete.HasProviderForAccountAsync(account, ct).ConfigureAwait(false))
         {
             var sendReq = new SendMessageRequest(
                 AccountId: account.Id,
@@ -825,7 +808,7 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
                 Attachments: outgoingAttachments,
                 ReplyTo: replyTo,
                 ThreadId: string.IsNullOrWhiteSpace(draft.ReplyToThreadId) ? null : draft.ReplyToThreadId);
-            var sentId = await concrete.SendMessageAsync(account.Id, sendReq, ct).ConfigureAwait(false);
+            string sentId = await concrete.SendMessageAsync(account.Id, sendReq, ct).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(sentId))
                 id = sentId;
         }
@@ -857,13 +840,13 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             LinkHosts: [],
             BodyHtml: bodyHtml);
 
-        await _store.UpsertMessagesAsync([msg], ct).ConfigureAwait(false);
+        await this.store.UpsertMessagesAsync([msg], ct).ConfigureAwait(false);
 
         if (!string.IsNullOrWhiteSpace(draft.DraftId))
-            await _store.DeleteDraftAsync(draft.DraftId.Trim(), ct).ConfigureAwait(false);
+            await this.store.DeleteDraftAsync(draft.DraftId.Trim(), ct).ConfigureAwait(false);
     }
 
-    private static AccountRecord? ResolveTargetAccount(IReadOnlyList<AccountRecord> accounts, string? accountId, string? fromEmail)
+    static AccountRecord? ResolveTargetAccount(IReadOnlyList<AccountRecord> accounts, string? accountId, string? fromEmail)
     {
         if (!string.IsNullOrWhiteSpace(accountId))
         {
@@ -877,10 +860,10 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             if (byEmail is not null)
                 return byEmail;
         }
-        return accounts.FirstOrDefault(a => a.Enabled) ?? accounts.FirstOrDefault();
+        return accounts.FirstOrDefault(a => a.Enabled) ?? (accounts.Count > 0 ? accounts[0] : null);
     }
 
-    private async Task<(AccountRecord? Account, IdentityRecord? Identity)> ResolveSendTargetAsync(
+    async Task<(AccountRecord? Account, IdentityRecord? Identity)> ResolveSendTargetAsync(
         IReadOnlyList<AccountRecord> accounts,
         UiComposeDraft draft,
         CancellationToken ct)
@@ -893,7 +876,7 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
 
         if (account is not null)
         {
-            var ids = await _store.GetIdentitiesAsync(account.Id, ct).ConfigureAwait(false);
+            var ids = await this.store.GetIdentitiesAsync(account.Id, ct).ConfigureAwait(false);
             if (!string.IsNullOrWhiteSpace(draft.IdentityId))
                 identity = ids.FirstOrDefault(i => string.Equals(i.Id, draft.IdentityId.Trim(), StringComparison.Ordinal));
             if (identity is null && !string.IsNullOrWhiteSpace(draft.FromEmail))
@@ -906,7 +889,7 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         {
             foreach (var candidate in accounts)
             {
-                var ids = await _store.GetIdentitiesAsync(candidate.Id, ct).ConfigureAwait(false);
+                var ids = await this.store.GetIdentitiesAsync(candidate.Id, ct).ConfigureAwait(false);
                 var matched = !string.IsNullOrWhiteSpace(draft.IdentityId)
                     ? ids.FirstOrDefault(i => string.Equals(i.Id, draft.IdentityId.Trim(), StringComparison.Ordinal))
                     : null;
@@ -921,23 +904,23 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         account = ResolveTargetAccount(accounts, draft.AccountId, draft.FromEmail);
         if (account is not null)
         {
-            var ids = await _store.GetIdentitiesAsync(account.Id, ct).ConfigureAwait(false);
-            identity = ids.FirstOrDefault(i => i.IsDefault) ?? ids.FirstOrDefault();
+            var ids = await this.store.GetIdentitiesAsync(account.Id, ct).ConfigureAwait(false);
+            identity = ids.FirstOrDefault(i => i.IsDefault) ?? (ids.Count > 0 ? ids[0] : null);
         }
         return (account, identity);
     }
 
-    private async Task FlushOutboxBestEffortAsync(string accountId)
+    async Task FlushOutboxBestEffortAsync(string accountId)
     {
         try
         {
-            await _syncEngine.FlushOutboxAsync(accountId, CancellationToken.None).ConfigureAwait(false);
+            _ = await this.syncEngine.FlushOutboxAsync(accountId, CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex)
         {
             try
             {
-                await _store.AddErrorLogAsync(new ErrorLogEntry(
+                await this.store.AddErrorLogAsync(new ErrorLogEntry(
                     Id: 0,
                     Scope: "outbox_flush",
                     Message: $"Background outbox flush failed: {ex.Message}",
@@ -956,22 +939,22 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
     public async Task SaveContactAsync(UiContactView contact, CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var id = string.IsNullOrWhiteSpace(contact.Id) ? $"c-{Guid.NewGuid():N}" : contact.Id;
-        await _store.UpsertContactsAsync([new ContactRecord(id, contact.DisplayName, contact.Emails, contact.Groups)], ct).ConfigureAwait(false);
+        string id = string.IsNullOrWhiteSpace(contact.Id) ? $"c-{Guid.NewGuid():N}" : contact.Id;
+        await this.store.UpsertContactsAsync([new ContactRecord(id, contact.DisplayName, contact.Emails, contact.Groups)], ct).ConfigureAwait(false);
     }
 
     public async Task SaveCalendarEventAsync(UiCalendarEventView calendarEvent, CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var baseId = !string.IsNullOrWhiteSpace(calendarEvent.SourceEventId)
+        string baseId = !string.IsNullOrWhiteSpace(calendarEvent.SourceEventId)
             ? calendarEvent.SourceEventId!
             : calendarEvent.Id;
-        var id = string.IsNullOrWhiteSpace(baseId) ? $"ev-{Guid.NewGuid():N}" : baseId;
-        var calendars = await _store.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
-        var calId = string.IsNullOrWhiteSpace(calendarEvent.CalendarId)
-            ? calendars.FirstOrDefault(c => !c.IsReadOnly)?.Id ?? calendars.FirstOrDefault()?.Id ?? "default"
+        string id = string.IsNullOrWhiteSpace(baseId) ? $"ev-{Guid.NewGuid():N}" : baseId;
+        var calendars = await this.store.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
+        string calId = string.IsNullOrWhiteSpace(calendarEvent.CalendarId)
+            ? calendars.FirstOrDefault(c => !c.IsReadOnly)?.Id ?? (calendars.Count > 0 ? calendars[0].Id : "default")
             : calendarEvent.CalendarId;
-        await _store.UpsertCalendarEventsAsync([
+        await this.store.UpsertCalendarEventsAsync([
             new CalendarEventRecord(
                 id,
                 calId,
@@ -991,20 +974,20 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         if (string.IsNullOrWhiteSpace(eventId))
             return;
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        await _store.DeleteCalendarEventAsync(eventId.Trim(), ct).ConfigureAwait(false);
+        await this.store.DeleteCalendarEventAsync(eventId.Trim(), ct).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<SimulationEmail>> GetSimulationSampleAsync(CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        return await BuildSimulationSampleAsync(_store, ct).ConfigureAwait(false);
+        return await BuildSimulationSampleAsync(this.store, ct).ConfigureAwait(false);
     }
 
     internal static async Task<IReadOnlyList<SimulationEmail>> BuildSimulationSampleAsync(ILocalStore store, CancellationToken ct = default)
     {
         var now = DateTimeOffset.UtcNow;
         var accounts = await store.GetAccountsAsync(ct).ConfigureAwait(false);
-        var primary = accounts.FirstOrDefault();
+        var primary = accounts.Count > 0 ? accounts[0] : null;
         var me = new UserView(primary?.Email ?? "user@local", primary?.DisplayName ?? "Mailien User");
 
         var events = await store.GetCalendarEventsAsync(now.AddDays(-7), now.AddDays(30), ct: ct).ConfigureAwait(false);
@@ -1025,7 +1008,7 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             if (latest is null)
                 continue;
 
-            var domain = ExtractDomain(latest.From.Email);
+            string domain = ExtractDomain(latest.From.Email);
             var intel = string.IsNullOrEmpty(domain) ? null : await store.GetDomainIntelAsync(domain, ct).ConfigureAwait(false);
             var domainView = intel is not null
                 ? new DomainIntelView(intel.Domain, intel.AgeDays, intel.Registrar, intel.HasMxRecord, intel.HasWebRecord, intel.EspHint)
@@ -1034,15 +1017,15 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
             var msgView = new MessageView(
                 latest.Id, latest.ThreadId, latest.Subject, latest.BodyText, latest.Snippet,
                 new EmailAddressView(latest.From.Name, latest.From.Email),
-                latest.To.Select(x => new EmailAddressView(x.Name, x.Email)).ToList(),
-                latest.Cc.Select(x => new EmailAddressView(x.Name, x.Email)).ToList(),
+                [.. latest.To.Select(x => new EmailAddressView(x.Name, x.Email))],
+                [.. latest.Cc.Select(x => new EmailAddressView(x.Name, x.Email))],
                 latest.Date, latest.IsRead, latest.IsStarred, latest.HasListUnsubscribe, latest.AuthResults,
-                latest.Labels.ToList(),
-                latest.Attachments.Select(a => new AttachmentView(a.Filename, a.MimeType, a.SizeBytes)).ToList(),
-                latest.LinkHosts.ToList(), latest.LocalScamScore);
+                [.. latest.Labels],
+                [.. latest.Attachments.Select(a => new AttachmentView(a.Filename, a.MimeType, a.SizeBytes))],
+                [.. latest.LinkHosts], latest.LocalScamScore);
 
-            var threadView = new ThreadView(th.Id, th.Subject, th.MessageCount, th.UnreadCount, th.IsStarred, th.Labels.ToList());
-            var inContacts = contactEmails.Contains(latest.From.Email);
+            var threadView = new ThreadView(th.Id, th.Subject, th.MessageCount, th.UnreadCount, th.IsStarred, [.. th.Labels]);
+            bool inContacts = contactEmails.Contains(latest.From.Email);
             var senderView = new SenderView(latest.From.Email, latest.From.Name, inContacts, [], msgs.Count > 1 || inContacts);
             samples.Add(new SimulationEmail(msgView, threadView, senderView, domainView, cal, me));
         }
@@ -1057,14 +1040,14 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var normalized = (action ?? string.Empty).Trim().ToLowerInvariant();
+        string normalized = (action ?? string.Empty).Trim().ToLowerInvariant();
         switch (normalized)
         {
             case "copy":
             case "copy_code":
             case "copy_text":
             case "copy_and_trash":
-                var textToCopy = ResolveCopyText(card, parameters);
+                string textToCopy = ResolveCopyText(card, parameters);
                 if (normalized == "copy_and_trash")
                     await ApplyThreadActionAsync(card.ThreadId, "trash", ct: ct).ConfigureAwait(false);
                 if (string.IsNullOrEmpty(textToCopy))
@@ -1079,16 +1062,16 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
                 await ApplyThreadActionAsync(card.ThreadId, "archive", ct: ct).ConfigureAwait(false);
                 return new UiMailboxActionResult(true, "Thread archived.");
             case "trust_sender":
-                var msg = await _store.GetMessageAsync(card.MessageId, ct).ConfigureAwait(false);
+                var msg = await this.store.GetMessageAsync(card.MessageId, ct).ConfigureAwait(false);
                 if (msg is not null)
-                    await _store.UpsertTrustedSenderAsync(new ScamTrustedSender(msg.From.Email.ToLowerInvariant(), DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
-                await _scamShield.SetUserVerdictAsync(card.MessageId, "safe", ct).ConfigureAwait(false);
+                    await this.store.UpsertTrustedSenderAsync(new ScamTrustedSender(msg.From.Email.ToLowerInvariant(), DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+                await this.scamShield.SetUserVerdictAsync(card.MessageId, "safe", ct).ConfigureAwait(false);
                 return new UiMailboxActionResult(true, "Sender marked trusted.");
             case "block_sender":
-                var blockedMsg = await _store.GetMessageAsync(card.MessageId, ct).ConfigureAwait(false);
+                var blockedMsg = await this.store.GetMessageAsync(card.MessageId, ct).ConfigureAwait(false);
                 if (blockedMsg is not null)
-                    await _store.UpsertBlockedEntryAsync(new ScamBlockedEntry("sender", blockedMsg.From.Email.ToLowerInvariant(), "Blocked from lens card", DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
-                await _scamShield.SetUserVerdictAsync(card.MessageId, "scam", ct).ConfigureAwait(false);
+                    await this.store.UpsertBlockedEntryAsync(new ScamBlockedEntry("sender", blockedMsg.From.Email.ToLowerInvariant(), "Blocked from lens card", DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+                await this.scamShield.SetUserVerdictAsync(card.MessageId, "scam", ct).ConfigureAwait(false);
                 return new UiMailboxActionResult(true, "Sender blocked.");
             case "rsvp":
             case "rsvp_accept":
@@ -1100,14 +1083,14 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         }
     }
 
-    private static string ResolveCopyText(UiLensCardView card, IReadOnlyDictionary<string, object?>? parameters)
+    static string ResolveCopyText(UiLensCardView card, IReadOnlyDictionary<string, object?>? parameters)
     {
         if (parameters is not null &&
-            parameters.TryGetValue("text", out var rawParam) &&
+            parameters.TryGetValue("text", out object? rawParam) &&
             rawParam is not null)
         {
-            var template = rawParam.ToString() ?? string.Empty;
-            var rendered = template;
+            string template = rawParam.ToString() ?? string.Empty;
+            string rendered = template;
             foreach (var (key, val) in card.Fields)
                 rendered = rendered.Replace($"{{{{{key}}}}}", val ?? string.Empty, StringComparison.OrdinalIgnoreCase);
             rendered = rendered.Trim();
@@ -1115,10 +1098,10 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
                 return rendered;
         }
 
-        if (card.Fields.TryGetValue("code", out var code) && !string.IsNullOrWhiteSpace(code))
+        if (card.Fields.TryGetValue("code", out string? code) && !string.IsNullOrWhiteSpace(code))
             return code.Trim();
 
-        foreach (var val in card.Fields.Values)
+        foreach (string val in card.Fields.Values)
         {
             if (!string.IsNullOrWhiteSpace(val))
                 return val.Trim();
@@ -1127,16 +1110,16 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         return string.Empty;
     }
 
-    private IReadOnlyList<string> BuildLensChips(MessageRecord msg)
+    List<string> BuildLensChips(MessageRecord msg)
     {
         var chips = new List<string>();
-        foreach (var eval in _lensRuntime.EvaluateAllBuiltIns(msg))
+        foreach (var eval in this.lensRuntime.EvaluateAllBuiltIns(msg))
         {
             if (!eval.Matched)
                 continue;
             chips.Add(eval.LensId switch
             {
-                OtpLens.LensId when eval.Fields.TryGetValue("code", out var code) => $"OTP {code}",
+                OtpLens.LensId when eval.Fields.TryGetValue("code", out string? code) => $"OTP {code}",
                 IcsInviteLens.LensId => "Invite",
                 ScamCheckLens.LensId => $"Risk {msg.LocalScamScore}",
                 NewsletterLens.LensId => "Newsletter",
@@ -1146,19 +1129,19 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         return chips;
     }
 
-    private async Task<int> CountHighRiskThreadsAsync(IReadOnlyList<ThreadRecord> threads, CancellationToken ct)
+    async Task<int> CountHighRiskThreadsAsync(IReadOnlyList<ThreadRecord> threads, CancellationToken ct)
     {
         int count = 0;
         foreach (var th in threads)
         {
-            var msgs = await _store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false);
+            var msgs = await this.store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false);
             if (msgs.Any(m => m.LocalScamScore >= 25))
                 count++;
         }
         return count;
     }
 
-    private static string FormatMessageHtml(string bodyText)
+    static string FormatMessageHtml(string bodyText)
     {
         if (string.IsNullOrEmpty(bodyText))
             return string.Empty;
@@ -1166,29 +1149,19 @@ public sealed partial class LocalCoreUiDataAdapter : IMailienUiDataAdapter
         if (HtmlTagRegex().IsMatch(bodyText))
             return bodyText;
 
-        var encoded = WebUtility.HtmlEncode(bodyText)
+        string encoded = WebUtility.HtmlEncode(bodyText)
             .Replace("\r\n", "<br />", StringComparison.Ordinal)
             .Replace("\n", "<br />", StringComparison.Ordinal);
         return $"<div style=\"white-space:normal;line-height:1.5\">{encoded}</div>";
     }
 
-    private static string ExtractDomain(string email)
+    static string ExtractDomain(string email)
     {
-        var at = email.LastIndexOf('@');
+        int at = email.LastIndexOf('@');
         return at >= 0 && at + 1 < email.Length ? email[(at + 1)..].Trim().ToLowerInvariant() : string.Empty;
     }
 
-    private static IReadOnlyList<EmailAddress> ParseAddressList(string raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw))
-            return [];
-
-        return raw.Split([',', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-            .Select(part => new EmailAddress(string.Empty, part))
-            .ToList();
-    }
-
-    private static IReadOnlyDictionary<string, string> ParseJsonFields(string jsonPayload)
+    static Dictionary<string, string> ParseJsonFields(string jsonPayload)
     {
         var dict = new Dictionary<string, string>(StringComparer.Ordinal);
         if (string.IsNullOrWhiteSpace(jsonPayload))

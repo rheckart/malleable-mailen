@@ -22,7 +22,7 @@ public static class Phase4ServiceRegistration
         services.TryAddSingleton<BackgroundAutomationService>();
 
         if (!useInMemory)
-            services.AddHostedService(sp => sp.GetRequiredService<BackgroundAutomationService>());
+            _ = services.AddHostedService(sp => sp.GetRequiredService<BackgroundAutomationService>());
 
         services.TryAddSingleton<AutomationEndpoints>();
         services.TryAddSingleton<JobEndpoints>();
@@ -51,25 +51,25 @@ public static class Phase4ServiceRegistration
             };
 
         // Server automations
-        app.MapGet("/v1/automations/spec", RequireJwtAuth(auth, automations.HandleGetSpecAsync));
-        app.MapPut("/v1/automations/spec", RequireJwtAuth(auth, automations.HandlePutSpecAsync));
-        app.MapPost("/v1/automations/evaluate", RequireJwtAuth(auth, automations.HandleEvaluateAsync));
+        _ = app.MapGet("/v1/automations/spec", RequireJwtAuth(auth, automations.HandleGetSpecAsync));
+        _ = app.MapPut("/v1/automations/spec", RequireJwtAuth(auth, automations.HandlePutSpecAsync));
+        _ = app.MapPost("/v1/automations/evaluate", RequireJwtAuth(auth, automations.HandleEvaluateAsync));
 
         // Scheduled jobs
-        app.MapPost("/v1/jobs/schedule", RequireJwtAuth(auth, jobs.HandleScheduleJobAsync));
-        app.MapGet("/v1/jobs", RequireJwtAuth(auth, jobs.HandleListJobsAsync));
-        app.MapDelete("/v1/jobs/{id}", (HttpContext ctx, string id) =>
+        _ = app.MapPost("/v1/jobs/schedule", RequireJwtAuth(auth, jobs.HandleScheduleJobAsync));
+        _ = app.MapGet("/v1/jobs", RequireJwtAuth(auth, jobs.HandleListJobsAsync));
+        _ = app.MapDelete("/v1/jobs/{id}", (HttpContext ctx, string id) =>
             RequireJwtAuth(auth, c => jobs.HandleDeleteJobAsync(c, id))(ctx));
 
         // Remote MCP token & audit management (Ed25519 JWT required)
-        app.MapPost("/v1/mcp/tokens", RequireJwtAuth(auth, mcp.HandleCreateTokenAsync));
-        app.MapGet("/v1/mcp/tokens", RequireJwtAuth(auth, mcp.HandleListTokensAsync));
-        app.MapDelete("/v1/mcp/tokens/{id}", (HttpContext ctx, string id) =>
+        _ = app.MapPost("/v1/mcp/tokens", RequireJwtAuth(auth, mcp.HandleCreateTokenAsync));
+        _ = app.MapGet("/v1/mcp/tokens", RequireJwtAuth(auth, mcp.HandleListTokensAsync));
+        _ = app.MapDelete("/v1/mcp/tokens/{id}", (HttpContext ctx, string id) =>
             RequireJwtAuth(auth, c => mcp.HandleRevokeTokenAsync(c, id))(ctx));
-        app.MapGet("/v1/mcp/audit", RequireJwtAuth(auth, mcp.HandleListAuditAsync));
+        _ = app.MapGet("/v1/mcp/audit", RequireJwtAuth(auth, mcp.HandleListAuditAsync));
 
         // Streamable HTTP MCP endpoint (accepts mlm_ token OR Ed25519 JWT)
-        app.MapPost("/mcp", mcp.HandleMcpPostAsync);
+        _ = app.MapPost("/mcp", mcp.HandleMcpPostAsync);
 
         return app;
     }

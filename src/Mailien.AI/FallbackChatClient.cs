@@ -3,29 +3,24 @@ using Microsoft.Extensions.AI;
 
 namespace Mailien.AI;
 
-public sealed class FallbackChatClient : IChatClient
+public sealed class FallbackChatClient(IReadOnlyList<(string Name, IChatClient Client)> providers) : IChatClient
 {
-    private readonly IReadOnlyList<(string Name, IChatClient Client)> _providers;
+    readonly IReadOnlyList<(string Name, IChatClient Client)> providers = providers ?? throw new ArgumentNullException(nameof(providers));
 
-    public bool HasProvider => _providers.Count > 0;
-
-    public FallbackChatClient(IReadOnlyList<(string Name, IChatClient Client)> providers)
-    {
-        _providers = providers ?? throw new ArgumentNullException(nameof(providers));
-    }
+    public bool HasProvider => this.providers.Count > 0;
 
     public async Task<ChatResponse> GetResponseAsync(
         IEnumerable<ChatMessage> messages,
         ChatOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        if (_providers.Count == 0)
+        if (this.providers.Count == 0)
             throw new AiUpstreamUnavailableException("No AI providers are configured.");
 
-        var msgList = messages as IReadOnlyList<ChatMessage> ?? messages.ToList();
+        var msgList = messages as IReadOnlyList<ChatMessage> ?? [.. messages];
         Exception? lastError = null;
 
-        foreach (var (name, client) in _providers)
+        foreach (var (name, client) in this.providers)
         {
             try
             {
@@ -58,7 +53,7 @@ public sealed class FallbackChatClient : IChatClient
 
     public void Dispose()
     {
-        foreach (var (_, client) in _providers)
+        foreach (var (_, client) in this.providers)
             client.Dispose();
     }
 }

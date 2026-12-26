@@ -82,7 +82,7 @@ public static class DemoSeedProvider
 
         var inviteStart = now.Date.AddDays(1).AddHours(11);
         var inviteStartDto = new DateTimeOffset(inviteStart, TimeSpan.Zero);
-        var inviteIcs = IcalCodec.SerializeEvent(new IcalEventData(
+        string inviteIcs = IcalCodec.SerializeEvent(new IcalEventData(
             Uid: "invite-q1-roadmap@designworks.example",
             CalendarId: "demo_cal_primary",
             Title: "Q1 Product Roadmap Review",
@@ -307,7 +307,7 @@ public static class DemoSeedProvider
                     IsStarred: ordered.Any(m => m.IsStarred),
                     HasAttachments: ordered.Any(m => m.Attachments.Count > 0),
                     LastMessageAt: latest.Date,
-                    Labels: ordered.SelectMany(m => m.Labels).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
+                    Labels: [.. ordered.SelectMany(m => m.Labels).Distinct(StringComparer.OrdinalIgnoreCase)]);
             })
             .OrderByDescending(t => t.LastMessageAt)
             .ToList();
@@ -386,7 +386,7 @@ public static class DemoSeedProvider
             EntityType: "message",
             EntityId: "demo_m_stripe",
             Namespace: "finance.invoice",
-            JsonPayload: """{"vendor":"Stripe (Mailien Cloud)","amount":"$49.00","invoiceNumber":"2491-8830"}""",
+            JsonPayload: /*lang=json,strict*/ """{"vendor":"Stripe (Mailien Cloud)","amount":"$49.00","invoiceNumber":"2491-8830"}""",
             UpdatedAt: annotatedAt), ct).ConfigureAwait(false);
 
         return new DemoSeedResult(

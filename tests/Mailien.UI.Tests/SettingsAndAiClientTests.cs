@@ -5,7 +5,6 @@ using Bunit;
 using Mailien.AI;
 using Mailien.Data;
 using Mailien.Desktop;
-using Mailien.Domain.Contracts;
 using Mailien.Providers;
 using Mailien.UI.Components;
 using Mailien.UI.Components.Widgets;
@@ -19,23 +18,21 @@ namespace Mailien.UI.Tests;
 
 public sealed class SettingsAndAiClientTests : BunitContext
 {
-    private sealed class StubHttpMessageHandler : HttpMessageHandler
+    sealed class StubHttpMessageHandler(Func<HttpRequestMessage, string?, HttpResponseMessage> handler) : HttpMessageHandler
     {
-        private readonly Func<HttpRequestMessage, string?, HttpResponseMessage> _handler;
-
-        public StubHttpMessageHandler(Func<HttpRequestMessage, string?, HttpResponseMessage> handler) => _handler = handler;
+        readonly Func<HttpRequestMessage, string?, HttpResponseMessage> handler = handler;
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
-            var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
-            return _handler(request, body);
+            string? body = request.Content is null ? null : await request.Content.ReadAsStringAsync(cancellationToken);
+            return this.handler(request, body);
         }
     }
 
     [Fact]
     public void SettingsModal_OpensViaButtonAndShortcut_NavigatesAllTabs_AndClosesOnEscape()
     {
-        Services.AddMailienUiServices();
+        _ = Services.AddMailienUiServices();
         var cut = Render<MalleableShell>();
 
         // Open via topbar button
@@ -73,10 +70,10 @@ public sealed class SettingsAndAiClientTests : BunitContext
         var syncEngine = new SyncEngine(store, []);
         var settingsService = new LocalDesktopSettingsService(store, secrets, configurable, syncEngine);
 
-        Services.AddSingleton(configurable);
-        Services.AddSingleton<IChatClient>(configurable);
-        Services.AddSingleton<ISettingsService>(settingsService);
-        Services.AddMailienUiServices();
+        _ = Services.AddSingleton(configurable);
+        _ = Services.AddSingleton<IChatClient>(configurable);
+        _ = Services.AddSingleton<ISettingsService>(settingsService);
+        _ = Services.AddMailienUiServices();
 
         var sculptorCut = Render<AiSculptorDrawerWidget>();
         Assert.Contains("Configure AI Client", sculptorCut.Markup, StringComparison.Ordinal);
@@ -141,17 +138,17 @@ public sealed class SettingsAndAiClientTests : BunitContext
             {
                 "generativelanguage.googleapis.com" => JsonSerializer.Serialize(new
                 {
-                    candidates = new[] { new { content = new { parts = new[] { new { text = "{\"pong\":true}" } } } } },
+                    candidates = new[] { new { content = new { parts = new[] { new { text = /*lang=json,strict*/ "{\"pong\":true}" } } } } },
                     usageMetadata = new { promptTokenCount = 5, candidatesTokenCount = 3 }
                 }),
                 "api.anthropic.com" => JsonSerializer.Serialize(new
                 {
-                    content = new[] { new { type = "text", text = "{\"pong\":true}" } },
+                    content = new[] { new { type = "text", text = /*lang=json,strict*/ "{\"pong\":true}" } },
                     usage = new { input_tokens = 11, output_tokens = 7 }
                 }),
                 _ => JsonSerializer.Serialize(new
                 {
-                    choices = new[] { new { message = new { content = "{\"pong\":true}" } } },
+                    choices = new[] { new { message = new { content = /*lang=json,strict*/ "{\"pong\":true}" } } },
                     usage = new { prompt_tokens = 6, completion_tokens = 4 }
                 })
             };
@@ -200,9 +197,9 @@ public sealed class SettingsAndAiClientTests : BunitContext
             capturedApiKey = req.Headers.GetValues("x-api-key").Single();
             capturedVersion = req.Headers.GetValues("anthropic-version").Single();
 
-            var responseJson = JsonSerializer.Serialize(new
+            string responseJson = JsonSerializer.Serialize(new
             {
-                content = new[] { new { type = "text", text = "{\"verdict\":\"safe\"}" } },
+                content = new[] { new { type = "text", text = /*lang=json,strict*/ "{\"verdict\":\"safe\"}" } },
                 usage = new { input_tokens = 21, output_tokens = 9 }
             });
             return new HttpResponseMessage(HttpStatusCode.OK)
@@ -224,14 +221,14 @@ public sealed class SettingsAndAiClientTests : BunitContext
         Assert.Equal("https://api.anthropic.com/v1/messages", capturedUri?.ToString());
         Assert.Equal("ant-secret", capturedApiKey);
         Assert.Equal("2023-06-01", capturedVersion);
-        Assert.Equal("{\"verdict\":\"safe\"}", response.Text);
+        Assert.Equal(/*lang=json,strict*/ "{\"verdict\":\"safe\"}", response.Text);
         Assert.Equal(21, response.Usage?.InputTokenCount);
         Assert.Equal(9, response.Usage?.OutputTokenCount);
         Assert.Equal(30, response.Usage?.TotalTokenCount);
 
         using var doc = JsonDocument.Parse(capturedBody!);
         Assert.Equal("Return JSON only.", doc.RootElement.GetProperty("system").GetString());
-        Assert.Single(doc.RootElement.GetProperty("messages").EnumerateArray());
+        _ = Assert.Single(doc.RootElement.GetProperty("messages").EnumerateArray());
     }
 
     [Fact]
@@ -245,7 +242,7 @@ public sealed class SettingsAndAiClientTests : BunitContext
             capturedUri = req.RequestUri;
             capturedBody = body;
 
-            var responseJson = """
+            string responseJson = /*lang=json,strict*/ """
             {
               "candidates": [{
                 "content": {
@@ -271,9 +268,9 @@ public sealed class SettingsAndAiClientTests : BunitContext
             "gemini-3.5-flash-lite",
             "https://generativelanguage.googleapis.com/v1beta/interactions?alt=sse");
 
-        var resp = await gemini.GetResponseAsync([new ChatMessage(ChatRole.User, "{\"ping\":true}")]);
+        var resp = await gemini.GetResponseAsync([new ChatMessage(ChatRole.User, /*lang=json,strict*/ "{\"ping\":true}")]);
         Assert.Equal("https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent", capturedUri?.ToString());
-        Assert.Equal("{\"ping\":true}", resp.Text);
+        Assert.Equal(/*lang=json,strict*/ "{\"ping\":true}", resp.Text);
 
         using var doc = JsonDocument.Parse(capturedBody!);
         var thinking = doc.RootElement.GetProperty("generationConfig").GetProperty("thinkingConfig");

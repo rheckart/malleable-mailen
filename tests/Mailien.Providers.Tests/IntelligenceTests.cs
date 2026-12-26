@@ -1,7 +1,6 @@
 using System.Net;
 using Mailien.AI;
 using Mailien.Domain;
-using Mailien.Domain.Contracts;
 using Mailien.Intelligence;
 using Mailien.Specs;
 using Microsoft.Extensions.AI;
@@ -11,7 +10,7 @@ namespace Mailien.Providers.Tests;
 
 public sealed class IntelligenceTests
 {
-    private static MessageRecord MakeMsg(
+    static MessageRecord MakeMsg(
         string id = "m1",
         string fromName = "Sender",
         string fromEmail = "sender@example.org",
@@ -92,16 +91,16 @@ public sealed class IntelligenceTests
     public async Task DomainIntelChecker_CachesInLocalStore_And_ExtractsRdapAndDns()
     {
         var store = new FakeLocalStore();
-        var calls = 0;
+        int calls = 0;
         var handler = new MockHttpMessageHandler((req, _) =>
         {
             calls++;
-            var url = req.RequestUri!.ToString();
+            string url = req.RequestUri!.ToString();
             if (url.Contains("dns.json"))
-                return MockHttpMessageHandler.JsonResponse("""{"services":[[["example","com"],["https://rdap.test/"]]]}""");
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"services":[[["example","com"],["https://rdap.test/"]]]}""");
             if (url.Contains("/domain/fresh-burner.example"))
             {
-                var recent = DateTimeOffset.UtcNow.AddDays(-5).ToString("O");
+                string recent = DateTimeOffset.UtcNow.AddDays(-5).ToString("O");
                 return MockHttpMessageHandler.JsonResponse($$"""
                 {
                   "events": [{"eventAction":"registration","eventDate":"{{recent}}"}],
@@ -143,7 +142,7 @@ public sealed class IntelligenceTests
         await store.UpsertDomainIntelAsync(new DomainIntelRecord("designw0rks-billing.example", 4, "BurnerReg", true, false, "mailgun"));
 
         var fakeAi = new FakeChatClient(_ => new ChatResponse(
-            new ChatMessage(ChatRole.Assistant, """{"verdict":"likely_scam","confidence":0.94,"red_flags":["impersonates Clara","requests gift cards"],"summary":"Likely CEO/colleague gift card scam."}"""))
+            new ChatMessage(ChatRole.Assistant, /*lang=json,strict*/ """{"verdict":"likely_scam","confidence":0.94,"red_flags":["impersonates Clara","requests gift cards"],"summary":"Likely CEO/colleague gift card scam."}"""))
         {
             ModelId = "test-model"
         });
@@ -186,7 +185,7 @@ public sealed class IntelligenceTests
     public void ScamShieldEngine_DetectsDeceptiveLinks_And_SiblingClusters()
     {
         var warnings = ScamShieldEngine.DetectDeceptiveLinks("""<a href="https://evil.example/login">https://bank.example/verify</a>""");
-        Assert.Single(warnings);
+        _ = Assert.Single(warnings);
 
         var msg = MakeMsg(
             fromEmail: "hello@try-northstar-mail.example",
@@ -212,7 +211,7 @@ public sealed class IntelligenceTests
         Assert.False(BuiltInLenses.Otp.Evaluate(nonOtp).Matched);
 
         // ICS invite lens
-        var icsBody = "BEGIN:VEVENT\nUID:u1\nSUMMARY:Design Sync\nDTSTART:20261222T150000Z\nLOCATION:Room 9\nORGANIZER:mailto:clara@example.org\nEND:VEVENT";
+        string icsBody = "BEGIN:VEVENT\nUID:u1\nSUMMARY:Design Sync\nDTSTART:20261222T150000Z\nLOCATION:Room 9\nORGANIZER:mailto:clara@example.org\nEND:VEVENT";
         var icsMsg = MakeMsg(id: "i1", subject: "Invitation: Design Sync", body: icsBody, attachments: [new AttachmentRecord("a1", "invite.ics", "text/calendar", 100)]);
         var icsRes = await runtime.EvaluateAsync(BuiltInLenses.IcsInvite.SpecYaml, icsMsg);
         Assert.True(icsRes.Matched);
@@ -277,7 +276,7 @@ public sealed class IntelligenceTests
         Assert.Equal("49.00", forkedRes.Fields["amount"]);
     }
 
-    private sealed class StubDnsClient(DnsProbeResult result) : IDnsLookupClient
+    sealed class StubDnsClient(DnsProbeResult result) : IDnsLookupClient
     {
         public Task<DnsProbeResult> ProbeAsync(string domain, CancellationToken ct = default) => Task.FromResult(result);
     }

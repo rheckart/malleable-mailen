@@ -12,7 +12,11 @@ namespace Mailien.Desktop;
 /// Bridges <see cref="LocalDbStore"/>, <see cref="ISecretStore"/>, <see cref="WorkspaceStateService"/>,
 /// and <see cref="CloudSyncClient"/> for end-to-end encrypted workspace and preference sync.
 /// </summary>
-public sealed class DesktopCloudSyncService
+public sealed class DesktopCloudSyncService(
+    LocalDbStore store,
+    ISecretStore secrets,
+    WorkspaceStateService workspaceState,
+    KdfParams? kdfParams = null)
 {
     public const string SecretPassphrase = "cloud_sync:passphrase";
     public const string SecretAuthToken = "cloud_sync:auth_token";
@@ -24,30 +28,18 @@ public sealed class DesktopCloudSyncService
     public const string KeyLastSeq = "cloud.last_seq";
     public const string KeyLastSyncedAt = "cloud.last_synced_at";
 
-    private readonly LocalDbStore _store;
-    private readonly ISecretStore _secrets;
-    private readonly WorkspaceStateService _workspaceState;
-    private readonly KdfParams _kdfParams;
-
-    public DesktopCloudSyncService(
-        LocalDbStore store,
-        ISecretStore secrets,
-        WorkspaceStateService workspaceState,
-        KdfParams? kdfParams = null)
-    {
-        _store = store ?? throw new ArgumentNullException(nameof(store));
-        _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
-        _workspaceState = workspaceState ?? throw new ArgumentNullException(nameof(workspaceState));
-        _kdfParams = kdfParams ?? KdfParams.Default;
-    }
+    readonly LocalDbStore store = store ?? throw new ArgumentNullException(nameof(store));
+    readonly ISecretStore secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
+    readonly WorkspaceStateService workspaceState = workspaceState ?? throw new ArgumentNullException(nameof(workspaceState));
+    readonly KdfParams kdfParams = kdfParams ?? KdfParams.Default;
 
     public async Task<UiCloudSyncStatus> GetStatusAsync(CancellationToken ct = default)
     {
-        await _store.InitializeAsync(ct).ConfigureAwait(false);
+        await this.store.InitializeAsync(ct).ConfigureAwait(false);
         var (serverUrl, lastSeq, lastSyncedAt) = await ReadMetadataAsync(ct).ConfigureAwait(false);
-        var passphrase = await _secrets.GetAsync(SecretPassphrase, ct).ConfigureAwait(false);
-        var userId = await _secrets.GetAsync(SecretUserId, ct).ConfigureAwait(false);
-        var configured = !string.IsNullOrWhiteSpace(passphrase) && !string.IsNullOrWhiteSpace(userId);
+        string? passphrase = await this.secrets.GetAsync(SecretPassphrase, ct).ConfigureAwait(false);
+        string? userId = await this.secrets.GetAsync(SecretUserId, ct).ConfigureAwait(false);
+        bool configured = !string.IsNullOrWhiteSpace(passphrase) && !string.IsNullOrWhiteSpace(userId);
         return await BuildStatusAsync(configured, serverUrl, lastSeq, lastSyncedAt, message: null, ok: true, ct)
             .ConfigureAwait(false);
     }
@@ -59,20 +51,20 @@ public sealed class DesktopCloudSyncService
         HttpClient? httpClientOverride = null,
         CancellationToken ct = default)
     {
-        await _store.InitializeAsync(ct).ConfigureAwait(false);
-        await _workspaceState.FlushPersistenceAsync(ct).ConfigureAwait(false);
+        await this.store.InitializeAsync(ct).ConfigureAwait(false);
+        await this.workspaceState.FlushPersistenceAsync(ct).ConfigureAwait(false);
 
         if (!string.IsNullOrWhiteSpace(passphrase))
-            await _secrets.SetAsync(SecretPassphrase, passphrase.Trim(), ct).ConfigureAwait(false);
+            await this.secrets.SetAsync(SecretPassphrase, passphrase.Trim(), ct).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(authToken))
-            await _secrets.SetAsync(SecretAuthToken, authToken.Trim(), ct).ConfigureAwait(false);
+            await this.secrets.SetAsync(SecretAuthToken, authToken.Trim(), ct).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(userId))
-            await _secrets.SetAsync(SecretUserId, userId.Trim(), ct).ConfigureAwait(false);
+            await this.secrets.SetAsync(SecretUserId, userId.Trim(), ct).ConfigureAwait(false);
 
         var (serverUrl, lastSeq, lastSyncedAt) = await ReadMetadataAsync(ct).ConfigureAwait(false);
-        var effectivePassphrase = await _secrets.GetAsync(SecretPassphrase, ct).ConfigureAwait(false);
-        var effectiveAuthToken = await _secrets.GetAsync(SecretAuthToken, ct).ConfigureAwait(false);
-        var effectiveUserId = await _secrets.GetAsync(SecretUserId, ct).ConfigureAwait(false);
+        string? effectivePassphrase = await this.secrets.GetAsync(SecretPassphrase, ct).ConfigureAwait(false);
+        string? effectiveAuthToken = await this.secrets.GetAsync(SecretAuthToken, ct).ConfigureAwait(false);
+        string? effectiveUserId = await this.secrets.GetAsync(SecretUserId, ct).ConfigureAwait(false);
 
         if (string.IsNullOrWhiteSpace(effectivePassphrase) || string.IsNullOrWhiteSpace(effectiveUserId))
         {
@@ -99,8 +91,8 @@ public sealed class DesktopCloudSyncService
         }
 
         var deviceId = await EnsureDeviceIdAsync(ct).ConfigureAwait(false);
-        var kdfSalt = await EnsureKdfSaltAsync(ct).ConfigureAwait(false);
-        var masterKey = CloudCrypto.DeriveMasterKey(effectivePassphrase, kdfSalt, _kdfParams);
+        byte[] kdfSalt = await EnsureKdfSaltAsync(ct).ConfigureAwait(false);
+        byte[] masterKey = CloudCrypto.DeriveMasterKey(effectivePassphrase, kdfSalt, this.kdfParams);
 
         HttpClient? ownedHttp = null;
         try
@@ -123,8 +115,7 @@ public sealed class DesktopCloudSyncService
 
             if (httpClientOverride is not null)
             {
-                if (http.BaseAddress is null)
-                    http.BaseAddress = serverUri;
+                http.BaseAddress ??= serverUri;
                 if (http.DefaultRequestHeaders.Authorization is null && !string.IsNullOrWhiteSpace(effectiveAuthToken))
                 {
                     http.DefaultRequestHeaders.Authorization =
@@ -149,24 +140,24 @@ public sealed class DesktopCloudSyncService
                     ct).ConfigureAwait(false);
             }
 
-            var latestSeq = Math.Max(lastSeq, pull.LatestSeq);
+            long latestSeq = Math.Max(lastSeq, pull.LatestSeq);
             if (pull.MergedSnapshot is not null)
             {
-                await _store.MergeSyncableStateAsync(pull.MergedSnapshot, ct).ConfigureAwait(false);
-                await _workspaceState.LoadPersistedRevisionsAsync(ct).ConfigureAwait(false);
+                await this.store.MergeSyncableStateAsync(pull.MergedSnapshot, ct).ConfigureAwait(false);
+                await this.workspaceState.LoadPersistedRevisionsAsync(ct).ConfigureAwait(false);
             }
 
             if (latestSeq > lastSeq)
-                await _store.SetSettingAsync(KeyLastSeq, latestSeq.ToString(CultureInfo.InvariantCulture), ct).ConfigureAwait(false);
+                await this.store.SetSettingAsync(KeyLastSeq, latestSeq.ToString(CultureInfo.InvariantCulture), ct).ConfigureAwait(false);
 
-            var localSnapshot = await _store.ExportSyncableStateAsync(ct: ct).ConfigureAwait(false);
+            var localSnapshot = await this.store.ExportSyncableStateAsync(ct: ct).ConfigureAwait(false);
             var push = await client.PushAsync(localSnapshot, baseSeq: latestSeq, ct: ct).ConfigureAwait(false);
             if (!push.Ok)
             {
                 if (push.Conflict && push.MergedSnapshot is not null)
                 {
-                    await _store.MergeSyncableStateAsync(push.MergedSnapshot, ct).ConfigureAwait(false);
-                    await _workspaceState.LoadPersistedRevisionsAsync(ct).ConfigureAwait(false);
+                    await this.store.MergeSyncableStateAsync(push.MergedSnapshot, ct).ConfigureAwait(false);
+                    await this.workspaceState.LoadPersistedRevisionsAsync(ct).ConfigureAwait(false);
                 }
 
                 return await BuildStatusAsync(
@@ -181,14 +172,14 @@ public sealed class DesktopCloudSyncService
 
             if (push.MergedSnapshot is not null)
             {
-                await _store.MergeSyncableStateAsync(push.MergedSnapshot, ct).ConfigureAwait(false);
-                await _workspaceState.LoadPersistedRevisionsAsync(ct).ConfigureAwait(false);
+                await this.store.MergeSyncableStateAsync(push.MergedSnapshot, ct).ConfigureAwait(false);
+                await this.workspaceState.LoadPersistedRevisionsAsync(ct).ConfigureAwait(false);
             }
 
             latestSeq = Math.Max(latestSeq, push.LatestSeq);
             var syncedAt = DateTimeOffset.UtcNow;
-            await _store.SetSettingAsync(KeyLastSeq, latestSeq.ToString(CultureInfo.InvariantCulture), ct).ConfigureAwait(false);
-            await _store.SetSettingAsync(KeyLastSyncedAt, syncedAt.ToString("O", CultureInfo.InvariantCulture), ct).ConfigureAwait(false);
+            await this.store.SetSettingAsync(KeyLastSeq, latestSeq.ToString(CultureInfo.InvariantCulture), ct).ConfigureAwait(false);
+            await this.store.SetSettingAsync(KeyLastSyncedAt, syncedAt.ToString("O", CultureInfo.InvariantCulture), ct).ConfigureAwait(false);
 
             return await BuildStatusAsync(
                 configured: true,
@@ -221,18 +212,18 @@ public sealed class DesktopCloudSyncService
         }
     }
 
-    private async Task<(string ServerUrl, long LastSeq, DateTimeOffset? LastSyncedAt)> ReadMetadataAsync(CancellationToken ct)
+    async Task<(string ServerUrl, long LastSeq, DateTimeOffset? LastSyncedAt)> ReadMetadataAsync(CancellationToken ct)
     {
-        var serverUrl = await _store.GetSettingAsync(KeyServerUrl, ct).ConfigureAwait(false);
+        string? serverUrl = await this.store.GetSettingAsync(KeyServerUrl, ct).ConfigureAwait(false);
         if (string.IsNullOrWhiteSpace(serverUrl))
             serverUrl = UiCloudSettings.DefaultServerUrl;
 
-        var lastSeqRaw = await _store.GetSettingAsync(KeyLastSeq, ct).ConfigureAwait(false);
-        var lastSeq = long.TryParse(lastSeqRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsedSeq) && parsedSeq >= 0
+        string? lastSeqRaw = await this.store.GetSettingAsync(KeyLastSeq, ct).ConfigureAwait(false);
+        long lastSeq = long.TryParse(lastSeqRaw, NumberStyles.Integer, CultureInfo.InvariantCulture, out long parsedSeq) && parsedSeq >= 0
             ? parsedSeq
             : 0L;
 
-        var lastSyncedRaw = await _store.GetSettingAsync(KeyLastSyncedAt, ct).ConfigureAwait(false);
+        string? lastSyncedRaw = await this.store.GetSettingAsync(KeyLastSyncedAt, ct).ConfigureAwait(false);
         DateTimeOffset? lastSyncedAt = DateTimeOffset.TryParse(
             lastSyncedRaw,
             CultureInfo.InvariantCulture,
@@ -244,25 +235,25 @@ public sealed class DesktopCloudSyncService
         return (serverUrl.Trim(), lastSeq, lastSyncedAt);
     }
 
-    private async Task<Guid> EnsureDeviceIdAsync(CancellationToken ct)
+    async Task<Guid> EnsureDeviceIdAsync(CancellationToken ct)
     {
-        var raw = await _store.GetSettingAsync(KeyDeviceId, ct).ConfigureAwait(false);
+        string? raw = await this.store.GetSettingAsync(KeyDeviceId, ct).ConfigureAwait(false);
         if (Guid.TryParse(raw, out var existing) && existing != Guid.Empty)
             return existing;
 
         var created = Guid.NewGuid();
-        await _store.SetSettingAsync(KeyDeviceId, created.ToString("D"), ct).ConfigureAwait(false);
+        await this.store.SetSettingAsync(KeyDeviceId, created.ToString("D"), ct).ConfigureAwait(false);
         return created;
     }
 
-    private async Task<byte[]> EnsureKdfSaltAsync(CancellationToken ct)
+    async Task<byte[]> EnsureKdfSaltAsync(CancellationToken ct)
     {
-        var raw = await _secrets.GetAsync(SecretKdfSalt, ct).ConfigureAwait(false);
+        string? raw = await this.secrets.GetAsync(SecretKdfSalt, ct).ConfigureAwait(false);
         if (!string.IsNullOrWhiteSpace(raw))
         {
             try
             {
-                var decoded = Convert.FromBase64String(raw);
+                byte[] decoded = Convert.FromBase64String(raw);
                 if (decoded.Length == CloudCrypto.SaltBytes)
                     return decoded;
             }
@@ -272,12 +263,12 @@ public sealed class DesktopCloudSyncService
             }
         }
 
-        var generated = CloudCrypto.GenerateSalt();
-        await _secrets.SetAsync(SecretKdfSalt, Convert.ToBase64String(generated), ct).ConfigureAwait(false);
+        byte[] generated = CloudCrypto.GenerateSalt();
+        await this.secrets.SetAsync(SecretKdfSalt, Convert.ToBase64String(generated), ct).ConfigureAwait(false);
         return generated;
     }
 
-    private async Task<UiCloudSyncStatus> BuildStatusAsync(
+    async Task<UiCloudSyncStatus> BuildStatusAsync(
         bool configured,
         string serverUrl,
         long lastSeq,
@@ -286,14 +277,14 @@ public sealed class DesktopCloudSyncService
         bool ok,
         CancellationToken ct)
     {
-        var revisions = await _store.ListSpecRevisionsAsync(limit: 1000, ct).ConfigureAwait(false);
+        var revisions = await this.store.ListSpecRevisionsAsync(limit: 1000, ct).ConfigureAwait(false);
         return new UiCloudSyncStatus(
             Configured: configured,
             ServerUrl: serverUrl,
             LastSeq: lastSeq,
             LastSyncedAt: lastSyncedAt,
             SpecRevisionCount: revisions.Count,
-            ActiveSpecName: _workspaceState.ActiveSpec.Metadata.Name,
+            ActiveSpecName: this.workspaceState.ActiveSpec.Metadata.Name,
             Message: message,
             Ok: ok);
     }

@@ -1,6 +1,6 @@
+using System.Globalization;
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -15,7 +15,6 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
-using Stripe;
 using Stripe.Checkout;
 using Xunit;
 
@@ -27,22 +26,22 @@ public sealed class UnitConfigAndEntitlementTests
     public void Ed25519KeyLoader_SupportsAllFormatsAndAutoGeneratesKeyFile()
     {
         var key = Ed25519KeyLoader.GenerateKey();
-        var pem = Ed25519KeyLoader.ExportPkcs8Pem(key);
-        var b64Pem = Convert.ToBase64String(Encoding.UTF8.GetBytes(pem));
-        var seed = key.GetEncoded();
-        var b64Seed = Convert.ToBase64String(seed);
-        var fake64 = Convert.ToBase64String(seed.Concat(key.GeneratePublicKey().GetEncoded()).ToArray());
+        string pem = Ed25519KeyLoader.ExportPkcs8Pem(key);
+        string b64Pem = Convert.ToBase64String(Encoding.UTF8.GetBytes(pem));
+        byte[] seed = key.GetEncoded();
+        string b64Seed = Convert.ToBase64String(seed);
+        string fake64 = Convert.ToBase64String(seed.Concat(key.GeneratePublicKey().GetEncoded()).ToArray());
 
-        foreach (var format in new[] { pem, b64Pem, b64Seed, fake64 })
+        foreach (string? format in new[] { pem, b64Pem, b64Seed, fake64 })
         {
             var parsed = Ed25519KeyLoader.ParsePrivateKey(format);
             Assert.Equal(seed, parsed.GetEncoded());
         }
 
-        var tmpDir = Path.Combine(Path.GetTempPath(), $"mailien-key-test-{Guid.NewGuid():N}");
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"mailien-key-test-{Guid.NewGuid():N}");
         try
         {
-            var keyPath = Path.Combine(tmpDir, "jwt_ed25519.pem");
+            string keyPath = Path.Combine(tmpDir, "jwt_ed25519.pem");
             var (first, autoCreated1) = Ed25519KeyLoader.LoadOrCreateKeyFile(keyPath);
             Assert.True(autoCreated1);
             Assert.True(System.IO.File.Exists(keyPath));
@@ -72,12 +71,12 @@ public sealed class UnitConfigAndEntitlementTests
         var user = new UserRecord(Guid.NewGuid(), "rob@example.com", null, now, null);
         var sub = new SubscriptionRecord(user.Id, null, null, "pro_monthly", "active", now, now.AddMonths(1), false, null, now);
 
-        var token = jwtSvc.SignAccessToken(user, sub, now);
+        string token = jwtSvc.SignAccessToken(user, sub, now);
         Assert.True(jwtSvc.TryVerifyAccessToken(token, out var verifiedId));
         Assert.Equal(user.Id, verifiedId);
 
         // Tamper payload
-        var parts = token.Split('.');
+        string[] parts = token.Split('.');
         Assert.False(jwtSvc.TryVerifyAccessToken($"{parts[0]}.{parts[1]}x.{parts[2]}", out _));
 
         // Expired token
@@ -127,7 +126,7 @@ public sealed class UnitConfigAndEntitlementTests
             }));
         Assert.Contains("ALLOWED_EMAILS", exSelf.Message);
 
-        var tmpDir = Path.Combine(Path.GetTempPath(), $"mailien-cfg-test-{Guid.NewGuid():N}");
+        string tmpDir = Path.Combine(Path.GetTempPath(), $"mailien-cfg-test-{Guid.NewGuid():N}");
         try
         {
             var cfg = ServerConfig.LoadFromEnv(k => k switch
@@ -150,13 +149,13 @@ public sealed class UnitConfigAndEntitlementTests
         }
     }
 
-    private sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
+    sealed class FixedTimeProvider(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
     }
 }
 
-internal sealed class FakeAuthMailer : IAuthMailer
+sealed class FakeAuthMailer : IAuthMailer
 {
     public List<(string Email, string ChallengeId, string Code, string MagicLink)> Sent { get; } = [];
 
@@ -167,7 +166,7 @@ internal sealed class FakeAuthMailer : IAuthMailer
     }
 }
 
-internal sealed class FakeStripeGateway : IStripeGateway
+sealed class FakeStripeGateway : IStripeGateway
 {
     public SessionCreateOptions? LastCheckoutOptions { get; private set; }
     public Stripe.BillingPortal.SessionCreateOptions? LastPortalOptions { get; private set; }
@@ -188,12 +187,12 @@ internal sealed class FakeStripeGateway : IStripeGateway
     }
 }
 
-internal sealed class QueuedChatClient : IChatClient
+sealed class QueuedChatClient : IChatClient
 {
-    private readonly Queue<Func<IReadOnlyList<ChatMessage>, ChatResponse>> _handlers = new();
+    readonly Queue<Func<IReadOnlyList<ChatMessage>, ChatResponse>> handlers = new();
     public List<IReadOnlyList<ChatMessage>> ReceivedMessages { get; } = [];
 
-    public void Enqueue(Func<IReadOnlyList<ChatMessage>, ChatResponse> handler) => _handlers.Enqueue(handler);
+    public void Enqueue(Func<IReadOnlyList<ChatMessage>, ChatResponse> handler) => handlers.Enqueue(handler);
 
     public void EnqueueText(string text, string model = "fake-gemini", long inTok = 100, long outTok = 50) =>
         Enqueue(_ => new ChatResponse(new ChatMessage(ChatRole.Assistant, text))
@@ -206,9 +205,9 @@ internal sealed class QueuedChatClient : IChatClient
     {
         var list = messages.ToList();
         ReceivedMessages.Add(list);
-        if (_handlers.Count == 0)
-            throw new InvalidOperationException("No fake AI response queued.");
-        return Task.FromResult(_handlers.Dequeue()(list));
+        return handlers.Count == 0
+            ? throw new InvalidOperationException("No fake AI response queued.")
+            : Task.FromResult(handlers.Dequeue()(list));
     }
 
     public async IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
@@ -224,18 +223,18 @@ internal sealed class QueuedChatClient : IChatClient
 }
 
 [CollectionDefinition("ServerEnv", DisableParallelization = true)]
-public sealed class ServerEnvCollection { }
+public sealed class ServerEnvDefinition { }
 
 [Collection("ServerEnv")]
 public sealed class ServerIntegrationTests
 {
-    private const string WebhookSecret = "whsec_test_secret_123456";
-    private const string PriceMonthly = "price_mailien_monthly";
-    private const string PriceAnnual = "price_mailien_annual";
+    const string WebhookSecret = "whsec_test_secret_123456";
+    const string PriceMonthly = "price_mailien_monthly";
+    const string PriceAnnual = "price_mailien_annual";
 
-    private sealed class TestApp : IDisposable
+    sealed class TestApp : IDisposable
     {
-        private readonly Dictionary<string, string?> _prevEnv = new();
+        readonly Dictionary<string, string?> prevEnv = [];
         public WebApplicationFactory<Program> Factory { get; }
         public HttpClient Client { get; }
         public FakeAuthMailer Mailer { get; } = new();
@@ -246,7 +245,7 @@ public sealed class ServerIntegrationTests
         public TestApp(bool selfHosted, string? allowedEmails = null, bool enableAi = true, int quota = 1500)
         {
             var key = Ed25519KeyLoader.GenerateKey();
-            var b64Key = Convert.ToBase64String(Encoding.UTF8.GetBytes(Ed25519KeyLoader.ExportPkcs8Pem(key)));
+            string b64Key = Convert.ToBase64String(Encoding.UTF8.GetBytes(Ed25519KeyLoader.ExportPkcs8Pem(key)));
 
             var env = new Dictionary<string, string?>
             {
@@ -257,7 +256,7 @@ public sealed class ServerIntegrationTests
                 ["JWT_ED25519_PRIVATE_KEY_B64"] = b64Key,
                 ["GEMINI_API_KEY"] = enableAi ? "fake-gem" : "",
                 ["OPENROUTER_API_KEY"] = enableAi ? "fake-or" : "",
-                ["AI_MONTHLY_QUOTA_PRO"] = quota.ToString(),
+                ["AI_MONTHLY_QUOTA_PRO"] = quota.ToString(CultureInfo.InvariantCulture),
                 ["STRIPE_SECRET_KEY"] = "sk_test_fake",
                 ["STRIPE_WEBHOOK_SECRET"] = WebhookSecret,
                 ["STRIPE_PRICE_PRO_MONTHLY"] = PriceMonthly,
@@ -272,23 +271,23 @@ public sealed class ServerIntegrationTests
 
             foreach (var kv in env)
             {
-                _prevEnv[kv.Key] = Environment.GetEnvironmentVariable(kv.Key);
+                prevEnv[kv.Key] = Environment.GetEnvironmentVariable(kv.Key);
                 Environment.SetEnvironmentVariable(kv.Key, kv.Value);
             }
 
             Factory = new WebApplicationFactory<Program>().WithWebHostBuilder(b =>
             {
-                b.UseEnvironment("Testing");
-                b.ConfigureServices(services =>
+                _ = b.UseEnvironment("Testing");
+                _ = b.ConfigureServices(services =>
                 {
-                    services.RemoveAll<ICloudStore>();
-                    services.AddSingleton<ICloudStore>(Store);
-                    services.RemoveAll<IAuthMailer>();
-                    services.AddSingleton<IAuthMailer>(Mailer);
-                    services.RemoveAll<IStripeGateway>();
-                    services.AddSingleton<IStripeGateway>(Stripe);
-                    services.RemoveAll<IChatClient>();
-                    services.AddSingleton<IChatClient>(Chat);
+                    _ = services.RemoveAll<ICloudStore>();
+                    _ = services.AddSingleton<ICloudStore>(Store);
+                    _ = services.RemoveAll<IAuthMailer>();
+                    _ = services.AddSingleton<IAuthMailer>(Mailer);
+                    _ = services.RemoveAll<IStripeGateway>();
+                    _ = services.AddSingleton<IStripeGateway>(Stripe);
+                    _ = services.RemoveAll<IChatClient>();
+                    _ = services.AddSingleton<IChatClient>(Chat);
                 });
             });
 
@@ -300,13 +299,13 @@ public sealed class ServerIntegrationTests
             var startResp = await Client.PostAsJsonAsync("/v1/auth/start", new { email });
             Assert.Equal(HttpStatusCode.Accepted, startResp.StatusCode);
             var startJson = await startResp.Content.ReadFromJsonAsync<JsonElement>();
-            var challengeId = startJson.GetProperty("challenge_id").GetString()!;
-            var sent = Mailer.Sent.Last(s => s.Email == email.ToLowerInvariant());
+            string challengeId = startJson.GetProperty("challenge_id").GetString()!;
+            var (_, _, code, _) = Mailer.Sent.Last(s => string.Equals(s.Email, email, StringComparison.OrdinalIgnoreCase));
 
             var verifyResp = await Client.PostAsJsonAsync("/v1/auth/verify", new
             {
                 challenge_id = challengeId,
-                code = sent.Code,
+                code,
                 device_id = Guid.NewGuid().ToString(),
                 device_name = "test-device"
             });
@@ -320,7 +319,7 @@ public sealed class ServerIntegrationTests
 
         public async Task ActivateProViaWebhookAsync(Guid userId, string subId = "sub_test_1", string custId = "cus_test_123")
         {
-            var payload = $$"""
+            string payload = $$"""
                 {
                   "id": "evt_checkout_{{Guid.NewGuid():N}}",
                   "object": "event",
@@ -344,10 +343,10 @@ public sealed class ServerIntegrationTests
 
         public async Task<HttpResponseMessage> PostSignedWebhookAsync(string jsonPayload, string? secret = null)
         {
-            var ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
-            var signedPayload = $"{ts}.{jsonPayload}";
+            long ts = DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+            string signedPayload = $"{ts}.{jsonPayload}";
             using var hmac = new HMACSHA256(Encoding.UTF8.GetBytes(secret ?? WebhookSecret));
-            var sig = Convert.ToHexStringLower(hmac.ComputeHash(Encoding.UTF8.GetBytes(signedPayload)));
+            string sig = Convert.ToHexStringLower(hmac.ComputeHash(Encoding.UTF8.GetBytes(signedPayload)));
 
             using var req = new HttpRequestMessage(HttpMethod.Post, "/v1/webhooks/stripe")
             {
@@ -361,12 +360,12 @@ public sealed class ServerIntegrationTests
         {
             Client.Dispose();
             Factory.Dispose();
-            foreach (var kv in _prevEnv)
+            foreach (var kv in prevEnv)
                 Environment.SetEnvironmentVariable(kv.Key, kv.Value);
         }
     }
 
-    private static HttpRequestMessage BearerRequest(HttpMethod method, string url, string token, object? body = null)
+    static HttpRequestMessage BearerRequest(HttpMethod method, string url, string token, object? body = null)
     {
         var req = new HttpRequestMessage(method, url);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
@@ -411,12 +410,12 @@ public sealed class ServerIntegrationTests
         // First rotation succeeds
         var r1 = await app.Client.PostAsJsonAsync("/v1/auth/refresh", new { refresh_token = refresh1 });
         Assert.Equal(HttpStatusCode.OK, r1.StatusCode);
-        var refresh2 = (await r1.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("refresh_token").GetString()!;
+        string refresh2 = (await r1.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("refresh_token").GetString()!;
 
         // Reusing refresh1 fails with token_reused and revokes refresh2!
         var reuse = await app.Client.PostAsJsonAsync("/v1/auth/refresh", new { refresh_token = refresh1 });
         Assert.Equal(HttpStatusCode.Unauthorized, reuse.StatusCode);
-        var reuseErr = (await reuse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetProperty("code").GetString();
+        string? reuseErr = (await reuse.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("error").GetProperty("code").GetString();
         Assert.Equal("token_reused", reuseErr);
 
         var revoked = await app.Client.PostAsJsonAsync("/v1/auth/refresh", new { refresh_token = refresh2 });
@@ -444,7 +443,7 @@ public sealed class ServerIntegrationTests
         Assert.Equal(HttpStatusCode.BadRequest, badSig.StatusCode);
 
         // Unrelated product ignored cleanly
-        var unrelated = """
+        string unrelated = /*lang=json,strict*/ """
             {"id":"evt_other_1","object":"event","type":"checkout.session.completed","data":{"object":{"id":"cs_other","metadata":{"app":"caballus"}}}}
             """;
         var ignoredResp = await app.PostSignedWebhookAsync(unrelated);
@@ -456,6 +455,172 @@ public sealed class ServerIntegrationTests
         var meJson = await (await app.Client.SendAsync(BearerRequest(HttpMethod.Get, "/v1/auth/me", token))).Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal("active", meJson.GetProperty("subscription").GetProperty("status").GetString());
         Assert.Equal("pro_monthly", meJson.GetProperty("subscription").GetProperty("plan").GetString());
+    }
+
+    [Fact]
+    public async Task Billing_Webhooks_CoverCheckoutSubscriptionInvoiceAndIgnoredScopes()
+    {
+        using var app = new TestApp(selfHosted: false);
+        var (token, _, userId) = await app.SignInAsync("billing-matrix@example.com");
+
+        // 1. Checkout scoped strictly by annual line_items price (no app metadata)
+        string checkoutAnnual = $$"""
+            {
+              "id": "evt_chk_annual",
+              "object": "event",
+              "type": "checkout.session.completed",
+              "data": {
+                "object": {
+                  "id": "cs_annual",
+                  "customer": "cus_matrix_1",
+                  "subscription": "sub_matrix_1",
+                  "client_reference_id": "{{userId}}",
+                  "line_items": { "data": [ { "price": { "id": "{{PriceAnnual}}" } } ] }
+                }
+              }
+            }
+            """;
+        var r1 = await app.PostSignedWebhookAsync(checkoutAnnual);
+        Assert.Equal(HttpStatusCode.OK, r1.StatusCode);
+        var me1 = await (await app.Client.SendAsync(BearerRequest(HttpMethod.Get, "/v1/auth/me", token))).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("pro_annual", me1.GetProperty("subscription").GetProperty("plan").GetString());
+        Assert.Equal("active", me1.GetProperty("subscription").GetProperty("status").GetString());
+
+        // 2. Checkout with unresolved user succeeds cleanly without throwing
+        string checkoutUnresolved = $$"""
+            {
+              "id": "evt_chk_unresolved",
+              "object": "event",
+              "type": "checkout.session.completed",
+              "data": {
+                "object": {
+                  "id": "cs_unknown",
+                  "customer": "cus_missing",
+                  "line_items": { "data": [ { "price": { "id": "{{PriceMonthly}}" } } ] }
+                }
+              }
+            }
+            """;
+        Assert.Equal(HttpStatusCode.OK, (await app.PostSignedWebhookAsync(checkoutUnresolved)).StatusCode);
+
+        // 3. Unscoped subscription event ignored
+        string subIgnored = /*lang=json,strict*/ """
+            {
+              "id": "evt_sub_ignored",
+              "object": "event",
+              "type": "customer.subscription.created",
+              "data": {
+                "object": {
+                  "id": "sub_other",
+                  "customer": "cus_other",
+                  "status": "active",
+                  "items": { "data": [ { "price": { "id": "price_other" } } ] }
+                }
+              }
+            }
+            """;
+        Assert.True((await (await app.PostSignedWebhookAsync(subIgnored)).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("ignored").GetBoolean());
+
+        // 4. Subscription updated -> past_due sets 7-day grace window & cancel_at_period_end
+        long pStart = DateTimeOffset.UtcNow.AddDays(-5).ToUnixTimeSeconds();
+        long pEnd = DateTimeOffset.UtcNow.AddDays(25).ToUnixTimeSeconds();
+        string subPastDue = $$"""
+            {
+              "id": "evt_sub_pastdue",
+              "object": "event",
+              "type": "customer.subscription.updated",
+              "data": {
+                "object": {
+                  "id": "sub_matrix_1",
+                  "customer": "cus_matrix_1",
+                  "status": "past_due",
+                  "cancel_at_period_end": true,
+                  "items": { "data": [ { "price": { "id": "{{PriceMonthly}}" }, "current_period_start": {{pStart}}, "current_period_end": {{pEnd}} } ] }
+                }
+              }
+            }
+            """;
+        Assert.Equal(HttpStatusCode.OK, (await app.PostSignedWebhookAsync(subPastDue)).StatusCode);
+        var me2 = await (await app.Client.SendAsync(BearerRequest(HttpMethod.Get, "/v1/auth/me", token))).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("past_due", me2.GetProperty("subscription").GetProperty("status").GetString());
+        Assert.Equal("pro_monthly", me2.GetProperty("subscription").GetProperty("plan").GetString());
+        Assert.True(me2.GetProperty("subscription").GetProperty("cancel_at_period_end").GetBoolean());
+        Assert.True(me2.GetProperty("subscription").GetProperty("grace_until").GetInt64() > pEnd);
+
+        // 5. Invoice paid via parent.subscription_details restores active
+        string invPaid = $$"""
+            {
+              "id": "evt_inv_paid",
+              "object": "event",
+              "type": "invoice.paid",
+              "data": {
+                "object": {
+                  "customer": "cus_matrix_1",
+                  "parent": { "subscription_details": { "subscription": "sub_matrix_1", "metadata": { "app": "mailien" } } },
+                  "lines": { "data": [ { "period": { "start": {{pStart}}, "end": {{pEnd}} } } ] }
+                }
+              }
+            }
+            """;
+        Assert.Equal(HttpStatusCode.OK, (await app.PostSignedWebhookAsync(invPaid)).StatusCode);
+        var me3 = await (await app.Client.SendAsync(BearerRequest(HttpMethod.Get, "/v1/auth/me", token))).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("active", me3.GetProperty("subscription").GetProperty("status").GetString());
+
+        // 6. Invoice payment_failed via lines.data pricing & subscription_item_details
+        string invFailed = $$"""
+            {
+              "id": "evt_inv_fail",
+              "object": "event",
+              "type": "invoice.payment_failed",
+              "data": {
+                "object": {
+                  "customer": "cus_matrix_1",
+                  "lines": {
+                    "data": [
+                      {
+                        "pricing": { "price_details": { "price": "{{PriceMonthly}}" } },
+                        "parent": { "subscription_item_details": { "subscription": "sub_matrix_1" } }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+            """;
+        Assert.Equal(HttpStatusCode.OK, (await app.PostSignedWebhookAsync(invFailed)).StatusCode);
+        var me4 = await (await app.Client.SendAsync(BearerRequest(HttpMethod.Get, "/v1/auth/me", token))).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("past_due", me4.GetProperty("subscription").GetProperty("status").GetString());
+
+        // 7. Unscoped invoice ignored
+        string invIgnored = /*lang=json,strict*/ """
+            {
+              "id": "evt_inv_ignored",
+              "object": "event",
+              "type": "invoice.paid",
+              "data": { "object": { "customer": "cus_other", "lines": { "data": [ { "pricing": { "price_details": { "price": "price_other" } } } ] } } }
+            }
+            """;
+        Assert.True((await (await app.PostSignedWebhookAsync(invIgnored)).Content.ReadFromJsonAsync<JsonElement>()).GetProperty("ignored").GetBoolean());
+
+        // 8. Subscription deleted marks canceled
+        string subDeleted = $$"""
+            {
+              "id": "evt_sub_del",
+              "object": "event",
+              "type": "customer.subscription.deleted",
+              "data": {
+                "object": {
+                  "id": "sub_matrix_1",
+                  "customer": "cus_matrix_1",
+                  "status": "canceled",
+                  "items": { "data": [ { "plan": { "id": "{{PriceMonthly}}" }, "current_period_end": {{pEnd}} } ] }
+                }
+              }
+            }
+            """;
+        Assert.Equal(HttpStatusCode.OK, (await app.PostSignedWebhookAsync(subDeleted)).StatusCode);
+        var me5 = await (await app.Client.SendAsync(BearerRequest(HttpMethod.Get, "/v1/auth/me", token))).Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("canceled", me5.GetProperty("subscription").GetProperty("status").GetString());
     }
 
     [Fact]
@@ -474,7 +639,7 @@ public sealed class ServerIntegrationTests
 
         await app.ActivateProViaWebhookAsync(userId);
 
-        app.Chat.EnqueueText("""{"verdict":"likely_scam","confidence":0.95,"red_flags":["gift cards"],"summary":"Likely phishing."}""");
+        app.Chat.EnqueueText(/*lang=json,strict*/ """{"verdict":"likely_scam","confidence":0.95,"red_flags":["gift cards"],"summary":"Likely phishing."}""");
 
         // First check hits AI and consumes quota 1/1
         var first = await app.Client.SendAsync(BearerRequest(HttpMethod.Post, "/v1/ai/scam-check", token, new
@@ -583,9 +748,9 @@ public sealed class ServerIntegrationTests
         using var app = new TestApp(selfHosted: true);
         var (token, _, _) = await app.SignInAsync("sync@example.com");
 
-        var nonce = Convert.ToBase64String(new byte[24]);
-        var salt = Convert.ToBase64String(new byte[16]);
-        var cipher = Convert.ToBase64String(Encoding.UTF8.GetBytes("ciphertext-v2-spec"));
+        string nonce = Convert.ToBase64String(new byte[24]);
+        string salt = Convert.ToBase64String(new byte[16]);
+        string cipher = Convert.ToBase64String(Encoding.UTF8.GetBytes("ciphertext-v2-spec"));
 
         // Push initial schema v2 snapshot
         var snapResp = await app.Client.SendAsync(BearerRequest(HttpMethod.Post, "/v1/sync", token, new
@@ -600,7 +765,7 @@ public sealed class ServerIntegrationTests
             ciphertext_b64 = cipher
         }));
         Assert.Equal(HttpStatusCode.OK, snapResp.StatusCode);
-        var seq1 = (await snapResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("new_seq").GetInt64();
+        long seq1 = (await snapResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("new_seq").GetInt64();
 
         // Stale base_seq returns 409 Conflict with missed snapshot/deltas
         var conflictResp = await app.Client.SendAsync(BearerRequest(HttpMethod.Post, "/v1/sync", token, new
@@ -725,7 +890,7 @@ public sealed class ServerIntegrationTests
 
         // List & search
         var list = await app.Client.GetFromJsonAsync<JsonElement>("/v1/packs?q=minimal&tag=mobile");
-        Assert.Single(list.GetProperty("packs").EnumerateArray());
+        _ = Assert.Single(list.GetProperty("packs").EnumerateArray());
 
         // Fetch increments downloads
         var get1 = await app.Client.GetFromJsonAsync<JsonElement>("/v1/packs/minimal-pack");

@@ -7,7 +7,6 @@ using System.Text.Json;
 using System.Text.Json.Nodes;
 using Mailien.Domain;
 using Mailien.Domain.Contracts;
-using MimeKit;
 
 namespace Mailien.Providers;
 
@@ -32,22 +31,22 @@ public static class GmailOAuthPkceHelper
     {
         if (randomByteLength < 32)
             throw new ArgumentOutOfRangeException(nameof(randomByteLength), "PKCE verifier requires at least 32 random bytes.");
-        var raw = RandomNumberGenerator.GetBytes(randomByteLength);
+        byte[] raw = RandomNumberGenerator.GetBytes(randomByteLength);
         return ProviderHttpHelpers.ToBase64Url(raw);
     }
 
     public static string ComputeCodeChallengeS256(string codeVerifier)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(codeVerifier);
-        var hash = SHA256.HashData(Encoding.ASCII.GetBytes(codeVerifier));
+        byte[] hash = SHA256.HashData(Encoding.ASCII.GetBytes(codeVerifier));
         return ProviderHttpHelpers.ToBase64Url(hash);
     }
 
     public static PkceChallenge CreateChallenge()
     {
-        var verifier = GenerateCodeVerifier();
-        var challenge = ComputeCodeChallengeS256(verifier);
-        var state = ProviderHttpHelpers.ToBase64Url(RandomNumberGenerator.GetBytes(24));
+        string verifier = GenerateCodeVerifier();
+        string challenge = ComputeCodeChallengeS256(verifier);
+        string state = ProviderHttpHelpers.ToBase64Url(RandomNumberGenerator.GetBytes(24));
         return new PkceChallenge(verifier, challenge, state);
     }
 
@@ -55,18 +54,15 @@ public static class GmailOAuthPkceHelper
     {
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
-        JsonElement inner = root;
+        var inner = root;
         if (root.TryGetProperty("installed", out var inst) && inst.ValueKind == JsonValueKind.Object)
             inner = inst;
         else if (root.TryGetProperty("web", out var web) && web.ValueKind == JsonValueKind.Object)
             inner = web;
 
-        var id = inner.TryGetProperty("client_id", out var idEl) ? idEl.GetString()?.Trim() ?? string.Empty : string.Empty;
-        var secret = inner.TryGetProperty("client_secret", out var secEl) ? secEl.GetString()?.Trim() ?? string.Empty : string.Empty;
-        if (string.IsNullOrEmpty(id))
-            throw new FormatException("Google OAuth JSON is missing client_id.");
-
-        return (id, secret);
+        string id = inner.TryGetProperty("client_id", out var idEl) ? idEl.GetString()?.Trim() ?? string.Empty : string.Empty;
+        string secret = inner.TryGetProperty("client_secret", out var secEl) ? secEl.GetString()?.Trim() ?? string.Empty : string.Empty;
+        return string.IsNullOrEmpty(id) ? throw new FormatException("Google OAuth JSON is missing client_id.") : ((string ClientId, string ClientSecret))(id, secret);
     }
 
     public static Uri BuildAuthorizationUrl(
@@ -97,7 +93,7 @@ public static class GmailOAuthPkceHelper
             scopes.Add("https://www.googleapis.com/auth/contacts");
         }
 
-        var query = string.Join('&',
+        string query = string.Join('&',
             $"client_id={Uri.EscapeDataString(clientId.Trim())}",
             $"redirect_uri={Uri.EscapeDataString(redirectUri.Trim())}",
             "response_type=code",
@@ -134,24 +130,23 @@ public static class GmailOAuthPkceHelper
             fields["client_secret"] = clientSecret.Trim();
 
         using var resp = await httpClient.PostAsync(tokenEndpoint, new FormUrlEncodedContent(fields), ct).ConfigureAwait(false);
-        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
         var root = doc.RootElement;
         if (!resp.IsSuccessStatusCode || root.TryGetProperty("error", out _))
         {
-            var err = root.TryGetProperty("error_description", out var desc) ? desc.GetString()
+            string? err = root.TryGetProperty("error_description", out var desc) ? desc.GetString()
                 : root.TryGetProperty("error", out var e) ? e.GetString()
                 : resp.ReasonPhrase;
             return new GoogleOAuthTokenResult(false, string.Empty, string.Empty, 0, Error: err ?? "OAuth token exchange failed.");
         }
 
-        var accessToken = root.TryGetProperty("access_token", out var at) ? at.GetString() ?? string.Empty : string.Empty;
-        var refreshToken = root.TryGetProperty("refresh_token", out var rt) ? rt.GetString() ?? string.Empty : string.Empty;
-        var expires = root.TryGetProperty("expires_in", out var ex) && ex.ValueKind == JsonValueKind.Number ? ex.GetInt32() : 3600;
-        if (string.IsNullOrEmpty(accessToken))
-            return new GoogleOAuthTokenResult(false, string.Empty, string.Empty, 0, Error: "Google did not return an access token.");
-
-        return new GoogleOAuthTokenResult(true, accessToken, refreshToken, expires);
+        string accessToken = root.TryGetProperty("access_token", out var at) ? at.GetString() ?? string.Empty : string.Empty;
+        string refreshToken = root.TryGetProperty("refresh_token", out var rt) ? rt.GetString() ?? string.Empty : string.Empty;
+        int expires = root.TryGetProperty("expires_in", out var ex) && ex.ValueKind == JsonValueKind.Number ? ex.GetInt32() : 3600;
+        return string.IsNullOrEmpty(accessToken)
+            ? new GoogleOAuthTokenResult(false, string.Empty, string.Empty, 0, Error: "Google did not return an access token.")
+            : new GoogleOAuthTokenResult(true, accessToken, refreshToken, expires);
     }
 
     public static async Task<GoogleOAuthTokenResult> RefreshAccessTokenAsync(
@@ -176,19 +171,19 @@ public static class GmailOAuthPkceHelper
             fields["client_secret"] = clientSecret.Trim();
 
         using var resp = await httpClient.PostAsync(tokenEndpoint, new FormUrlEncodedContent(fields), ct).ConfigureAwait(false);
-        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
         var root = doc.RootElement;
         if (!resp.IsSuccessStatusCode || root.TryGetProperty("error", out _))
         {
-            var err = root.TryGetProperty("error_description", out var desc) ? desc.GetString()
+            string? err = root.TryGetProperty("error_description", out var desc) ? desc.GetString()
                 : root.TryGetProperty("error", out var e) ? e.GetString()
                 : resp.ReasonPhrase;
             return new GoogleOAuthTokenResult(false, string.Empty, string.Empty, 0, Error: err ?? "OAuth refresh failed.");
         }
 
-        var accessToken = root.TryGetProperty("access_token", out var at) ? at.GetString() ?? string.Empty : string.Empty;
-        var expires = root.TryGetProperty("expires_in", out var ex) && ex.ValueKind == JsonValueKind.Number ? ex.GetInt32() : 3600;
+        string accessToken = root.TryGetProperty("access_token", out var at) ? at.GetString() ?? string.Empty : string.Empty;
+        int expires = root.TryGetProperty("expires_in", out var ex) && ex.ValueKind == JsonValueKind.Number ? ex.GetInt32() : 3600;
         return new GoogleOAuthTokenResult(true, accessToken, refreshToken, expires);
     }
 
@@ -200,31 +195,31 @@ public static class GmailOAuthPkceHelper
         ArgumentNullException.ThrowIfNull(listener);
         using var client = await listener.AcceptTcpClientAsync(ct).ConfigureAwait(false);
         await using var stream = client.GetStream();
-        var buffer = new byte[8192];
-        var read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
-        var requestText = Encoding.ASCII.GetString(buffer, 0, read);
-        var firstLine = requestText.Split('\n')[0].Trim();
-        var parts = firstLine.Split(' ');
-        var pathAndQuery = parts.Length >= 2 ? parts[1] : "/";
+        byte[] buffer = new byte[8192];
+        int read = await stream.ReadAsync(buffer, ct).ConfigureAwait(false);
+        string requestText = Encoding.ASCII.GetString(buffer, 0, read);
+        string firstLine = requestText.Split('\n')[0].Trim();
+        string[] parts = firstLine.Split(' ');
+        string pathAndQuery = parts.Length >= 2 ? parts[1] : "/";
         var uri = new Uri($"http://127.0.0.1{pathAndQuery}");
 
         if (!uri.AbsolutePath.Equals("/callback", StringComparison.Ordinal))
         {
-            var notFound = Encoding.UTF8.GetBytes("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            byte[] notFound = Encoding.UTF8.GetBytes("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
             await stream.WriteAsync(notFound, ct).ConfigureAwait(false);
             return (null, "Unexpected callback path.");
         }
 
         var query = ParseQueryString(uri.Query);
-        var err = query.GetValueOrDefault("error");
-        var code = query.GetValueOrDefault("code");
-        var state = query.GetValueOrDefault("state");
+        string? err = query.GetValueOrDefault("error");
+        string? code = query.GetValueOrDefault("code");
+        string? state = query.GetValueOrDefault("state");
 
         async Task SendHtmlAsync(string msg)
         {
-            var html = $"<!doctype html><html><body style='font-family:sans-serif;padding:40px'><h2>Mailien</h2><p>{WebUtility.HtmlEncode(msg)}</p></body></html>";
-            var htmlBytes = Encoding.UTF8.GetBytes(html);
-            var header = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {htmlBytes.Length}\r\nConnection: close\r\n\r\n");
+            string html = $"<!doctype html><html><body style='font-family:sans-serif;padding:40px'><h2>Mailien</h2><p>{WebUtility.HtmlEncode(msg)}</p></body></html>";
+            byte[] htmlBytes = Encoding.UTF8.GetBytes(html);
+            byte[] header = Encoding.ASCII.GetBytes($"HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {htmlBytes.Length}\r\nConnection: close\r\n\r\n");
             await stream.WriteAsync(header, ct).ConfigureAwait(false);
             await stream.WriteAsync(htmlBytes, ct).ConfigureAwait(false);
         }
@@ -244,12 +239,12 @@ public static class GmailOAuthPkceHelper
         return (code, null);
     }
 
-    private static Dictionary<string, string> ParseQueryString(string query)
+    static Dictionary<string, string> ParseQueryString(string query)
     {
         var dict = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        foreach (string pair in query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
-            var eq = pair.IndexOf('=');
+            int eq = pair.IndexOf('=');
             if (eq > 0)
                 dict[Uri.UnescapeDataString(pair[..eq])] = Uri.UnescapeDataString(pair[(eq + 1)..].Replace('+', ' '));
         }
@@ -257,58 +252,47 @@ public static class GmailOAuthPkceHelper
     }
 }
 
-public sealed class GmailApiProvider : IMailProvider
+public sealed class GmailApiProvider(HttpClient httpClient, ISecretStore secrets, string baseUrl = GmailApiProvider.DefaultBaseUrl) : IMailProvider
 {
     public const string DefaultBaseUrl = "https://gmail.googleapis.com/gmail/v1";
 
-    private readonly HttpClient _http;
-    private readonly ISecretStore _secrets;
-    private readonly string _baseUrl;
-    private readonly Dictionary<string, IReadOnlyList<MailboxRecord>> _labelCache = new(StringComparer.Ordinal);
+    readonly HttpClient http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+    readonly ISecretStore secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
+    readonly string baseUrl = baseUrl.TrimEnd('/');
+    readonly Dictionary<string, IReadOnlyList<MailboxRecord>> labelCache = [with(StringComparer.Ordinal)];
 
     public string ProviderKind => "gmail_oauth";
 
-    public GmailApiProvider(HttpClient httpClient, ISecretStore secrets, string baseUrl = DefaultBaseUrl)
-    {
-        _http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
-        _baseUrl = baseUrl.TrimEnd('/');
-    }
-
-    public static string? MapSystemLabelRole(string gmailLabelId)
-    {
-        if (string.IsNullOrWhiteSpace(gmailLabelId))
-            return null;
-
-        return gmailLabelId switch
-        {
-            "INBOX" => "inbox",
-            "SENT" => "sent",
-            "DRAFT" => "drafts",
-            "TRASH" => "trash",
-            "SPAM" => "junk",
-            "STARRED" => "starred",
-            "IMPORTANT" => "important",
-            "UNREAD" => "unread",
-            "CHAT" => "chat",
-            _ when gmailLabelId.StartsWith("CATEGORY_", StringComparison.OrdinalIgnoreCase) => gmailLabelId.ToLowerInvariant(),
-            _ => null
-        };
-    }
+    public static string? MapSystemLabelRole(string gmailLabelId) => string.IsNullOrWhiteSpace(gmailLabelId)
+            ? null
+            : gmailLabelId switch
+            {
+                "INBOX" => "inbox",
+                "SENT" => "sent",
+                "DRAFT" => "drafts",
+                "TRASH" => "trash",
+                "SPAM" => "junk",
+                "STARRED" => "starred",
+                "IMPORTANT" => "important",
+                "UNREAD" => "unread",
+                "CHAT" => "chat",
+                _ when gmailLabelId.StartsWith("CATEGORY_", StringComparison.OrdinalIgnoreCase) => gmailLabelId.ToLowerInvariant(),
+                _ => null
+            };
 
     public async Task<ProviderSyncResult> SyncAsync(AccountRecord account, string? cursor, CancellationToken ct = default)
     {
         var labels = await ListLabelsAsync(account, ct).ConfigureAwait(false);
-        _labelCache[account.Id] = labels;
+        labelCache[account.Id] = labels;
         var labelsById = labels.ToDictionary(l => l.Id, l => l, StringComparer.Ordinal);
         var messages = new List<MessageRecord>();
         var deletedIds = new List<string>();
-        var nextCursor = cursor;
+        string? nextCursor = cursor;
 
         if (!string.IsNullOrWhiteSpace(cursor))
         {
             // Incremental sync via Gmail history API
-            using var histDoc = await SendGetJsonAsync(account, $"{_baseUrl}/users/me/history?startHistoryId={Uri.EscapeDataString(cursor)}&historyTypes=messageAdded&historyTypes=messageDeleted&historyTypes=labelAdded&historyTypes=labelRemoved", ct).ConfigureAwait(false);
+            using var histDoc = await SendGetJsonAsync(account, $"{this.baseUrl}/users/me/history?startHistoryId={Uri.EscapeDataString(cursor)}&historyTypes=messageAdded&historyTypes=messageDeleted&historyTypes=labelAdded&historyTypes=labelRemoved", ct).ConfigureAwait(false);
             if (histDoc.RootElement.TryGetProperty("historyId", out var hid))
                 nextCursor = hid.GetString();
 
@@ -327,14 +311,14 @@ public sealed class GmailApiProvider : IMailProvider
                             if (d.TryGetProperty("message", out var m) && m.TryGetProperty("id", out var idEl) && idEl.GetString() is { } mid)
                             {
                                 deletedIds.Add(mid);
-                                toFetch.Remove(mid);
+                                _ = toFetch.Remove(mid);
                             }
                         }
                     }
                 }
             }
 
-            foreach (var mid in toFetch)
+            foreach (string mid in toFetch)
             {
                 var msg = await GetMessageInternalAsync(account, mid, labelsById, ct).ConfigureAwait(false);
                 if (msg is not null)
@@ -343,12 +327,12 @@ public sealed class GmailApiProvider : IMailProvider
         }
         else
         {
-            using var listDoc = await SendGetJsonAsync(account, $"{_baseUrl}/users/me/messages?maxResults=50", ct).ConfigureAwait(false);
+            using var listDoc = await SendGetJsonAsync(account, $"{this.baseUrl}/users/me/messages?maxResults=50", ct).ConfigureAwait(false);
             if (listDoc.RootElement.TryGetProperty("messages", out var msgArr) && msgArr.ValueKind == JsonValueKind.Array)
             {
                 foreach (var item in msgArr.EnumerateArray())
                 {
-                    var mid = item.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                    string? mid = item.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
                     if (string.IsNullOrEmpty(mid))
                         continue;
                     var msg = await GetMessageInternalAsync(account, mid, labelsById, ct).ConfigureAwait(false);
@@ -359,10 +343,12 @@ public sealed class GmailApiProvider : IMailProvider
                 }
             }
             if (listDoc.RootElement.TryGetProperty("historyId", out var hid))
+            {
                 nextCursor = hid.GetString();
+            }
             else if (messages.Count > 0)
             {
-                using var prof = await SendGetJsonAsync(account, $"{_baseUrl}/users/me/profile", ct).ConfigureAwait(false);
+                using var prof = await SendGetJsonAsync(account, $"{this.baseUrl}/users/me/profile", ct).ConfigureAwait(false);
                 if (prof.RootElement.TryGetProperty("historyId", out var phid))
                     nextCursor = phid.GetString();
             }
@@ -379,17 +365,17 @@ public sealed class GmailApiProvider : IMailProvider
         return await GetMessageInternalAsync(account, messageId, labelsById, ct).ConfigureAwait(false);
     }
 
-    private async Task<MessageRecord?> GetMessageInternalAsync(
+    async Task<MessageRecord?> GetMessageInternalAsync(
         AccountRecord account,
         string messageId,
         IReadOnlyDictionary<string, MailboxRecord> labelsById,
         CancellationToken ct)
     {
-        var url = $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}?format=full";
+        string url = $"{this.baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}?format=full";
         using var resp = await SendWithAuthRetryAsync(account, () => new HttpRequestMessage(HttpMethod.Get, url), ct).ConfigureAwait(false);
         if (resp.StatusCode == HttpStatusCode.NotFound)
             return null;
-        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Gmail API");
 
@@ -397,56 +383,56 @@ public sealed class GmailApiProvider : IMailProvider
         return ParseGmailMessage(doc.RootElement, account.Id, labelsById);
     }
 
-    private static void CollectHistoryMessageIds(JsonElement entry, string propertyName, HashSet<string> target)
+    static void CollectHistoryMessageIds(JsonElement entry, string propertyName, HashSet<string> target)
     {
         if (entry.TryGetProperty(propertyName, out var arr) && arr.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in arr.EnumerateArray())
             {
                 if (item.TryGetProperty("message", out var m) && m.TryGetProperty("id", out var idEl) && idEl.GetString() is { } mid)
-                    target.Add(mid);
+                    _ = target.Add(mid);
             }
         }
     }
 
     public async Task<byte[]?> DownloadAttachmentAsync(AccountRecord account, string messageId, string attachmentId, CancellationToken ct = default)
     {
-        using var doc = await SendGetJsonAsync(account, $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}/attachments/{Uri.EscapeDataString(attachmentId)}", ct).ConfigureAwait(false);
-        if (doc.RootElement.TryGetProperty("data", out var dataEl) && dataEl.GetString() is { } b64)
-            return ProviderHttpHelpers.FromBase64Url(b64);
-        return null;
+        using var doc = await SendGetJsonAsync(account, $"{this.baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}/attachments/{Uri.EscapeDataString(attachmentId)}", ct).ConfigureAwait(false);
+        return doc.RootElement.TryGetProperty("data", out var dataEl) && dataEl.GetString() is { } b64
+            ? ProviderHttpHelpers.FromBase64Url(b64)
+            : null;
     }
 
     public async Task<IReadOnlyList<IdentityRecord>> GetSendAsIdentitiesAsync(AccountRecord account, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(account);
-        using var doc = await SendGetJsonAsync(account, $"{_baseUrl}/users/me/settings/sendAs", ct).ConfigureAwait(false);
+        using var doc = await SendGetJsonAsync(account, $"{this.baseUrl}/users/me/settings/sendAs", ct).ConfigureAwait(false);
         var list = new List<IdentityRecord>();
         if (!doc.RootElement.TryGetProperty("sendAs", out var arr) || arr.ValueKind != JsonValueKind.Array)
             return list;
 
         foreach (var item in arr.EnumerateArray())
         {
-            var email = item.TryGetProperty("sendAsEmail", out var ep) ? ep.GetString()?.Trim() ?? string.Empty : string.Empty;
+            string email = item.TryGetProperty("sendAsEmail", out var ep) ? ep.GetString()?.Trim() ?? string.Empty : string.Empty;
             if (string.IsNullOrWhiteSpace(email))
                 continue;
 
-            var isPrimary = item.TryGetProperty("isPrimary", out var pp) && pp.ValueKind == JsonValueKind.True;
-            var isDefault = item.TryGetProperty("isDefault", out var dp) && dp.ValueKind == JsonValueKind.True;
-            var verificationStatus = item.TryGetProperty("verificationStatus", out var vp) ? vp.GetString() : null;
+            bool isPrimary = item.TryGetProperty("isPrimary", out var pp) && pp.ValueKind == JsonValueKind.True;
+            bool isDefault = item.TryGetProperty("isDefault", out var dp) && dp.ValueKind == JsonValueKind.True;
+            string? verificationStatus = item.TryGetProperty("verificationStatus", out var vp) ? vp.GetString() : null;
             if (!isPrimary && !string.IsNullOrWhiteSpace(verificationStatus)
                 && !string.Equals(verificationStatus, "accepted", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }
 
-            var displayName = item.TryGetProperty("displayName", out var np) ? np.GetString()?.Trim() ?? string.Empty : string.Empty;
+            string displayName = item.TryGetProperty("displayName", out var np) ? np.GetString()?.Trim() ?? string.Empty : string.Empty;
             if (string.IsNullOrWhiteSpace(displayName))
                 displayName = account.DisplayName;
-            var replyTo = item.TryGetProperty("replyToAddress", out var rtp) ? rtp.GetString()?.Trim() : null;
+            string? replyTo = item.TryGetProperty("replyToAddress", out var rtp) ? rtp.GetString()?.Trim() : null;
             if (string.IsNullOrWhiteSpace(replyTo))
                 replyTo = null;
-            var sig = item.TryGetProperty("signature", out var sp) ? sp.GetString() ?? string.Empty : string.Empty;
+            string sig = item.TryGetProperty("signature", out var sp) ? sp.GetString() ?? string.Empty : string.Empty;
 
             list.Add(new IdentityRecord(
                 Id: $"gmail-sendas:{account.Id}:{email.ToLowerInvariant()}",
@@ -468,7 +454,7 @@ public sealed class GmailApiProvider : IMailProvider
         var mime = ImapSmtpProvider.BuildMimeMessage(request);
         using var ms = new MemoryStream();
         await mime.WriteToAsync(ms, ct).ConfigureAwait(false);
-        var raw = ProviderHttpHelpers.ToBase64Url(ms.ToArray());
+        string raw = ProviderHttpHelpers.ToBase64Url(ms.ToArray());
 
         var payloadObj = new JsonObject { ["raw"] = raw };
         if (!string.IsNullOrWhiteSpace(request.ThreadId)
@@ -478,8 +464,8 @@ public sealed class GmailApiProvider : IMailProvider
         {
             payloadObj["threadId"] = request.ThreadId.Trim();
         }
-        var payloadJson = payloadObj.ToJsonString();
-        var url = $"{_baseUrl}/users/me/messages/send";
+        string payloadJson = payloadObj.ToJsonString();
+        string url = $"{this.baseUrl}/users/me/messages/send";
         using var resp = await SendWithAuthRetryAsync(
             account,
             () => new HttpRequestMessage(HttpMethod.Post, url)
@@ -487,7 +473,7 @@ public sealed class GmailApiProvider : IMailProvider
                 Content = new StringContent(payloadJson, Encoding.UTF8, "application/json")
             },
             ct).ConfigureAwait(false);
-        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Gmail API");
 
@@ -498,11 +484,11 @@ public sealed class GmailApiProvider : IMailProvider
     public async Task ApplyMutationAsync(AccountRecord account, MailMutationRequest request, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(request);
-        foreach (var messageId in request.MessageIds)
+        foreach (string messageId in request.MessageIds)
         {
             if (request.Kind == MailMutationKind.PermanentDelete)
             {
-                var delUrl = $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}";
+                string delUrl = $"{this.baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}";
                 using var delResp = await SendWithAuthRetryAsync(account, () => new HttpRequestMessage(HttpMethod.Delete, delUrl), ct).ConfigureAwait(false);
                 if (!delResp.IsSuccessStatusCode)
                     throw ProviderHttpHelpers.ClassifyHttpError(delResp.StatusCode, await delResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "Gmail API");
@@ -511,7 +497,7 @@ public sealed class GmailApiProvider : IMailProvider
 
             if (request.Kind == MailMutationKind.Trash)
             {
-                var trashUrl = $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}/trash";
+                string trashUrl = $"{this.baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}/trash";
                 using var trashResp = await SendWithAuthRetryAsync(account, () => new HttpRequestMessage(HttpMethod.Post, trashUrl), ct).ConfigureAwait(false);
                 if (!trashResp.IsSuccessStatusCode)
                     throw ProviderHttpHelpers.ClassifyHttpError(trashResp.StatusCode, await trashResp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "Gmail API");
@@ -539,7 +525,7 @@ public sealed class GmailApiProvider : IMailProvider
                     break;
                 case MailMutationKind.AddLabel:
                 {
-                    var labelId = await ResolveGmailLabelIdAsync(account, request.MailboxId, request.Label, ct).ConfigureAwait(false);
+                        string? labelId = await ResolveGmailLabelIdAsync(account, request.MailboxId, request.Label, ct).ConfigureAwait(false);
                     if (string.IsNullOrWhiteSpace(labelId))
                         throw new ProviderRejectedException($"Gmail label '{request.Label ?? request.MailboxId}' does not exist.");
                     addLabels.Add(labelId);
@@ -547,7 +533,7 @@ public sealed class GmailApiProvider : IMailProvider
                 }
                 case MailMutationKind.RemoveLabel:
                 {
-                    var labelId = await ResolveGmailLabelIdAsync(account, request.MailboxId, request.Label, ct).ConfigureAwait(false);
+                        string? labelId = await ResolveGmailLabelIdAsync(account, request.MailboxId, request.Label, ct).ConfigureAwait(false);
                     if (string.IsNullOrWhiteSpace(labelId))
                         throw new ProviderRejectedException($"Gmail label '{request.Label ?? request.MailboxId}' does not exist.");
                     removeLabels.Add(labelId);
@@ -556,7 +542,7 @@ public sealed class GmailApiProvider : IMailProvider
                 case MailMutationKind.MoveToMailbox:
                 {
                     removeLabels.Add("INBOX");
-                    var targetId = await ResolveGmailLabelIdAsync(account, request.MailboxId, request.Label, ct).ConfigureAwait(false);
+                        string? targetId = await ResolveGmailLabelIdAsync(account, request.MailboxId, request.Label, ct).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(targetId))
                         addLabels.Add(targetId);
                     break;
@@ -565,12 +551,12 @@ public sealed class GmailApiProvider : IMailProvider
                     throw new ProviderRejectedException($"Unsupported Gmail mutation kind '{request.Kind}'.");
             }
 
-            var payloadJson = new JsonObject
+            string payloadJson = new JsonObject
             {
                 ["addLabelIds"] = addLabels,
                 ["removeLabelIds"] = removeLabels
             }.ToJsonString();
-            var modifyUrl = $"{_baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}/modify";
+            string modifyUrl = $"{this.baseUrl}/users/me/messages/{Uri.EscapeDataString(messageId)}/modify";
             using var resp = await SendWithAuthRetryAsync(
                 account,
                 () => new HttpRequestMessage(HttpMethod.Post, modifyUrl)
@@ -587,7 +573,7 @@ public sealed class GmailApiProvider : IMailProvider
     {
         try
         {
-            using var doc = await SendGetJsonAsync(account, $"{_baseUrl}/users/me/profile", ct).ConfigureAwait(false);
+            using var doc = await SendGetJsonAsync(account, $"{this.baseUrl}/users/me/profile", ct).ConfigureAwait(false);
             return doc.RootElement.TryGetProperty("emailAddress", out _);
         }
         catch (ProviderException)
@@ -600,28 +586,28 @@ public sealed class GmailApiProvider : IMailProvider
         }
     }
 
-    private async Task<IReadOnlyList<MailboxRecord>> GetLabelsCachedAsync(AccountRecord account, bool forceRefresh, CancellationToken ct)
+    async Task<IReadOnlyList<MailboxRecord>> GetLabelsCachedAsync(AccountRecord account, bool forceRefresh, CancellationToken ct)
     {
-        if (!forceRefresh && _labelCache.TryGetValue(account.Id, out var cached))
+        if (!forceRefresh && labelCache.TryGetValue(account.Id, out var cached))
             return cached;
 
         var fetched = await ListLabelsAsync(account, ct).ConfigureAwait(false);
-        _labelCache[account.Id] = fetched;
+        labelCache[account.Id] = fetched;
         return fetched;
     }
 
-    private async Task<string?> ResolveGmailLabelIdAsync(
+    async Task<string?> ResolveGmailLabelIdAsync(
         AccountRecord account,
         string? mailboxId,
         string? labelName,
         CancellationToken ct)
     {
-        var candidate = !string.IsNullOrWhiteSpace(mailboxId) ? mailboxId.Trim() : labelName?.Trim();
+        string? candidate = !string.IsNullOrWhiteSpace(mailboxId) ? mailboxId.Trim() : labelName?.Trim();
         if (string.IsNullOrWhiteSpace(candidate))
             return null;
 
         // Well-known system label roles map straight to Gmail system label IDs.
-        var systemId = candidate.ToLowerInvariant() switch
+        string? systemId = candidate.ToLowerInvariant() switch
         {
             "inbox" => "INBOX",
             "sent" => "SENT",
@@ -647,38 +633,38 @@ public sealed class GmailApiProvider : IMailProvider
         return match?.Id;
     }
 
-    private async Task<List<MailboxRecord>> ListLabelsAsync(AccountRecord account, CancellationToken ct)
+    async Task<List<MailboxRecord>> ListLabelsAsync(AccountRecord account, CancellationToken ct)
     {
-        using var doc = await SendGetJsonAsync(account, $"{_baseUrl}/users/me/labels", ct).ConfigureAwait(false);
+        using var doc = await SendGetJsonAsync(account, $"{this.baseUrl}/users/me/labels", ct).ConfigureAwait(false);
         var list = new List<MailboxRecord>();
         if (!doc.RootElement.TryGetProperty("labels", out var arr) || arr.ValueKind != JsonValueKind.Array)
             return list;
 
         foreach (var lbl in arr.EnumerateArray())
         {
-            var id = lbl.GetProperty("id").GetString() ?? string.Empty;
-            var name = lbl.TryGetProperty("name", out var n) ? n.GetString() ?? id : id;
-            var type = lbl.TryGetProperty("type", out var t) ? t.GetString() : null;
-            var role = MapSystemLabelRole(id);
+            string id = lbl.GetProperty("id").GetString() ?? string.Empty;
+            string name = lbl.TryGetProperty("name", out var n) ? n.GetString() ?? id : id;
+            string? type = lbl.TryGetProperty("type", out var t) ? t.GetString() : null;
+            string? role = MapSystemLabelRole(id);
             if (role is null && string.Equals(type, "system", StringComparison.OrdinalIgnoreCase))
                 role = id.ToLowerInvariant();
-            var total = lbl.TryGetProperty("messagesTotal", out var mt) && mt.ValueKind == JsonValueKind.Number ? mt.GetInt32() : 0;
-            var unread = lbl.TryGetProperty("messagesUnread", out var mu) && mu.ValueKind == JsonValueKind.Number ? mu.GetInt32() : 0;
+            int total = lbl.TryGetProperty("messagesTotal", out var mt) && mt.ValueKind == JsonValueKind.Number ? mt.GetInt32() : 0;
+            int unread = lbl.TryGetProperty("messagesUnread", out var mu) && mu.ValueKind == JsonValueKind.Number ? mu.GetInt32() : 0;
             list.Add(new MailboxRecord(id, account.Id, name, null, role, total, unread));
         }
         return list;
     }
 
-    private async Task<JsonDocument> SendGetJsonAsync(AccountRecord account, string url, CancellationToken ct)
+    async Task<JsonDocument> SendGetJsonAsync(AccountRecord account, string url, CancellationToken ct)
     {
         using var resp = await SendWithAuthRetryAsync(account, () => new HttpRequestMessage(HttpMethod.Get, url), ct).ConfigureAwait(false);
-        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
-            throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Gmail API");
-        return JsonDocument.Parse(body);
+        string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        return !resp.IsSuccessStatusCode
+            ? throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Gmail API")
+            : JsonDocument.Parse(body);
     }
 
-    private async Task<HttpResponseMessage> SendWithAuthRetryAsync(
+    async Task<HttpResponseMessage> SendWithAuthRetryAsync(
         AccountRecord account,
         Func<HttpRequestMessage> requestFactory,
         CancellationToken ct)
@@ -689,7 +675,7 @@ public sealed class GmailApiProvider : IMailProvider
         if (resp.StatusCode != HttpStatusCode.Unauthorized)
             return resp;
 
-        var refreshedToken = await TryRefreshAccessTokenAsync(account, ct).ConfigureAwait(false);
+        string? refreshedToken = await TryRefreshAccessTokenAsync(account, ct).ConfigureAwait(false);
         if (string.IsNullOrEmpty(refreshedToken))
             return resp;
 
@@ -699,15 +685,15 @@ public sealed class GmailApiProvider : IMailProvider
         return await SendHttpAsync(retryReq, ct).ConfigureAwait(false);
     }
 
-    private async Task<string?> TryRefreshAccessTokenAsync(AccountRecord account, CancellationToken ct)
+    async Task<string?> TryRefreshAccessTokenAsync(AccountRecord account, CancellationToken ct)
     {
-        var refreshToken = await AccountSecretKeys.GetFirstSecretAsync(
-            _secrets, ct, AccountSecretKeys.OAuthRefreshTokenKeys(account.Id)).ConfigureAwait(false);
+        string? refreshToken = await AccountSecretKeys.GetFirstSecretAsync(
+            this.secrets, ct, AccountSecretKeys.OAuthRefreshTokenKeys(account.Id)).ConfigureAwait(false);
         if (string.IsNullOrEmpty(refreshToken))
             return null;
 
         var (clientId, clientSecret) = await AccountSecretKeys.GetOAuthClientCredentialsAsync(
-            _secrets, account.Id, ct).ConfigureAwait(false);
+            this.secrets, account.Id, ct).ConfigureAwait(false);
         if (string.IsNullOrEmpty(clientId))
             return null;
 
@@ -715,7 +701,7 @@ public sealed class GmailApiProvider : IMailProvider
         try
         {
             refreshed = await GmailOAuthPkceHelper.RefreshAccessTokenAsync(
-                _http, clientId, clientSecret, refreshToken, ct: ct).ConfigureAwait(false);
+                http, clientId, clientSecret, refreshToken, ct: ct).ConfigureAwait(false);
         }
         catch (HttpRequestException)
         {
@@ -733,21 +719,21 @@ public sealed class GmailApiProvider : IMailProvider
         if (!refreshed.Ok || string.IsNullOrWhiteSpace(refreshed.AccessToken))
             return null;
 
-        var newAccessToken = refreshed.AccessToken.Trim();
-        await _secrets.SetAsync(AccountSecretKeys.OAuthAccessToken(account.Id), newAccessToken, ct).ConfigureAwait(false);
+        string newAccessToken = refreshed.AccessToken.Trim();
+        await this.secrets.SetAsync(AccountSecretKeys.OAuthAccessToken(account.Id), newAccessToken, ct).ConfigureAwait(false);
 
-        var desktopKey = AccountSecretKeys.DesktopOAuthAccessToken(account.Id);
-        if (await _secrets.GetAsync(desktopKey, ct).ConfigureAwait(false) is not null)
-            await _secrets.SetAsync(desktopKey, newAccessToken, ct).ConfigureAwait(false);
+        string desktopKey = AccountSecretKeys.DesktopOAuthAccessToken(account.Id);
+        if (await this.secrets.GetAsync(desktopKey, ct).ConfigureAwait(false) is not null)
+            await this.secrets.SetAsync(desktopKey, newAccessToken, ct).ConfigureAwait(false);
 
         return newAccessToken;
     }
 
-    private async Task<HttpResponseMessage> SendHttpAsync(HttpRequestMessage req, CancellationToken ct)
+    async Task<HttpResponseMessage> SendHttpAsync(HttpRequestMessage req, CancellationToken ct)
     {
         try
         {
-            return await _http.SendAsync(req, ct).ConfigureAwait(false);
+            return await http.SendAsync(req, ct).ConfigureAwait(false);
         }
         catch (HttpRequestException ex)
         {
@@ -759,23 +745,23 @@ public sealed class GmailApiProvider : IMailProvider
         }
     }
 
-    private async Task ApplyBearerAsync(HttpRequestMessage req, AccountRecord account, CancellationToken ct)
+    async Task ApplyBearerAsync(HttpRequestMessage req, AccountRecord account, CancellationToken ct)
     {
-        var token = await AccountSecretKeys.GetFirstSecretAsync(
-            _secrets, ct, AccountSecretKeys.OAuthAccessTokenKeys(account.Id)).ConfigureAwait(false);
+        string? token = await AccountSecretKeys.GetFirstSecretAsync(
+            this.secrets, ct, AccountSecretKeys.OAuthAccessTokenKeys(account.Id)).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(token))
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }
 
-    private static MessageRecord ParseGmailMessage(
+    static MessageRecord ParseGmailMessage(
         JsonElement root,
         string accountId,
         IReadOnlyDictionary<string, MailboxRecord>? labelsById = null)
     {
-        var id = root.GetProperty("id").GetString() ?? string.Empty;
-        var threadId = root.TryGetProperty("threadId", out var tid) ? tid.GetString() ?? id : id;
-        var snippet = root.TryGetProperty("snippet", out var sn) ? WebUtility.HtmlDecode(sn.GetString() ?? string.Empty) : string.Empty;
-        var internalMs = root.TryGetProperty("internalDate", out var idt) && long.TryParse(idt.GetString(), out var ms)
+        string id = root.GetProperty("id").GetString() ?? string.Empty;
+        string threadId = root.TryGetProperty("threadId", out var tid) ? tid.GetString() ?? id : id;
+        string snippet = root.TryGetProperty("snippet", out var sn) ? WebUtility.HtmlDecode(sn.GetString() ?? string.Empty) : string.Empty;
+        var internalMs = root.TryGetProperty("internalDate", out var idt) && long.TryParse(idt.GetString(), out long ms)
             ? DateTimeOffset.FromUnixTimeMilliseconds(ms)
             : DateTimeOffset.UtcNow;
 
@@ -789,11 +775,11 @@ public sealed class GmailApiProvider : IMailProvider
             }
         }
 
-        var isRead = !labelIds.Contains("UNREAD", StringComparer.OrdinalIgnoreCase);
-        var isStarred = labelIds.Contains("STARRED", StringComparer.OrdinalIgnoreCase);
+        bool isRead = !labelIds.Contains("UNREAD", StringComparer.OrdinalIgnoreCase);
+        bool isStarred = labelIds.Contains("STARRED", StringComparer.OrdinalIgnoreCase);
 
-        var plainText = string.Empty;
-        var htmlText = string.Empty;
+        string plainText = string.Empty;
+        string htmlText = string.Empty;
         var attachments = new List<AttachmentRecord>();
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
 
@@ -803,8 +789,8 @@ public sealed class GmailApiProvider : IMailProvider
             {
                 foreach (var h in hdrArr.EnumerateArray())
                 {
-                    var name = h.TryGetProperty("name", out var n) ? n.GetString() ?? string.Empty : string.Empty;
-                    var val = h.TryGetProperty("value", out var v) ? v.GetString() ?? string.Empty : string.Empty;
+                    string name = h.TryGetProperty("name", out var n) ? n.GetString() ?? string.Empty : string.Empty;
+                    string val = h.TryGetProperty("value", out var v) ? v.GetString() ?? string.Empty : string.Empty;
                     if (!string.IsNullOrEmpty(name))
                         headers[name] = val;
                 }
@@ -815,15 +801,15 @@ public sealed class GmailApiProvider : IMailProvider
         var from = ProviderHttpHelpers.ParseSingleEmailAddress(headers.GetValueOrDefault("From"));
         var to = ProviderHttpHelpers.ParseEmailAddressList(headers.GetValueOrDefault("To"));
         var cc = ProviderHttpHelpers.ParseEmailAddressList(headers.GetValueOrDefault("Cc"));
-        var subject = headers.GetValueOrDefault("Subject", string.Empty);
-        var authResults = ProviderHttpHelpers.UnfoldHeaderValue(headers.GetValueOrDefault("Authentication-Results"));
-        var hasUnsub = !string.IsNullOrWhiteSpace(headers.GetValueOrDefault("List-Unsubscribe"));
+        string subject = headers.GetValueOrDefault("Subject", string.Empty);
+        string authResults = ProviderHttpHelpers.UnfoldHeaderValue(headers.GetValueOrDefault("Authentication-Results"));
+        bool hasUnsub = !string.IsNullOrWhiteSpace(headers.GetValueOrDefault("List-Unsubscribe"));
         if (string.IsNullOrEmpty(plainText))
             plainText = snippet;
 
         var mappedLabels = new List<string>();
         var seenLabels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var rawId in labelIds)
+        foreach (string rawId in labelIds)
         {
             if (string.IsNullOrWhiteSpace(rawId)
                 || string.Equals(rawId, "UNREAD", StringComparison.OrdinalIgnoreCase)
@@ -834,7 +820,7 @@ public sealed class GmailApiProvider : IMailProvider
                 continue;
             }
 
-            var mapped = MapSystemLabelRole(rawId);
+            string? mapped = MapSystemLabelRole(rawId);
             if (mapped is null && labelsById is not null && labelsById.TryGetValue(rawId, out var mb))
             {
                 if (!string.IsNullOrWhiteSpace(mb.Role))
@@ -868,10 +854,10 @@ public sealed class GmailApiProvider : IMailProvider
             BodyHtml: string.IsNullOrWhiteSpace(htmlText) ? null : htmlText);
     }
 
-    private static void WalkPayload(JsonElement part, ref string plainText, ref string htmlText, List<AttachmentRecord> attachments)
+    static void WalkPayload(JsonElement part, ref string plainText, ref string htmlText, List<AttachmentRecord> attachments)
     {
-        var mimeType = part.TryGetProperty("mimeType", out var mt) ? mt.GetString()?.ToLowerInvariant() ?? string.Empty : string.Empty;
-        var filename = part.TryGetProperty("filename", out var fn) ? fn.GetString() ?? string.Empty : string.Empty;
+        string mimeType = part.TryGetProperty("mimeType", out var mt) ? mt.GetString()?.ToLowerInvariant() ?? string.Empty : string.Empty;
+        string filename = part.TryGetProperty("filename", out var fn) ? fn.GetString() ?? string.Empty : string.Empty;
 
         if (mimeType.StartsWith("multipart/", StringComparison.Ordinal))
         {
@@ -888,25 +874,23 @@ public sealed class GmailApiProvider : IMailProvider
 
         if (!string.IsNullOrEmpty(filename) || body.TryGetProperty("attachmentId", out _))
         {
-            var attId = body.TryGetProperty("attachmentId", out var ai) ? ai.GetString() ?? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N");
-            var size = body.TryGetProperty("size", out var sz) && sz.ValueKind == JsonValueKind.Number ? sz.GetInt64() : 0L;
+            string attId = body.TryGetProperty("attachmentId", out var ai) ? ai.GetString() ?? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N");
+            long size = body.TryGetProperty("size", out var sz) && sz.ValueKind == JsonValueKind.Number ? sz.GetInt64() : 0L;
             attachments.Add(new AttachmentRecord(attId, string.IsNullOrEmpty(filename) ? $"attachment-{attachments.Count + 1}" : filename, mimeType, size));
             return;
         }
 
-        var dataStr = body.TryGetProperty("data", out var d) ? d.GetString() : null;
+        string? dataStr = body.TryGetProperty("data", out var d) ? d.GetString() : null;
         if (string.IsNullOrEmpty(dataStr))
             return;
-        var text = Encoding.UTF8.GetString(ProviderHttpHelpers.FromBase64Url(dataStr));
+        string text = Encoding.UTF8.GetString(ProviderHttpHelpers.FromBase64Url(dataStr));
         if (mimeType == "text/plain" && string.IsNullOrEmpty(plainText))
             plainText = text;
         else if (mimeType == "text/html" && string.IsNullOrEmpty(htmlText))
             htmlText = text;
     }
 
-    private static List<ThreadRecord> BuildThreadRollups(string accountId, IReadOnlyList<MessageRecord> messages)
-    {
-        return messages
+    static List<ThreadRecord> BuildThreadRollups(string accountId, IReadOnlyList<MessageRecord> messages) => [.. messages
             .GroupBy(m => m.ThreadId, StringComparer.Ordinal)
             .Select(g =>
             {
@@ -922,8 +906,6 @@ public sealed class GmailApiProvider : IMailProvider
                     IsStarred: ordered.Any(m => m.IsStarred),
                     HasAttachments: ordered.Any(m => m.Attachments.Count > 0),
                     LastMessageAt: latest.Date,
-                    Labels: ordered.SelectMany(m => m.Labels).Distinct(StringComparer.OrdinalIgnoreCase).ToList());
-            })
-            .ToList();
-    }
+                    Labels: [.. ordered.SelectMany(m => m.Labels).Distinct(StringComparer.OrdinalIgnoreCase)]);
+            })];
 }

@@ -1,9 +1,7 @@
 namespace Mailien.AI;
 
-public sealed class AiNotConfiguredException : InvalidOperationException
+public sealed class AiNotConfiguredException(string message = "AI client is not configured. Open Settings -> AI Client to configure a provider.") : InvalidOperationException(message)
 {
-    public AiNotConfiguredException(string message = "AI client is not configured. Open Settings -> AI Client to configure a provider.")
-        : base(message) { }
 }
 
 public static class AiProviderKind
@@ -31,7 +29,7 @@ public static class AiProviderKind
     {
         if (string.IsNullOrWhiteSpace(value))
             return None;
-        var norm = value.Trim().ToLowerInvariant();
+        string norm = value.Trim().ToLowerInvariant();
         return All.Contains(norm) ? norm : None;
     }
 

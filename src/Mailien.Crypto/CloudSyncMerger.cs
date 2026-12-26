@@ -13,14 +13,14 @@ public static class CloudSyncMerger
         var trusted = new Dictionary<string, ScamTrustedSender>(StringComparer.Ordinal);
         foreach (var t in baseState.ScamTrustedSenders)
         {
-            var key = t.SenderEmail.Trim().ToLowerInvariant();
+            string key = t.SenderEmail.Trim().ToLowerInvariant();
             if (key.Length == 0) continue;
             if (!trusted.TryGetValue(key, out var existing) || t.CreatedAt >= existing.CreatedAt)
                 trusted[key] = t with { SenderEmail = key };
         }
         foreach (var t in incoming.ScamTrustedSenders)
         {
-            var key = t.SenderEmail.Trim().ToLowerInvariant();
+            string key = t.SenderEmail.Trim().ToLowerInvariant();
             if (key.Length == 0) continue;
             if (!trusted.TryGetValue(key, out var existing) || t.CreatedAt >= existing.CreatedAt)
                 trusted[key] = t with { SenderEmail = key };
@@ -30,9 +30,9 @@ public static class CloudSyncMerger
         var blocked = new Dictionary<(string Kind, string Value), ScamBlockedEntry>();
         void AddBlocked(ScamBlockedEntry b)
         {
-            var kind = b.Kind.Trim().ToLowerInvariant();
+            string kind = b.Kind.Trim().ToLowerInvariant();
             if (kind is not ("sender" or "domain")) return;
-            var val = b.Value.Trim().ToLowerInvariant();
+            string val = b.Value.Trim().ToLowerInvariant();
             if (kind == "domain") val = val.TrimStart('@');
             if (val.Length == 0) return;
 
@@ -43,7 +43,7 @@ public static class CloudSyncMerger
             }
             else if (normalized.CreatedAt >= existing.CreatedAt)
             {
-                var reason = normalized.Reason.Length > 0 ? normalized.Reason : existing.Reason;
+                string reason = normalized.Reason.Length > 0 ? normalized.Reason : existing.Reason;
                 blocked[(kind, val)] = normalized with { Reason = reason };
             }
         }
@@ -54,9 +54,9 @@ public static class CloudSyncMerger
         var allowlist = new Dictionary<(string Kind, string Value), RemoteImageAllowEntry>();
         void AddAllow(RemoteImageAllowEntry a)
         {
-            var kind = a.Kind.Trim().ToLowerInvariant();
+            string kind = a.Kind.Trim().ToLowerInvariant();
             if (kind is not ("sender" or "thread")) return;
-            var val = kind == "sender" ? a.Value.Trim().ToLowerInvariant() : a.Value.Trim();
+            string val = kind == "sender" ? a.Value.Trim().ToLowerInvariant() : a.Value.Trim();
             if (val.Length == 0) return;
             if (!allowlist.TryGetValue((kind, val), out var existing) || a.CreatedAt >= existing.CreatedAt)
                 allowlist[(kind, val)] = a with { Kind = kind, Value = val };
@@ -68,8 +68,8 @@ public static class CloudSyncMerger
         var verdicts = new Dictionary<string, ScamUserVerdictEntry>(StringComparer.Ordinal);
         void AddVerdict(ScamUserVerdictEntry v)
         {
-            var msgId = v.MessageId.Trim();
-            var verdict = v.UserVerdict.Trim().ToLowerInvariant();
+            string msgId = v.MessageId.Trim();
+            string verdict = v.UserVerdict.Trim().ToLowerInvariant();
             if (msgId.Length == 0 || verdict is not ("safe" or "scam")) return;
             if (!verdicts.TryGetValue(msgId, out var existing) || v.CheckedAt >= existing.CheckedAt)
                 verdicts[msgId] = v with { MessageId = msgId, UserVerdict = verdict };
@@ -98,14 +98,14 @@ public static class CloudSyncMerger
         void AddSpec(SpecRevisionRecord s)
         {
             if (string.IsNullOrWhiteSpace(s.Id)) return;
-            specs.TryAdd(s.Id, s with { IsActive = false });
+            _ = specs.TryAdd(s.Id, s with { IsActive = false });
             if (s.IsActive && (activeSpec is null || s.CreatedAt > activeSpec.CreatedAt))
                 activeSpec = s;
         }
         foreach (var s in baseState.WorkspaceSpecs) AddSpec(s);
         foreach (var s in incoming.WorkspaceSpecs) AddSpec(s);
-        if (activeSpec is not null && specs.ContainsKey(activeSpec.Id))
-            specs[activeSpec.Id] = specs[activeSpec.Id] with { IsActive = true };
+        if (activeSpec is not null && specs.TryGetValue(activeSpec.Id, out var existingActive))
+            specs[activeSpec.Id] = existingActive with { IsActive = true };
 
         // 7. Installed packs (LWW by UpdatedAt)
         var packs = new Dictionary<string, SyncedPackRef>(StringComparer.Ordinal);
@@ -138,7 +138,10 @@ public static class CloudSyncMerger
             if (string.IsNullOrWhiteSpace(ann.EntityType) ||
                 string.IsNullOrWhiteSpace(ann.EntityId) ||
                 string.IsNullOrWhiteSpace(ann.Namespace))
+            {
                 return;
+            }
+
             var key = (ann.EntityType, ann.EntityId, ann.Namespace);
             if (!annotations.TryGetValue(key, out var existing) || ann.UpdatedAt >= existing.UpdatedAt)
                 annotations[key] = ann;
@@ -150,18 +153,17 @@ public static class CloudSyncMerger
         {
             SchemaVersion = Math.Max(baseState.SchemaVersion, incoming.SchemaVersion),
             ExportedAtMs = Math.Max(baseState.ExportedAtMs, incoming.ExportedAtMs),
-            ScamTrustedSenders = trusted.Values.OrderBy(t => t.SenderEmail, StringComparer.Ordinal).ToArray(),
-            ScamBlockedEntries = blocked.Values.OrderBy(b => b.Kind, StringComparer.Ordinal).ThenBy(b => b.Value, StringComparer.Ordinal).ToArray(),
-            RemoteImageAllowlist = allowlist.Values.OrderBy(a => a.Kind, StringComparer.Ordinal).ThenBy(a => a.Value, StringComparer.Ordinal).ToArray(),
-            ScamUserVerdicts = verdicts.Values.OrderBy(v => v.CheckedAt).ThenBy(v => v.MessageId, StringComparer.Ordinal).ToArray(),
+            ScamTrustedSenders = [.. trusted.Values.OrderBy(t => t.SenderEmail, StringComparer.Ordinal)],
+            ScamBlockedEntries = [.. blocked.Values.OrderBy(b => b.Kind, StringComparer.Ordinal).ThenBy(b => b.Value, StringComparer.Ordinal)],
+            RemoteImageAllowlist = [.. allowlist.Values.OrderBy(a => a.Kind, StringComparer.Ordinal).ThenBy(a => a.Value, StringComparer.Ordinal)],
+            ScamUserVerdicts = [.. verdicts.Values.OrderBy(v => v.CheckedAt).ThenBy(v => v.MessageId, StringComparer.Ordinal)],
             Preferences = prefs,
-            WorkspaceSpecs = specs.Values.OrderBy(s => s.CreatedAt).ThenBy(s => s.Id, StringComparer.Ordinal).ToArray(),
-            InstalledPacks = packs.Values.OrderBy(p => p.Slug, StringComparer.Ordinal).ToArray(),
+            WorkspaceSpecs = [.. specs.Values.OrderBy(s => s.CreatedAt).ThenBy(s => s.Id, StringComparer.Ordinal)],
+            InstalledPacks = [.. packs.Values.OrderBy(p => p.Slug, StringComparer.Ordinal)],
             Keymaps = keymaps,
-            Annotations = annotations.Values.OrderBy(a => a.EntityType, StringComparer.Ordinal)
+            Annotations = [.. annotations.Values.OrderBy(a => a.EntityType, StringComparer.Ordinal)
                 .ThenBy(a => a.EntityId, StringComparer.Ordinal)
-                .ThenBy(a => a.Namespace, StringComparer.Ordinal)
-                .ToArray()
+                .ThenBy(a => a.Namespace, StringComparer.Ordinal)]
         };
     }
 }

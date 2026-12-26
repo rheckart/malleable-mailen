@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using System.Text.Json.Serialization;
 using Mailien.Domain;
 using Mailien.Server.Config;
 using Mailien.Server.Http;
@@ -17,18 +16,13 @@ public interface IStripeGateway
     Task<string> CreatePortalSessionAsync(Stripe.BillingPortal.SessionCreateOptions options, CancellationToken ct = default);
 }
 
-public sealed class LiveStripeGateway : IStripeGateway
+public sealed class LiveStripeGateway(string secretKey) : IStripeGateway
 {
-    private readonly StripeClient _client;
-
-    public LiveStripeGateway(string secretKey)
-    {
-        _client = new StripeClient(secretKey);
-    }
+    readonly StripeClient client = new(secretKey);
 
     public async Task<string> CreateCustomerAsync(string email, Guid userId, CancellationToken ct = default)
     {
-        var svc = new CustomerService(_client);
+        var svc = new CustomerService(client);
         var customer = await svc.CreateAsync(new CustomerCreateOptions
         {
             Email = email,
@@ -43,44 +37,35 @@ public sealed class LiveStripeGateway : IStripeGateway
 
     public async Task<string> CreateCheckoutSessionAsync(SessionCreateOptions options, CancellationToken ct = default)
     {
-        var svc = new SessionService(_client);
+        var svc = new SessionService(client);
         var session = await svc.CreateAsync(options, cancellationToken: ct);
         return session.Url;
     }
 
     public async Task<string> CreatePortalSessionAsync(Stripe.BillingPortal.SessionCreateOptions options, CancellationToken ct = default)
     {
-        var svc = new Stripe.BillingPortal.SessionService(_client);
+        var svc = new Stripe.BillingPortal.SessionService(client);
         var session = await svc.CreateAsync(options, cancellationToken: ct);
         return session.Url;
     }
 }
 
-public sealed class BillingEndpoints
+public sealed class BillingEndpoints(
+    ICloudStore store,
+    IStripeGateway gateway,
+    ServerConfig config,
+    TimeProvider timeProvider,
+    ILogger<BillingEndpoints> logger)
 {
     public const int MaxBillingBodyBytes = 4 * 1024;
     public const int MaxWebhookBodyBytes = 1 << 20;
     public const int WebhookToleranceSec = 300;
 
-    private readonly ICloudStore _store;
-    private readonly IStripeGateway _gateway;
-    private readonly ServerConfig _config;
-    private readonly TimeProvider _timeProvider;
-    private readonly ILogger<BillingEndpoints> _logger;
-
-    public BillingEndpoints(
-        ICloudStore store,
-        IStripeGateway gateway,
-        ServerConfig config,
-        TimeProvider timeProvider,
-        ILogger<BillingEndpoints> logger)
-    {
-        _store = store;
-        _gateway = gateway;
-        _config = config;
-        _timeProvider = timeProvider;
-        _logger = logger;
-    }
+    readonly ICloudStore store = store;
+    readonly IStripeGateway gateway = gateway;
+    readonly ServerConfig config = config;
+    readonly TimeProvider timeProvider = timeProvider;
+    readonly ILogger<BillingEndpoints> logger = logger;
 
     public static Task HandleDisabledAsync(HttpContext ctx) =>
         HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status501NotImplemented, "billing_disabled",
@@ -107,10 +92,10 @@ public sealed class BillingEndpoints
             return;
         }
 
-        var priceId = req.Plan?.Trim() switch
+        string? priceId = req.Plan?.Trim() switch
         {
-            "pro_monthly" => _config.StripePriceProMonthly,
-            "pro_annual" => _config.StripePriceProAnnual,
+            "pro_monthly" => this.config.StripePriceProMonthly,
+            "pro_annual" => this.config.StripePriceProAnnual,
             _ => null
         };
         if (priceId is null)
@@ -122,7 +107,7 @@ public sealed class BillingEndpoints
         UserRecord user;
         try
         {
-            (user, _) = await _store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
+            (user, _) = await this.store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
         }
         catch (StoreException)
         {
@@ -139,12 +124,12 @@ public sealed class BillingEndpoints
         {
             try
             {
-                var createdId = await _gateway.CreateCustomerAsync(user.Email, user.Id, ctx.RequestAborted);
-                customerId = await _store.SetUserStripeCustomerIdAsync(user.Id, createdId, ctx.RequestAborted);
+                string createdId = await this.gateway.CreateCustomerAsync(user.Email, user.Id, ctx.RequestAborted);
+                customerId = await this.store.SetUserStripeCustomerIdAsync(user.Id, createdId, ctx.RequestAborted);
             }
             catch (Exception ex)
             {
-                _logger.LogError(ex, "Stripe create customer failed for {UserId}", user.Id);
+                this.logger.LogError(ex, "Stripe create customer failed for {UserId}", user.Id);
                 await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status502BadGateway, "billing_unavailable", "Unable to initialize Stripe customer.");
                 return;
             }
@@ -171,11 +156,11 @@ public sealed class BillingEndpoints
                 },
                 Description = "Mailien Pro"
             },
-            SuccessUrl = $"{_config.WebBaseUrl}/billing/success?session_id={{CHECKOUT_SESSION_ID}}",
-            CancelUrl = $"{_config.WebBaseUrl}/billing/cancel"
+            SuccessUrl = $"{this.config.WebBaseUrl}/billing/success?session_id={{CHECKOUT_SESSION_ID}}",
+            CancelUrl = $"{this.config.WebBaseUrl}/billing/cancel"
         };
 
-        if (_config.StripeManagedPayments)
+        if (this.config.StripeManagedPayments)
         {
             options.AddExtraParam("managed_payments[enabled]", true);
         }
@@ -190,11 +175,11 @@ public sealed class BillingEndpoints
         string checkoutUrl;
         try
         {
-            checkoutUrl = await _gateway.CreateCheckoutSessionAsync(options, ctx.RequestAborted);
+            checkoutUrl = await this.gateway.CreateCheckoutSessionAsync(options, ctx.RequestAborted);
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Stripe create checkout session failed for {UserId}", user.Id);
+            this.logger.LogError(ex, "Stripe create checkout session failed for {UserId}", user.Id);
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status502BadGateway, "billing_unavailable", "Unable to create Stripe checkout session.");
             return;
         }
@@ -232,7 +217,7 @@ public sealed class BillingEndpoints
         UserRecord user;
         try
         {
-            (user, _) = await _store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
+            (user, _) = await this.store.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
         }
         catch (StoreException)
         {
@@ -249,11 +234,11 @@ public sealed class BillingEndpoints
 
         try
         {
-            var portalUrl = await _gateway.CreatePortalSessionAsync(new Stripe.BillingPortal.SessionCreateOptions
+            string portalUrl = await this.gateway.CreatePortalSessionAsync(new Stripe.BillingPortal.SessionCreateOptions
             {
                 Customer = user.StripeCustomerId,
-                Configuration = _config.StripePortalConfigId,
-                ReturnUrl = $"{_config.WebBaseUrl}/billing/done"
+                Configuration = this.config.StripePortalConfigId,
+                ReturnUrl = $"{this.config.WebBaseUrl}/billing/done"
             }, ctx.RequestAborted);
 
             await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status200OK, new Dictionary<string, string>
@@ -263,7 +248,7 @@ public sealed class BillingEndpoints
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Stripe create portal session failed for {UserId}", user.Id);
+            this.logger.LogError(ex, "Stripe create portal session failed for {UserId}", user.Id);
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status502BadGateway, "billing_unavailable", "Unable to create Stripe billing portal session.");
         }
     }
@@ -282,8 +267,8 @@ public sealed class BillingEndpoints
             return;
         }
 
-        var rawJson = Encoding.UTF8.GetString(rawBytes);
-        var sigHeader = ctx.Request.Headers["Stripe-Signature"].ToString();
+        string rawJson = Encoding.UTF8.GetString(rawBytes);
+        string sigHeader = ctx.Request.Headers["Stripe-Signature"].ToString();
 
         Event stripeEvent;
         try
@@ -291,13 +276,13 @@ public sealed class BillingEndpoints
             stripeEvent = EventUtility.ConstructEvent(
                 rawJson,
                 sigHeader,
-                _config.StripeWebhookSecret,
+                this.config.StripeWebhookSecret,
                 tolerance: WebhookToleranceSec,
                 throwOnApiVersionMismatch: false);
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Stripe webhook signature verification failed.");
+            this.logger.LogWarning(ex, "Stripe webhook signature verification failed.");
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status400BadRequest, "invalid_signature", "Invalid Stripe webhook signature.");
             return;
         }
@@ -328,8 +313,8 @@ public sealed class BillingEndpoints
                 return;
             }
 
-            var now = _timeProvider.GetUtcNow();
-            await _store.ApplyStripeWebhookEventAsync(
+            var now = this.timeProvider.GetUtcNow();
+            _ = await this.store.ApplyStripeWebhookEventAsync(
                 stripeEvent.Id,
                 stripeEvent.Type,
                 tx => ApplyEventAsync(tx, stripeEvent.Id, stripeEvent.Type, objElem, now, ctx.RequestAborted),
@@ -339,65 +324,97 @@ public sealed class BillingEndpoints
         }
     }
 
-    private bool IsMailienScopedEvent(string eventType, JsonElement obj)
-    {
-        if (GetMeta(obj, "app") == "mailien")
-            return true;
-
-        switch (eventType)
+    bool IsMailienScopedEvent(string eventType, JsonElement obj) =>
+        GetMeta(obj, "app") == "mailien" || eventType switch
         {
-            case "checkout.session.completed":
-                if (obj.TryGetProperty("line_items", out var liObj) && liObj.TryGetProperty("data", out var liArr) && liArr.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var li in liArr.EnumerateArray())
-                    {
-                        var priceId = GetNestedString(li, "price", "id");
-                        if (IsMailienPrice(priceId))
-                            return true;
-                    }
-                }
-                return false;
+            "checkout.session.completed" => IsMailienCheckoutEvent(obj),
+            "customer.subscription.created" or "customer.subscription.updated" or "customer.subscription.deleted" => IsMailienSubscriptionEvent(obj),
+            "invoice.paid" or "invoice.payment_failed" => IsMailienInvoiceEvent(obj),
+            _ => false
+        };
 
-            case "customer.subscription.created":
-            case "customer.subscription.updated":
-            case "customer.subscription.deleted":
-                if (obj.TryGetProperty("items", out var itemsObj) && itemsObj.TryGetProperty("data", out var itemsArr) && itemsArr.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var item in itemsArr.EnumerateArray())
-                    {
-                        if (IsMailienPrice(GetNestedString(item, "price", "id")) ||
-                            IsMailienPrice(GetNestedString(item, "plan", "id")))
-                            return true;
-                    }
-                }
-                return false;
+    bool IsMailienCheckoutEvent(JsonElement obj) =>
+        TryGetDataArray(obj, "line_items", out var liArr)
+        && liArr.EnumerateArray().Any(li => IsMailienPrice(GetNestedString(li, "price", "id")));
 
-            case "invoice.paid":
-            case "invoice.payment_failed":
-                if (obj.TryGetProperty("parent", out var parent) &&
-                    parent.TryGetProperty("subscription_details", out var subDet) &&
-                    GetMeta(subDet, "app") == "mailien")
-                    return true;
+    bool IsMailienSubscriptionEvent(JsonElement obj) =>
+        TryGetDataArray(obj, "items", out var itemsArr)
+        && itemsArr.EnumerateArray().Any(item =>
+            IsMailienPrice(GetNestedString(item, "price", "id"))
+            || IsMailienPrice(GetNestedString(item, "plan", "id")));
 
-                if (obj.TryGetProperty("lines", out var linesObj) && linesObj.TryGetProperty("data", out var linesArr) && linesArr.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var line in linesArr.EnumerateArray())
-                    {
-                        if (GetMeta(line, "app") == "mailien")
-                            return true;
-                        var linePriceId = GetNestedString(line, "pricing", "price_details", "price");
-                        if (IsMailienPrice(linePriceId))
-                            return true;
-                    }
-                }
-                return false;
-
-            default:
-                return false;
+    bool IsMailienInvoiceEvent(JsonElement obj)
+    {
+        if (obj.TryGetProperty("parent", out var parent)
+            && parent.TryGetProperty("subscription_details", out var subDet)
+            && GetMeta(subDet, "app") == "mailien")
+        {
+            return true;
         }
+
+        return TryGetDataArray(obj, "lines", out var linesArr)
+            && linesArr.EnumerateArray().Any(line =>
+                GetMeta(line, "app") == "mailien"
+                || IsMailienPrice(GetNestedString(line, "pricing", "price_details", "price")));
     }
 
-    private async Task ApplyEventAsync(
+    static bool TryGetDataArray(JsonElement obj, string propertyName, out JsonElement dataArray)
+    {
+        if (obj.TryGetProperty(propertyName, out var container)
+            && container.TryGetProperty("data", out dataArray)
+            && dataArray.ValueKind == JsonValueKind.Array)
+        {
+            return true;
+        }
+
+        dataArray = default;
+        return false;
+    }
+
+    Task ApplyEventAsync(
+        IStripeTransaction tx,
+        string eventId,
+        string eventType,
+        JsonElement obj,
+        DateTimeOffset now,
+        CancellationToken ct) => eventType switch
+        {
+            "checkout.session.completed" => ApplyCheckoutCompletedAsync(tx, eventId, obj, now, ct),
+            "customer.subscription.created" or "customer.subscription.updated" or "customer.subscription.deleted"
+                => ApplySubscriptionEventAsync(tx, eventId, eventType, obj, now, ct),
+            "invoice.paid" or "invoice.payment_failed"
+                => ApplyInvoiceEventAsync(tx, eventId, eventType, obj, now, ct),
+            _ => Task.CompletedTask
+        };
+
+    async Task ApplyCheckoutCompletedAsync(
+        IStripeTransaction tx,
+        string eventId,
+        JsonElement obj,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        string? customerId = GetStringOrId(obj, "customer");
+        string? subId = GetStringOrId(obj, "subscription");
+        var uid = await ResolveUserIdAsync(tx, GetMeta(obj, "user_id"), GetString(obj, "client_reference_id"), customerId, subId, ct);
+        if (uid is null)
+        {
+            this.logger.LogWarning("Stripe checkout.session.completed user unresolved for {EventId}", eventId);
+            return;
+        }
+        if (!string.IsNullOrEmpty(customerId))
+            await tx.LinkCustomerToUserAsync(uid.Value, customerId, ct);
+
+        string? priceId = TryGetDataArray(obj, "line_items", out var liArr) && liArr.GetArrayLength() > 0
+            ? GetNestedString(liArr[0], "price", "id")
+            : null;
+        string planTier = PlanTierFromPrice(priceId);
+        if (planTier == "free")
+            planTier = "pro_monthly";
+        await tx.ActivateCheckoutSubscriptionAsync(uid.Value, subId, planTier, priceId, now, ct);
+    }
+
+    async Task ApplySubscriptionEventAsync(
         IStripeTransaction tx,
         string eventId,
         string eventType,
@@ -405,134 +422,100 @@ public sealed class BillingEndpoints
         DateTimeOffset now,
         CancellationToken ct)
     {
-        switch (eventType)
+        string? subId = GetString(obj, "id");
+        string? customerId = GetStringOrId(obj, "customer");
+        var uid = await ResolveUserIdAsync(tx, GetMeta(obj, "user_id"), null, customerId, subId, ct);
+        if (uid is null)
         {
-            case "checkout.session.completed":
-            {
-                var customerId = GetStringOrId(obj, "customer");
-                var subId = GetStringOrId(obj, "subscription");
-                var uid = await ResolveUserIdAsync(tx, GetMeta(obj, "user_id"), GetString(obj, "client_reference_id"), customerId, subId, ct);
-                if (uid is null)
-                {
-                    _logger.LogWarning("Stripe checkout.session.completed user unresolved for {EventId}", eventId);
-                    return;
-                }
-                if (!string.IsNullOrEmpty(customerId))
-                    await tx.LinkCustomerToUserAsync(uid.Value, customerId, ct);
-
-                string? priceId = null;
-                if (obj.TryGetProperty("line_items", out var liObj) && liObj.TryGetProperty("data", out var liArr) &&
-                    liArr.ValueKind == JsonValueKind.Array && liArr.GetArrayLength() > 0)
-                {
-                    priceId = GetNestedString(liArr[0], "price", "id");
-                }
-                var planTier = PlanTierFromPrice(priceId);
-                if (planTier == "free") planTier = "pro_monthly";
-                await tx.ActivateCheckoutSubscriptionAsync(uid.Value, subId, planTier, priceId, now, ct);
-                break;
-            }
-
-            case "customer.subscription.created":
-            case "customer.subscription.updated":
-            case "customer.subscription.deleted":
-            {
-                var subId = GetString(obj, "id");
-                var customerId = GetStringOrId(obj, "customer");
-                var uid = await ResolveUserIdAsync(tx, GetMeta(obj, "user_id"), null, customerId, subId, ct);
-                if (uid is null)
-                {
-                    _logger.LogWarning("Stripe subscription event user unresolved for {EventId} ({EventType})", eventId, eventType);
-                    return;
-                }
-                if (!string.IsNullOrEmpty(customerId))
-                    await tx.LinkCustomerToUserAsync(uid.Value, customerId, ct);
-
-                var (periodStart, periodEnd) = ExtractSubscriptionPeriod(obj);
-                if (eventType == "customer.subscription.deleted")
-                {
-                    await tx.MarkSubscriptionCanceledAsync(uid.Value, subId, periodEnd, now, ct);
-                    return;
-                }
-
-                var priceId = ExtractSubscriptionPriceId(obj);
-                var planTier = PlanTierFromPrice(priceId);
-                if (planTier == "free" && GetMeta(obj, "app") == "mailien")
-                    planTier = "pro_monthly";
-
-                var status = NormalizeSubStatus(GetString(obj, "status"));
-                var cancelAtPeriodEnd = obj.TryGetProperty("cancel_at_period_end", out var cap) && cap.ValueKind == JsonValueKind.True;
-                DateTimeOffset? graceUntil = null;
-                if (status == "past_due")
-                {
-                    var baseTime = periodEnd is { } pe && pe > now ? pe : now;
-                    graceUntil = baseTime.AddDays(7);
-                }
-
-                await tx.UpsertSubscriptionAsync(new SubscriptionRecord(
-                    uid.Value, subId, priceId, planTier, status,
-                    periodStart, periodEnd, cancelAtPeriodEnd, graceUntil, now), ct);
-                break;
-            }
-
-            case "invoice.paid":
-            case "invoice.payment_failed":
-            {
-                var customerId = GetStringOrId(obj, "customer");
-                string? subId = null;
-                string? metaUserId = GetMeta(obj, "user_id");
-                if (obj.TryGetProperty("parent", out var parent) && parent.TryGetProperty("subscription_details", out var subDet))
-                {
-                    subId = GetStringOrId(subDet, "subscription");
-                    metaUserId ??= GetMeta(subDet, "user_id");
-                }
-                if (string.IsNullOrEmpty(subId) && obj.TryGetProperty("lines", out var linesObj) &&
-                    linesObj.TryGetProperty("data", out var linesArr) && linesArr.ValueKind == JsonValueKind.Array)
-                {
-                    foreach (var line in linesArr.EnumerateArray())
-                    {
-                        var candidate = GetNestedString(line, "parent", "subscription_item_details", "subscription");
-                        if (!string.IsNullOrEmpty(candidate))
-                        {
-                            subId = candidate;
-                            break;
-                        }
-                    }
-                }
-
-                var uid = await ResolveUserIdAsync(tx, metaUserId, null, customerId, subId, ct);
-                if (uid is null)
-                {
-                    _logger.LogWarning("Stripe invoice event user unresolved for {EventId} ({EventType})", eventId, eventType);
-                    return;
-                }
-                if (!string.IsNullOrEmpty(customerId))
-                    await tx.LinkCustomerToUserAsync(uid.Value, customerId, ct);
-
-                if (eventType == "invoice.payment_failed")
-                {
-                    await tx.MarkPaymentFailedAsync(uid.Value, subId, now, ct);
-                    return;
-                }
-
-                var (pStart, pEnd) = ExtractInvoicePeriod(obj);
-                await tx.MarkInvoicePaidAsync(uid.Value, subId, pStart, pEnd, now, ct);
-                break;
-            }
+            this.logger.LogWarning("Stripe subscription event user unresolved for {EventId} ({EventType})", eventId, eventType);
+            return;
         }
+        if (!string.IsNullOrEmpty(customerId))
+            await tx.LinkCustomerToUserAsync(uid.Value, customerId, ct);
+
+        var (periodStart, periodEnd) = ExtractSubscriptionPeriod(obj);
+        if (eventType == "customer.subscription.deleted")
+        {
+            await tx.MarkSubscriptionCanceledAsync(uid.Value, subId, periodEnd, now, ct);
+            return;
+        }
+
+        string? priceId = ExtractSubscriptionPriceId(obj);
+        string planTier = PlanTierFromPrice(priceId);
+        if (planTier == "free" && GetMeta(obj, "app") == "mailien")
+            planTier = "pro_monthly";
+
+        string status = NormalizeSubStatus(GetString(obj, "status"));
+        bool cancelAtPeriodEnd = obj.TryGetProperty("cancel_at_period_end", out var cap) && cap.ValueKind == JsonValueKind.True;
+        DateTimeOffset? graceUntil = status == "past_due"
+            ? (periodEnd is { } pe && pe > now ? pe : now).AddDays(7)
+            : null;
+
+        await tx.UpsertSubscriptionAsync(new SubscriptionRecord(
+            uid.Value, subId, priceId, planTier, status,
+            periodStart, periodEnd, cancelAtPeriodEnd, graceUntil, now), ct);
     }
 
-    private bool IsMailienPrice(string? priceId) =>
-        !string.IsNullOrEmpty(priceId) &&
-        (priceId == _config.StripePriceProMonthly || priceId == _config.StripePriceProAnnual);
-
-    private string PlanTierFromPrice(string? priceId)
+    async Task ApplyInvoiceEventAsync(
+        IStripeTransaction tx,
+        string eventId,
+        string eventType,
+        JsonElement obj,
+        DateTimeOffset now,
+        CancellationToken ct)
     {
-        if (priceId == _config.StripePriceProMonthly) return "pro_monthly";
-        if (priceId == _config.StripePriceProAnnual) return "pro_annual";
-        return "free";
+        string? customerId = GetStringOrId(obj, "customer");
+        var (subId, metaUserId) = ExtractInvoiceSubscriptionContext(obj);
+        var uid = await ResolveUserIdAsync(tx, metaUserId, null, customerId, subId, ct);
+        if (uid is null)
+        {
+            this.logger.LogWarning("Stripe invoice event user unresolved for {EventId} ({EventType})", eventId, eventType);
+            return;
+        }
+        if (!string.IsNullOrEmpty(customerId))
+            await tx.LinkCustomerToUserAsync(uid.Value, customerId, ct);
+
+        if (eventType == "invoice.payment_failed")
+        {
+            await tx.MarkPaymentFailedAsync(uid.Value, subId, now, ct);
+            return;
+        }
+
+        var (pStart, pEnd) = ExtractInvoicePeriod(obj);
+        await tx.MarkInvoicePaidAsync(uid.Value, subId, pStart, pEnd, now, ct);
     }
 
-    private static async Task<Guid?> ResolveUserIdAsync(
+    static (string? SubId, string? MetaUserId) ExtractInvoiceSubscriptionContext(JsonElement obj)
+    {
+        string? subId = null;
+        string? metaUserId = GetMeta(obj, "user_id");
+        if (obj.TryGetProperty("parent", out var parent) && parent.TryGetProperty("subscription_details", out var subDet))
+        {
+            subId = GetStringOrId(subDet, "subscription");
+            metaUserId ??= GetMeta(subDet, "user_id");
+        }
+
+        if (string.IsNullOrEmpty(subId) && TryGetDataArray(obj, "lines", out var linesArr))
+        {
+            subId = linesArr.EnumerateArray()
+                .Select(line => GetNestedString(line, "parent", "subscription_item_details", "subscription"))
+                .FirstOrDefault(candidate => !string.IsNullOrEmpty(candidate));
+        }
+
+        return (subId, metaUserId);
+    }
+
+    bool IsMailienPrice(string? priceId) =>
+        !string.IsNullOrEmpty(priceId) &&
+        (priceId == this.config.StripePriceProMonthly || priceId == this.config.StripePriceProAnnual);
+
+    string PlanTierFromPrice(string? priceId)
+    {
+        if (priceId == this.config.StripePriceProMonthly) return "pro_monthly";
+        return priceId == this.config.StripePriceProAnnual ? "pro_annual" : "free";
+    }
+
+    static async Task<Guid?> ResolveUserIdAsync(
         IStripeTransaction tx,
         string? metaUserId,
         string? clientRefId,
@@ -540,7 +523,7 @@ public sealed class BillingEndpoints
         string? subId,
         CancellationToken ct)
     {
-        foreach (var raw in new[] { metaUserId, clientRefId })
+        foreach (string? raw in new[] { metaUserId, clientRefId })
         {
             if (!string.IsNullOrWhiteSpace(raw) && Guid.TryParse(raw.Trim(), out var parsed) && parsed != Guid.Empty)
                 return parsed;
@@ -550,12 +533,10 @@ public sealed class BillingEndpoints
             var found = await tx.FindUserIdByCustomerAsync(customerId, ct);
             if (found is not null) return found;
         }
-        if (!string.IsNullOrEmpty(subId))
-            return await tx.FindUserIdBySubscriptionAsync(subId, ct);
-        return null;
+        return !string.IsNullOrEmpty(subId) ? await tx.FindUserIdBySubscriptionAsync(subId, ct) : null;
     }
 
-    private static (DateTimeOffset? Start, DateTimeOffset? End) ExtractSubscriptionPeriod(JsonElement sub)
+    static (DateTimeOffset? Start, DateTimeOffset? End) ExtractSubscriptionPeriod(JsonElement sub)
     {
         long maxStart = 0;
         long minEnd = 0;
@@ -565,12 +546,12 @@ public sealed class BillingEndpoints
             {
                 if (item.TryGetProperty("current_period_start", out var s) && s.ValueKind == JsonValueKind.Number)
                 {
-                    var sv = s.GetInt64();
+                    long sv = s.GetInt64();
                     if (sv > maxStart) maxStart = sv;
                 }
                 if (item.TryGetProperty("current_period_end", out var e) && e.ValueKind == JsonValueKind.Number)
                 {
-                    var ev = e.GetInt64();
+                    long ev = e.GetInt64();
                     if (ev > 0 && (minEnd == 0 || ev < minEnd)) minEnd = ev;
                 }
             }
@@ -578,7 +559,7 @@ public sealed class BillingEndpoints
         return (FromUnix(maxStart), FromUnix(minEnd));
     }
 
-    private static (DateTimeOffset? Start, DateTimeOffset? End) ExtractInvoicePeriod(JsonElement inv)
+    static (DateTimeOffset? Start, DateTimeOffset? End) ExtractInvoicePeriod(JsonElement inv)
     {
         if (inv.TryGetProperty("lines", out var linesObj) && linesObj.TryGetProperty("data", out var arr) && arr.ValueKind == JsonValueKind.Array)
         {
@@ -593,25 +574,25 @@ public sealed class BillingEndpoints
                 }
             }
         }
-        var pStart = inv.TryGetProperty("period_start", out var p1) && p1.ValueKind == JsonValueKind.Number ? p1.GetInt64() : 0;
-        var pEnd = inv.TryGetProperty("period_end", out var p2) && p2.ValueKind == JsonValueKind.Number ? p2.GetInt64() : 0;
+        long pStart = inv.TryGetProperty("period_start", out var p1) && p1.ValueKind == JsonValueKind.Number ? p1.GetInt64() : 0;
+        long pEnd = inv.TryGetProperty("period_end", out var p2) && p2.ValueKind == JsonValueKind.Number ? p2.GetInt64() : 0;
         return (FromUnix(pStart), FromUnix(pEnd));
     }
 
-    private static string? ExtractSubscriptionPriceId(JsonElement sub)
+    static string? ExtractSubscriptionPriceId(JsonElement sub)
     {
         if (sub.TryGetProperty("items", out var itemsObj) && itemsObj.TryGetProperty("data", out var arr) && arr.ValueKind == JsonValueKind.Array)
         {
             foreach (var item in arr.EnumerateArray())
             {
-                var p = GetNestedString(item, "price", "id") ?? GetNestedString(item, "plan", "id");
+                string? p = GetNestedString(item, "price", "id") ?? GetNestedString(item, "plan", "id");
                 if (!string.IsNullOrEmpty(p)) return p;
             }
         }
         return null;
     }
 
-    private static string NormalizeSubStatus(string? s) => s?.Trim().ToLowerInvariant() switch
+    static string NormalizeSubStatus(string? s) => s?.Trim().ToLowerInvariant() switch
     {
         "active" => "active",
         "trialing" => "trialing",
@@ -621,31 +602,31 @@ public sealed class BillingEndpoints
         _ => "inactive"
     };
 
-    private static DateTimeOffset? FromUnix(long sec) =>
+    static DateTimeOffset? FromUnix(long sec) =>
         sec > 0 ? DateTimeOffset.FromUnixTimeSeconds(sec) : null;
 
-    private static string? GetMeta(JsonElement obj, string key) =>
+    static string? GetMeta(JsonElement obj, string key) =>
         obj.TryGetProperty("metadata", out var meta) && meta.ValueKind == JsonValueKind.Object &&
         meta.TryGetProperty(key, out var val) && val.ValueKind == JsonValueKind.String
             ? val.GetString()
             : null;
 
-    private static string? GetString(JsonElement obj, string key) =>
+    static string? GetString(JsonElement obj, string key) =>
         obj.TryGetProperty(key, out var val) && val.ValueKind == JsonValueKind.String ? val.GetString() : null;
 
-    private static string? GetStringOrId(JsonElement obj, string key)
+    static string? GetStringOrId(JsonElement obj, string key)
     {
         if (!obj.TryGetProperty(key, out var val)) return null;
         if (val.ValueKind == JsonValueKind.String) return val.GetString();
-        if (val.ValueKind == JsonValueKind.Object && val.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String)
-            return id.GetString();
-        return null;
+        return val.ValueKind == JsonValueKind.Object && val.TryGetProperty("id", out var id) && id.ValueKind == JsonValueKind.String
+            ? id.GetString()
+            : null;
     }
 
-    private static string? GetNestedString(JsonElement obj, params string[] path)
+    static string? GetNestedString(JsonElement obj, params string[] path)
     {
         var cur = obj;
-        foreach (var seg in path)
+        foreach (string seg in path)
         {
             if (cur.ValueKind != JsonValueKind.Object || !cur.TryGetProperty(seg, out cur))
                 return null;
@@ -653,5 +634,5 @@ public sealed class BillingEndpoints
         return cur.ValueKind == JsonValueKind.String ? cur.GetString() : null;
     }
 
-    private sealed record CheckoutRequest(string? Plan);
+    sealed record CheckoutRequest(string? Plan);
 }

@@ -4,11 +4,11 @@ using Microsoft.Data.Sqlite;
 
 namespace Mailien.Data;
 
-internal static class SqliteSchemaMigrator
+static class SqliteSchemaMigrator
 {
     public const int CurrentSchemaVersion = 5;
 
-    private const string CanonicalTablesSql = """
+    const string CanonicalTablesSql = """
         CREATE TABLE IF NOT EXISTS schema_migrations (
             version INTEGER PRIMARY KEY,
             description TEXT NOT NULL,
@@ -276,7 +276,7 @@ internal static class SqliteSchemaMigrator
         );
         """;
 
-    private const string CanonicalIndexesAndTriggersSql = """
+    const string CanonicalIndexesAndTriggersSql = """
         CREATE INDEX IF NOT EXISTS idx_identities_account ON identities(account_id);
         CREATE INDEX IF NOT EXISTS idx_mailboxes_account ON mailboxes(account_id);
         CREATE INDEX IF NOT EXISTS idx_threads_account_date ON threads(account_id, last_message_at DESC);
@@ -321,15 +321,17 @@ internal static class SqliteSchemaMigrator
         string dbPath,
         CancellationToken ct)
     {
-        var userVersion = await GetUserVersionAsync(conn, ct).ConfigureAwait(false);
+        long userVersion = await GetUserVersionAsync(conn, ct).ConfigureAwait(false);
         var tables = await GetExistingTablesAsync(conn, null, ct).ConfigureAwait(false);
         if (userVersion >= CurrentSchemaVersion &&
             tables.Contains("schema_migrations") &&
             await HasRecordedMigrationVersionAsync(conn, CurrentSchemaVersion, ct).ConfigureAwait(false))
+        {
             return;
+        }
 
-        var hasExistingTables = tables.Count > 0;
-        var nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        bool hasExistingTables = tables.Count > 0;
+        long nowMs = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
 
         if (!tables.Contains("accounts"))
         {
@@ -345,7 +347,7 @@ internal static class SqliteSchemaMigrator
         if (!isMemory && hasExistingTables && !tables.Contains("schema_migrations"))
             await CreateOneTimeBackupAsync(conn, dbPath, ct).ConfigureAwait(false);
 
-        var isLegacyV0 = await IsLegacyV0Async(conn, tables, ct).ConfigureAwait(false);
+        bool isLegacyV0 = await IsLegacyV0Async(conn, tables, ct).ConfigureAwait(false);
         if (isLegacyV0)
         {
             await MigrateLegacyV0Async(conn, tables, nowMs, ct).ConfigureAwait(false);
@@ -370,16 +372,16 @@ internal static class SqliteSchemaMigrator
         }
     }
 
-    private static async Task CreateOneTimeBackupAsync(
+    static async Task CreateOneTimeBackupAsync(
         SqliteConnection conn,
         string dbPath,
         CancellationToken ct)
     {
-        var backupPath = $"{dbPath}.pre-migration-v0.bak";
+        string backupPath = $"{dbPath}.pre-migration-v0.bak";
         if (File.Exists(backupPath))
             return;
 
-        var tmpPath = $"{backupPath}.{Guid.NewGuid():N}.tmp";
+        string tmpPath = $"{backupPath}.{Guid.NewGuid():N}.tmp";
         var csb = new SqliteConnectionStringBuilder
         {
             DataSource = tmpPath,
@@ -407,20 +409,24 @@ internal static class SqliteSchemaMigrator
         }
     }
 
-    private static async Task<bool> IsLegacyV0Async(
+    static async Task<bool> IsLegacyV0Async(
         SqliteConnection conn,
         HashSet<string> tables,
         CancellationToken ct)
     {
         if (tables.Contains("schema_migrations") &&
             await HasRecordedMigrationVersionAsync(conn, 2, ct).ConfigureAwait(false))
+        {
             return false;
+        }
 
         if (tables.Contains("calendar_events") ||
             tables.Contains("domain_intel_cache") ||
             tables.Contains("scam_blocked_entries") ||
             tables.Contains("sync_state"))
+        {
             return true;
+        }
 
         if (tables.Contains("accounts"))
         {
@@ -460,7 +466,7 @@ internal static class SqliteSchemaMigrator
         return false;
     }
 
-    private static async Task MigrateLegacyV0Async(
+    static async Task MigrateLegacyV0Async(
         SqliteConnection conn,
         HashSet<string> tables,
         long nowMs,
@@ -539,7 +545,7 @@ internal static class SqliteSchemaMigrator
         }
     }
 
-    private static async Task<(
+    static async Task<(
         Dictionary<string, SortedSet<string>> MessageLabels,
         Dictionary<string, SortedSet<string>> ThreadLabels)> LoadLegacyMailboxLabelsAsync(
         SqliteConnection conn,
@@ -559,18 +565,18 @@ internal static class SqliteSchemaMigrator
             return (messageLabels, threadLabels);
 
         var mailboxLabelById = new Dictionary<string, string>(StringComparer.Ordinal);
-        var roleExpr = mbCols.Contains("role") ? "role" : "NULL";
-        var nameExpr = mbCols.Contains("name") ? "name" : "id";
+        string roleExpr = mbCols.Contains("role") ? "role" : "NULL";
+        string nameExpr = mbCols.Contains("name") ? "name" : "id";
         using (var mbCmd = CreateCmd(conn, tx, $"SELECT id, {roleExpr}, {nameExpr} FROM mailboxes;"))
         using (var r = await mbCmd.ExecuteReaderAsync(ct).ConfigureAwait(false))
         {
             while (await r.ReadAsync(ct).ConfigureAwait(false))
             {
-                var id = r.IsDBNull(0) ? null : r.GetString(0);
+                string? id = r.IsDBNull(0) ? null : r.GetString(0);
                 if (string.IsNullOrEmpty(id)) continue;
-                var role = r.IsDBNull(1) ? null : r.GetString(1);
-                var name = r.IsDBNull(2) ? null : r.GetString(2);
-                var label = (!string.IsNullOrWhiteSpace(role) ? role : name)?.Trim().ToLowerInvariant();
+                string? role = r.IsDBNull(1) ? null : r.GetString(1);
+                string? name = r.IsDBNull(2) ? null : r.GetString(2);
+                string? label = (!string.IsNullOrWhiteSpace(role) ? role : name)?.Trim().ToLowerInvariant();
                 if (!string.IsNullOrEmpty(label))
                     mailboxLabelById[id] = label;
             }
@@ -598,26 +604,26 @@ internal static class SqliteSchemaMigrator
             while (await r.ReadAsync(ct).ConfigureAwait(false))
             {
                 if (r.IsDBNull(0) || r.IsDBNull(1)) continue;
-                var msgId = r.GetString(0);
-                var mbId = r.GetString(1);
-                if (!mailboxLabelById.TryGetValue(mbId, out var label))
+                string msgId = r.GetString(0);
+                string mbId = r.GetString(1);
+                if (!mailboxLabelById.TryGetValue(mbId, out string? label))
                     continue;
 
                 if (!messageLabels.TryGetValue(msgId, out var mSet))
                 {
-                    mSet = new SortedSet<string>(StringComparer.Ordinal);
+                    mSet = [with(StringComparer.Ordinal)];
                     messageLabels[msgId] = mSet;
                 }
-                mSet.Add(label);
+                _ = mSet.Add(label);
 
-                if (messageToThread.TryGetValue(msgId, out var threadId))
+                if (messageToThread.TryGetValue(msgId, out string? threadId))
                 {
                     if (!threadLabels.TryGetValue(threadId, out var tSet))
                     {
-                        tSet = new SortedSet<string>(StringComparer.Ordinal);
+                        tSet = [with(StringComparer.Ordinal)];
                         threadLabels[threadId] = tSet;
                     }
-                    tSet.Add(label);
+                    _ = tSet.Add(label);
                 }
             }
         }
@@ -625,7 +631,7 @@ internal static class SqliteSchemaMigrator
         return (messageLabels, threadLabels);
     }
 
-    private static async Task<Dictionary<string, List<AttachmentRecord>>> LoadLegacyAttachmentsAsync(
+    static async Task<Dictionary<string, List<AttachmentRecord>>> LoadLegacyAttachmentsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         HashSet<string> tables,
@@ -639,33 +645,33 @@ internal static class SqliteSchemaMigrator
         if (!cols.Contains("message_id"))
             return result;
 
-        var idExpr = cols.Contains("id") ? "COALESCE(id, '')" : "''";
-        var filenameExpr = cols.Contains("filename")
+        string idExpr = cols.Contains("id") ? "COALESCE(id, '')" : "''";
+        string filenameExpr = cols.Contains("filename")
             ? "COALESCE(filename, '')"
             : cols.Contains("name") ? "COALESCE(name, '')" : "''";
-        var mimeExpr = cols.Contains("mime_type")
+        string mimeExpr = cols.Contains("mime_type")
             ? "COALESCE(NULLIF(mime_type, ''), 'application/octet-stream')"
             : cols.Contains("content_type")
                 ? "COALESCE(NULLIF(content_type, ''), 'application/octet-stream')"
                 : "'application/octet-stream'";
-        var sizeExpr = cols.Contains("size_bytes")
+        string sizeExpr = cols.Contains("size_bytes")
             ? "COALESCE(size_bytes, 0)"
             : cols.Contains("size") ? "COALESCE(size, 0)" : "0";
-        var inlineExpr = cols.Contains("is_inline")
+        string inlineExpr = cols.Contains("is_inline")
             ? "COALESCE(is_inline, 0)"
             : cols.Contains("disposition")
                 ? "CASE WHEN lower(COALESCE(disposition, '')) = 'inline' THEN 1 ELSE 0 END"
                 : "0";
 
-        var sql = $"SELECT message_id, {idExpr}, {filenameExpr}, {mimeExpr}, {sizeExpr}, {inlineExpr} FROM attachments;";
+        string sql = $"SELECT message_id, {idExpr}, {filenameExpr}, {mimeExpr}, {sizeExpr}, {inlineExpr} FROM attachments;";
         using var cmd = CreateCmd(conn, tx, sql);
         using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
-        var idx = 0;
+        int idx = 0;
         while (await r.ReadAsync(ct).ConfigureAwait(false))
         {
             if (r.IsDBNull(0)) continue;
-            var messageId = r.GetString(0);
-            var id = r.GetString(1);
+            string messageId = r.GetString(0);
+            string id = r.GetString(1);
             if (string.IsNullOrEmpty(id))
                 id = $"att-{idx}";
             idx++;
@@ -688,52 +694,52 @@ internal static class SqliteSchemaMigrator
         return result;
     }
 
-    private static async Task RebuildAccountsAsync(
+    static async Task RebuildAccountsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         long nowMs,
         CancellationToken ct)
     {
         var cols = await GetTableColumnsAsync(conn, tx, "accounts", ct).ConfigureAwait(false);
-        var emailExpr = cols.Contains("email") ? "COALESCE(email, '')" : "''";
-        var displayNameExpr = cols.Contains("display_name")
+        string emailExpr = cols.Contains("email") ? "COALESCE(email, '')" : "''";
+        string displayNameExpr = cols.Contains("display_name")
             ? $"COALESCE(NULLIF(display_name, ''), {emailExpr})"
             : emailExpr;
-        var providerExpr = cols.Contains("provider") ? "COALESCE(provider, '')" : "''";
-        var serverUrlExpr = ColOr(cols, "server_url", "NULL");
-        var caldavUrlExpr = ColOr(cols, "caldav_url", "NULL");
-        var carddavUrlExpr = ColOr(cols, "carddav_url", "NULL");
-        var usernameExpr = cols.Contains("username")
+        string providerExpr = cols.Contains("provider") ? "COALESCE(provider, '')" : "''";
+        string serverUrlExpr = ColOr(cols, "server_url", "NULL");
+        string caldavUrlExpr = ColOr(cols, "caldav_url", "NULL");
+        string carddavUrlExpr = ColOr(cols, "carddav_url", "NULL");
+        string usernameExpr = cols.Contains("username")
             ? $"COALESCE(NULLIF(username, ''), {emailExpr})"
             : emailExpr;
-        var enabledExpr = cols.Contains("enabled")
+        string enabledExpr = cols.Contains("enabled")
             ? "COALESCE(enabled, 1)"
             : cols.Contains("status")
                 ? "CASE WHEN lower(COALESCE(status, 'ok')) = 'disabled' THEN 0 ELSE 1 END"
                 : "1";
-        var createdAtExpr = cols.Contains("created_at")
+        string createdAtExpr = cols.Contains("created_at")
             ? "CASE WHEN COALESCE(created_at, 0) > 0 THEN created_at ELSE @now END"
             : cols.Contains("last_sync_at")
                 ? "CASE WHEN COALESCE(last_sync_at, 0) > 0 THEN last_sync_at ELSE @now END"
                 : "@now";
-        var updatedAtExpr = cols.Contains("updated_at")
+        string updatedAtExpr = cols.Contains("updated_at")
             ? "CASE WHEN COALESCE(updated_at, 0) > 0 THEN updated_at ELSE @now END"
             : cols.Contains("last_sync_at")
                 ? "CASE WHEN COALESCE(last_sync_at, 0) > 0 THEN last_sync_at ELSE @now END"
                 : "@now";
-        var lastSyncedAtExpr = cols.Contains("last_synced_at")
+        string lastSyncedAtExpr = cols.Contains("last_synced_at")
             ? "last_synced_at"
             : cols.Contains("last_sync_at")
                 ? "NULLIF(last_sync_at, 0)"
                 : "NULL";
-        var lastErrorExpr = ColOr(cols, "last_error", "NULL");
-        var supportsJmapExpr = cols.Contains("supports_jmap")
+        string lastErrorExpr = ColOr(cols, "last_error", "NULL");
+        string supportsJmapExpr = cols.Contains("supports_jmap")
             ? "COALESCE(supports_jmap, 0)"
             : $"CASE WHEN lower({providerExpr}) IN ('fastmail', 'jmap', 'fastmail_jmap') THEN 1 ELSE 0 END";
-        var supportsCalDavExpr = cols.Contains("supports_caldav")
+        string supportsCalDavExpr = cols.Contains("supports_caldav")
             ? "COALESCE(supports_caldav, 0)"
             : $"CASE WHEN COALESCE({caldavUrlExpr}, '') != '' OR lower({providerExpr}) IN ('fastmail', 'jmap', 'fastmail_jmap') THEN 1 ELSE 0 END";
-        var supportsCardDavExpr = cols.Contains("supports_carddav")
+        string supportsCardDavExpr = cols.Contains("supports_carddav")
             ? "COALESCE(supports_carddav, 0)"
             : $"CASE WHEN COALESCE({carddavUrlExpr}, '') != '' OR lower({providerExpr}) IN ('fastmail', 'jmap', 'fastmail_jmap') THEN 1 ELSE 0 END";
 
@@ -771,31 +777,31 @@ internal static class SqliteSchemaMigrator
             FROM accounts;
             """))
         {
-            cmd.Parameters.AddWithValue("@now", nowMs);
-            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@now", nowMs);
+            _ = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
         await ReplaceTableAsync(conn, tx, "accounts", ct).ConfigureAwait(false);
     }
 
-    private static async Task RebuildIdentitiesAsync(
+    static async Task RebuildIdentitiesAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CancellationToken ct)
     {
         var cols = await GetTableColumnsAsync(conn, tx, "identities", ct).ConfigureAwait(false);
-        var emailExpr = cols.Contains("email") ? "COALESCE(email, '')" : "''";
-        var nameExpr = cols.Contains("name")
+        string emailExpr = cols.Contains("email") ? "COALESCE(email, '')" : "''";
+        string nameExpr = cols.Contains("name")
             ? $"COALESCE(NULLIF(name, ''), {emailExpr})"
             : emailExpr;
-        var replyToExpr = ColOr(cols, "reply_to", "NULL");
-        var signatureExpr = cols.Contains("signature")
+        string replyToExpr = ColOr(cols, "reply_to", "NULL");
+        string signatureExpr = cols.Contains("signature")
             ? "COALESCE(signature, '')"
             : cols.Contains("signature_html")
                 ? "COALESCE(signature_html, '')"
                 : "''";
-        var isDefaultExpr = cols.Contains("is_default") ? "COALESCE(is_default, 0)" : "0";
-        var maySendExpr = cols.Contains("may_send") ? "COALESCE(may_send, 1)" : "1";
+        string isDefaultExpr = cols.Contains("is_default") ? "COALESCE(is_default, 0)" : "0";
+        string maySendExpr = cols.Contains("may_send") ? "COALESCE(may_send, 1)" : "1";
 
         await ExecAsync(conn, tx, $"""
             DROP TABLE IF EXISTS identities__new;
@@ -817,23 +823,23 @@ internal static class SqliteSchemaMigrator
         await ReplaceTableAsync(conn, tx, "identities", ct).ConfigureAwait(false);
     }
 
-    private static async Task RebuildMailboxesAsync(
+    static async Task RebuildMailboxesAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CancellationToken ct)
     {
         var cols = await GetTableColumnsAsync(conn, tx, "mailboxes", ct).ConfigureAwait(false);
-        var nameExpr = cols.Contains("name") ? "COALESCE(name, '')" : "''";
-        var parentIdExpr = cols.Contains("parent_id")
+        string nameExpr = cols.Contains("name") ? "COALESCE(name, '')" : "''";
+        string parentIdExpr = cols.Contains("parent_id")
             ? "parent_id"
             : cols.Contains("parent_remote_id")
                 ? "parent_remote_id"
                 : "NULL";
-        var roleExpr = ColOr(cols, "role", "NULL");
-        var totalExpr = cols.Contains("total_count") ? "COALESCE(total_count, 0)" : "0";
-        var unreadExpr = cols.Contains("unread_count") ? "COALESCE(unread_count, 0)" : "0";
-        var sortExpr = cols.Contains("sort_order") ? "COALESCE(sort_order, 0)" : "0";
-        var subExpr = cols.Contains("is_subscribed") ? "COALESCE(is_subscribed, 1)" : "1";
+        string roleExpr = ColOr(cols, "role", "NULL");
+        string totalExpr = cols.Contains("total_count") ? "COALESCE(total_count, 0)" : "0";
+        string unreadExpr = cols.Contains("unread_count") ? "COALESCE(unread_count, 0)" : "0";
+        string sortExpr = cols.Contains("sort_order") ? "COALESCE(sort_order, 0)" : "0";
+        string subExpr = cols.Contains("is_subscribed") ? "COALESCE(is_subscribed, 1)" : "1";
 
         await ExecAsync(conn, tx, $"""
             DROP TABLE IF EXISTS mailboxes__new;
@@ -858,7 +864,7 @@ internal static class SqliteSchemaMigrator
         await ReplaceTableAsync(conn, tx, "mailboxes", ct).ConfigureAwait(false);
     }
 
-    private static async Task RebuildThreadsAsync(
+    static async Task RebuildThreadsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         bool hasMessageMailboxes,
@@ -866,14 +872,14 @@ internal static class SqliteSchemaMigrator
         CancellationToken ct)
     {
         var cols = await GetTableColumnsAsync(conn, tx, "threads", ct).ConfigureAwait(false);
-        var subjectExpr = cols.Contains("subject") ? "COALESCE(subject, '')" : "''";
-        var snippetExpr = cols.Contains("snippet") ? "COALESCE(snippet, '')" : "''";
-        var msgCountExpr = cols.Contains("message_count") ? "COALESCE(message_count, 0)" : "0";
-        var unreadExpr = cols.Contains("unread_count") ? "COALESCE(unread_count, 0)" : "0";
-        var starredExpr = cols.Contains("is_starred") ? "COALESCE(is_starred, 0)" : "0";
-        var hasAttExpr = cols.Contains("has_attachments") ? "COALESCE(has_attachments, 0)" : "0";
-        var lastAtExpr = cols.Contains("last_message_at") ? "COALESCE(last_message_at, 0)" : "0";
-        var labelsExpr = cols.Contains("labels_json") ? "COALESCE(NULLIF(labels_json, ''), '[\"inbox\"]')" : "'[\"inbox\"]'";
+        string subjectExpr = cols.Contains("subject") ? "COALESCE(subject, '')" : "''";
+        string snippetExpr = cols.Contains("snippet") ? "COALESCE(snippet, '')" : "''";
+        string msgCountExpr = cols.Contains("message_count") ? "COALESCE(message_count, 0)" : "0";
+        string unreadExpr = cols.Contains("unread_count") ? "COALESCE(unread_count, 0)" : "0";
+        string starredExpr = cols.Contains("is_starred") ? "COALESCE(is_starred, 0)" : "0";
+        string hasAttExpr = cols.Contains("has_attachments") ? "COALESCE(has_attachments, 0)" : "0";
+        string lastAtExpr = cols.Contains("last_message_at") ? "COALESCE(last_message_at, 0)" : "0";
+        string labelsExpr = cols.Contains("labels_json") ? "COALESCE(NULLIF(labels_json, ''), '[\"inbox\"]')" : "'[\"inbox\"]'";
 
         await ExecAsync(conn, tx, """
             DROP TABLE IF EXISTS threads__new;
@@ -901,19 +907,12 @@ internal static class SqliteSchemaMigrator
         {
             while (await r.ReadAsync(ct).ConfigureAwait(false))
             {
-                var id = r.GetString(0);
-                string labelsJson;
-                if (hasMessageMailboxes)
-                {
-                    labelsJson = threadLabels.TryGetValue(id, out var set) && set.Count > 0
-                        ? SerializeStrings(set.ToArray())
-                        : "[\"inbox\"]";
-                }
-                else
-                {
-                    labelsJson = r.GetString(9);
-                }
-
+                string id = r.GetString(0);
+                string labelsJson = hasMessageMailboxes
+                    ? threadLabels.TryGetValue(id, out var set) && set.Count > 0
+                        ? SerializeStrings([.. set])
+                        : "[\"inbox\"]"
+                    : r.GetString(9);
                 rows.Add((id, r.GetString(1), r.GetString(2), r.GetString(3), r.GetInt64(4),
                     r.GetInt64(5), r.GetInt64(6), r.GetInt64(7), r.GetInt64(8), labelsJson));
             }
@@ -928,27 +927,27 @@ internal static class SqliteSchemaMigrator
                 @is_starred, @has_attachments, @last_message_at, @labels_json);
             """))
         {
-            foreach (var row in rows)
+            foreach (var (id, accountId, subject, snippet, msgCount, unread, starred, hasAtt, lastAt, labelsJson) in rows)
             {
                 ins.Parameters.Clear();
-                ins.Parameters.AddWithValue("@id", row.Id);
-                ins.Parameters.AddWithValue("@account_id", row.AccountId);
-                ins.Parameters.AddWithValue("@subject", row.Subject);
-                ins.Parameters.AddWithValue("@snippet", row.Snippet);
-                ins.Parameters.AddWithValue("@message_count", row.MsgCount);
-                ins.Parameters.AddWithValue("@unread_count", row.Unread);
-                ins.Parameters.AddWithValue("@is_starred", row.Starred);
-                ins.Parameters.AddWithValue("@has_attachments", row.HasAtt);
-                ins.Parameters.AddWithValue("@last_message_at", row.LastAt);
-                ins.Parameters.AddWithValue("@labels_json", row.LabelsJson);
-                await ins.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                _ = ins.Parameters.AddWithValue("@id", id);
+                _ = ins.Parameters.AddWithValue("@account_id", accountId);
+                _ = ins.Parameters.AddWithValue("@subject", subject);
+                _ = ins.Parameters.AddWithValue("@snippet", snippet);
+                _ = ins.Parameters.AddWithValue("@message_count", msgCount);
+                _ = ins.Parameters.AddWithValue("@unread_count", unread);
+                _ = ins.Parameters.AddWithValue("@is_starred", starred);
+                _ = ins.Parameters.AddWithValue("@has_attachments", hasAtt);
+                _ = ins.Parameters.AddWithValue("@last_message_at", lastAt);
+                _ = ins.Parameters.AddWithValue("@labels_json", labelsJson);
+                _ = await ins.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
 
         await ReplaceTableAsync(conn, tx, "threads", ct).ConfigureAwait(false);
     }
 
-    private static async Task RebuildMessagesAsync(
+    static async Task RebuildMessagesAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         bool hasMessageMailboxes,
@@ -957,34 +956,34 @@ internal static class SqliteSchemaMigrator
         CancellationToken ct)
     {
         var cols = await GetTableColumnsAsync(conn, tx, "messages", ct).ConfigureAwait(false);
-        var fromNameExpr = cols.Contains("from_name") ? "COALESCE(from_name, '')" : "''";
-        var fromEmailExpr = cols.Contains("from_email") ? "COALESCE(from_email, '')" : "''";
-        var toJsonExpr = cols.Contains("to_json") ? "COALESCE(NULLIF(to_json, ''), '[]')" : "'[]'";
-        var ccJsonExpr = cols.Contains("cc_json") ? "COALESCE(NULLIF(cc_json, ''), '[]')" : "'[]'";
-        var subjectExpr = cols.Contains("subject") ? "COALESCE(subject, '')" : "''";
-        var snippetExpr = cols.Contains("snippet") ? "COALESCE(snippet, '')" : "''";
-        var bodyTextExpr = cols.Contains("body_text") && cols.Contains("body_html")
+        string fromNameExpr = cols.Contains("from_name") ? "COALESCE(from_name, '')" : "''";
+        string fromEmailExpr = cols.Contains("from_email") ? "COALESCE(from_email, '')" : "''";
+        string toJsonExpr = cols.Contains("to_json") ? "COALESCE(NULLIF(to_json, ''), '[]')" : "'[]'";
+        string ccJsonExpr = cols.Contains("cc_json") ? "COALESCE(NULLIF(cc_json, ''), '[]')" : "'[]'";
+        string subjectExpr = cols.Contains("subject") ? "COALESCE(subject, '')" : "''";
+        string snippetExpr = cols.Contains("snippet") ? "COALESCE(snippet, '')" : "''";
+        string bodyTextExpr = cols.Contains("body_text") && cols.Contains("body_html")
             ? "COALESCE(NULLIF(body_text, ''), body_html, '')"
             : cols.Contains("body_text")
                 ? "COALESCE(body_text, '')"
                 : cols.Contains("body_html")
                     ? "COALESCE(body_html, '')"
                     : "''";
-        var bodyHtmlExpr = cols.Contains("body_html") ? "NULLIF(body_html, '')" : "NULL";
-        var dateMsExpr = cols.Contains("date_ms") ? "COALESCE(date_ms, 0)" : "0";
-        var isReadExpr = cols.Contains("is_read") ? "COALESCE(is_read, 0)" : "0";
-        var isStarredExpr = cols.Contains("is_starred") ? "COALESCE(is_starred, 0)" : "0";
-        var hasUnsubExpr = cols.Contains("has_list_unsubscribe")
+        string bodyHtmlExpr = cols.Contains("body_html") ? "NULLIF(body_html, '')" : "NULL";
+        string dateMsExpr = cols.Contains("date_ms") ? "COALESCE(date_ms, 0)" : "0";
+        string isReadExpr = cols.Contains("is_read") ? "COALESCE(is_read, 0)" : "0";
+        string isStarredExpr = cols.Contains("is_starred") ? "COALESCE(is_starred, 0)" : "0";
+        string hasUnsubExpr = cols.Contains("has_list_unsubscribe")
             ? "COALESCE(has_list_unsubscribe, 0)"
             : cols.Contains("list_unsubscribe")
                 ? "CASE WHEN COALESCE(list_unsubscribe, '') != '' THEN 1 ELSE 0 END"
                 : "0";
-        var hasAttExpr = cols.Contains("has_attachments") ? "COALESCE(has_attachments, 0)" : "0";
-        var authExpr = cols.Contains("auth_results") ? "COALESCE(auth_results, '')" : "''";
-        var labelsExpr = cols.Contains("labels_json") ? "COALESCE(NULLIF(labels_json, ''), '[]')" : "'[]'";
-        var attJsonExpr = cols.Contains("attachments_json") ? "COALESCE(NULLIF(attachments_json, ''), '[]')" : "'[]'";
-        var linkHostsExpr = cols.Contains("link_hosts_json") ? "COALESCE(NULLIF(link_hosts_json, ''), '[]')" : "'[]'";
-        var scamScoreExpr = cols.Contains("local_scam_score") ? "COALESCE(local_scam_score, 0)" : "0";
+        string hasAttExpr = cols.Contains("has_attachments") ? "COALESCE(has_attachments, 0)" : "0";
+        string authExpr = cols.Contains("auth_results") ? "COALESCE(auth_results, '')" : "''";
+        string labelsExpr = cols.Contains("labels_json") ? "COALESCE(NULLIF(labels_json, ''), '[]')" : "'[]'";
+        string attJsonExpr = cols.Contains("attachments_json") ? "COALESCE(NULLIF(attachments_json, ''), '[]')" : "'[]'";
+        string linkHostsExpr = cols.Contains("link_hosts_json") ? "COALESCE(NULLIF(link_hosts_json, ''), '[]')" : "'[]'";
+        string scamScoreExpr = cols.Contains("local_scam_score") ? "COALESCE(local_scam_score, 0)" : "0";
 
         await ExecAsync(conn, tx, """
             DROP TABLE IF EXISTS messages__new;
@@ -1032,16 +1031,16 @@ internal static class SqliteSchemaMigrator
         {
             while (await r.ReadAsync(ct).ConfigureAwait(false))
             {
-                var id = r.GetString(0);
-                var labelsJson = hasMessageMailboxes && messageLabels.TryGetValue(id, out var lSet) && lSet.Count > 0
-                    ? SerializeStrings(lSet.ToArray())
+                string id = r.GetString(0);
+                string labelsJson = hasMessageMailboxes && messageLabels.TryGetValue(id, out var lSet) && lSet.Count > 0
+                    ? SerializeStrings([.. lSet])
                     : r.GetString(16);
 
                 string attachmentsJson;
                 long hasAtt = r.GetInt64(14);
                 if (attachmentsByMessage.TryGetValue(id, out var atts) && atts.Count > 0)
                 {
-                    attachmentsJson = JsonSerializer.Serialize<IReadOnlyList<AttachmentRecord>>(
+                    attachmentsJson = JsonSerializer.Serialize(
                         atts, DataJsonContext.Default.IReadOnlyListAttachmentRecord);
                     if (atts.Any(a => !a.IsInline))
                         hasAtt = 1;
@@ -1073,60 +1072,60 @@ internal static class SqliteSchemaMigrator
                 @attachments_json, @link_hosts_json, @local_scam_score);
             """))
         {
-            foreach (var row in rows)
+            foreach (var (id, accountId, threadId, fromName, fromEmail, toJson, ccJson, subject, snippet, bodyText, dateMs, isRead, isStarred, hasUnsub, hasAtt, authResults, labelsJson, attachmentsJson, linkHostsJson, scamScore, bodyHtml) in rows)
             {
                 ins.Parameters.Clear();
-                ins.Parameters.AddWithValue("@id", row.Id);
-                ins.Parameters.AddWithValue("@account_id", row.AccountId);
-                ins.Parameters.AddWithValue("@thread_id", row.ThreadId);
-                ins.Parameters.AddWithValue("@from_name", row.FromName);
-                ins.Parameters.AddWithValue("@from_email", row.FromEmail);
-                ins.Parameters.AddWithValue("@to_json", row.ToJson);
-                ins.Parameters.AddWithValue("@cc_json", row.CcJson);
-                ins.Parameters.AddWithValue("@subject", row.Subject);
-                ins.Parameters.AddWithValue("@snippet", row.Snippet);
-                ins.Parameters.AddWithValue("@body_text", row.BodyText);
-                ins.Parameters.AddWithValue("@body_html", (object?)row.BodyHtml ?? DBNull.Value);
-                ins.Parameters.AddWithValue("@date_ms", row.DateMs);
-                ins.Parameters.AddWithValue("@is_read", row.IsRead);
-                ins.Parameters.AddWithValue("@is_starred", row.IsStarred);
-                ins.Parameters.AddWithValue("@has_list_unsubscribe", row.HasUnsub);
-                ins.Parameters.AddWithValue("@has_attachments", row.HasAtt);
-                ins.Parameters.AddWithValue("@auth_results", row.AuthResults);
-                ins.Parameters.AddWithValue("@labels_json", row.LabelsJson);
-                ins.Parameters.AddWithValue("@attachments_json", row.AttachmentsJson);
-                ins.Parameters.AddWithValue("@link_hosts_json", row.LinkHostsJson);
-                ins.Parameters.AddWithValue("@local_scam_score", row.ScamScore);
-                await ins.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                _ = ins.Parameters.AddWithValue("@id", id);
+                _ = ins.Parameters.AddWithValue("@account_id", accountId);
+                _ = ins.Parameters.AddWithValue("@thread_id", threadId);
+                _ = ins.Parameters.AddWithValue("@from_name", fromName);
+                _ = ins.Parameters.AddWithValue("@from_email", fromEmail);
+                _ = ins.Parameters.AddWithValue("@to_json", toJson);
+                _ = ins.Parameters.AddWithValue("@cc_json", ccJson);
+                _ = ins.Parameters.AddWithValue("@subject", subject);
+                _ = ins.Parameters.AddWithValue("@snippet", snippet);
+                _ = ins.Parameters.AddWithValue("@body_text", bodyText);
+                _ = ins.Parameters.AddWithValue("@body_html", (object?)bodyHtml ?? DBNull.Value);
+                _ = ins.Parameters.AddWithValue("@date_ms", dateMs);
+                _ = ins.Parameters.AddWithValue("@is_read", isRead);
+                _ = ins.Parameters.AddWithValue("@is_starred", isStarred);
+                _ = ins.Parameters.AddWithValue("@has_list_unsubscribe", hasUnsub);
+                _ = ins.Parameters.AddWithValue("@has_attachments", hasAtt);
+                _ = ins.Parameters.AddWithValue("@auth_results", authResults);
+                _ = ins.Parameters.AddWithValue("@labels_json", labelsJson);
+                _ = ins.Parameters.AddWithValue("@attachments_json", attachmentsJson);
+                _ = ins.Parameters.AddWithValue("@link_hosts_json", linkHostsJson);
+                _ = ins.Parameters.AddWithValue("@local_scam_score", scamScore);
+                _ = await ins.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
 
         await ReplaceTableAsync(conn, tx, "messages", ct).ConfigureAwait(false);
     }
 
-    private static async Task RebuildDraftsAsync(
+    static async Task RebuildDraftsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         long nowMs,
         CancellationToken ct)
     {
         var cols = await GetTableColumnsAsync(conn, tx, "drafts", ct).ConfigureAwait(false);
-        var identityIdExpr = ColOr(cols, "identity_id", "NULL");
-        var replyToExpr = ColOr(cols, "reply_to_message_id", "NULL");
-        var threadIdExpr = cols.Contains("thread_id")
+        string identityIdExpr = ColOr(cols, "identity_id", "NULL");
+        string replyToExpr = ColOr(cols, "reply_to_message_id", "NULL");
+        string threadIdExpr = cols.Contains("thread_id")
             ? "thread_id"
             : cols.Contains("thread_remote_id")
                 ? "thread_remote_id"
                 : "NULL";
-        var toJsonExpr = cols.Contains("to_json") ? "COALESCE(NULLIF(to_json, ''), '[]')" : "'[]'";
-        var ccJsonExpr = cols.Contains("cc_json") ? "COALESCE(NULLIF(cc_json, ''), '[]')" : "'[]'";
-        var bccJsonExpr = cols.Contains("bcc_json") ? "COALESCE(NULLIF(bcc_json, ''), '[]')" : "'[]'";
-        var subjectExpr = cols.Contains("subject") ? "COALESCE(subject, '')" : "''";
-        var bodyTextExpr = cols.Contains("body_text") ? "COALESCE(body_text, '')" : "''";
-        var bodyHtmlExpr = ColOr(cols, "body_html", "NULL");
-        var attJsonExpr = cols.Contains("attachments_json") ? "COALESCE(NULLIF(attachments_json, ''), '[]')" : "'[]'";
-        var updatedAtExpr = cols.Contains("updated_at") ? "COALESCE(updated_at, @now)" : "@now";
-        var scheduledExpr = ColOr(cols, "scheduled_send_at", "NULL");
+        string toJsonExpr = cols.Contains("to_json") ? "COALESCE(NULLIF(to_json, ''), '[]')" : "'[]'";
+        string ccJsonExpr = cols.Contains("cc_json") ? "COALESCE(NULLIF(cc_json, ''), '[]')" : "'[]'";
+        string bccJsonExpr = cols.Contains("bcc_json") ? "COALESCE(NULLIF(bcc_json, ''), '[]')" : "'[]'";
+        string subjectExpr = cols.Contains("subject") ? "COALESCE(subject, '')" : "''";
+        string bodyTextExpr = cols.Contains("body_text") ? "COALESCE(body_text, '')" : "''";
+        string bodyHtmlExpr = ColOr(cols, "body_html", "NULL");
+        string attJsonExpr = cols.Contains("attachments_json") ? "COALESCE(NULLIF(attachments_json, ''), '[]')" : "'[]'";
+        string updatedAtExpr = cols.Contains("updated_at") ? "COALESCE(updated_at, @now)" : "@now";
+        string scheduledExpr = ColOr(cols, "scheduled_send_at", "NULL");
 
         await ExecAsync(conn, tx, """
             DROP TABLE IF EXISTS drafts__new;
@@ -1160,36 +1159,36 @@ internal static class SqliteSchemaMigrator
             FROM drafts;
             """))
         {
-            cmd.Parameters.AddWithValue("@now", nowMs);
-            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@now", nowMs);
+            _ = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
         await ReplaceTableAsync(conn, tx, "drafts", ct).ConfigureAwait(false);
     }
 
-    private static async Task RebuildOutboxOpsAsync(
+    static async Task RebuildOutboxOpsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         long nowMs,
         CancellationToken ct)
     {
         var cols = await GetTableColumnsAsync(conn, tx, "outbox_ops", ct).ConfigureAwait(false);
-        var kindExpr = cols.Contains("kind")
+        string kindExpr = cols.Contains("kind")
             ? "COALESCE(kind, 'unknown')"
             : cols.Contains("op_type")
                 ? "COALESCE(op_type, 'unknown')"
                 : "'unknown'";
-        var payloadExpr = cols.Contains("payload_json") ? "COALESCE(payload_json, '{}')" : "'{}'";
-        var statusExpr = cols.Contains("status") ? "COALESCE(status, 'pending')" : "'pending'";
-        var attemptsExpr = cols.Contains("attempts") ? "COALESCE(attempts, 0)" : "0";
-        var lastErrorExpr = cols.Contains("last_error")
+        string payloadExpr = cols.Contains("payload_json") ? "COALESCE(payload_json, '{}')" : "'{}'";
+        string statusExpr = cols.Contains("status") ? "COALESCE(status, 'pending')" : "'pending'";
+        string attemptsExpr = cols.Contains("attempts") ? "COALESCE(attempts, 0)" : "0";
+        string lastErrorExpr = cols.Contains("last_error")
             ? "last_error"
             : cols.Contains("error_text")
                 ? "error_text"
                 : "NULL";
-        var createdExpr = cols.Contains("created_at") ? "COALESCE(created_at, @now)" : "@now";
-        var updatedExpr = cols.Contains("updated_at") ? "COALESCE(updated_at, @now)" : "@now";
-        var nextAttemptExpr = ColOr(cols, "next_attempt_at", "NULL");
+        string createdExpr = cols.Contains("created_at") ? "COALESCE(created_at, @now)" : "@now";
+        string updatedExpr = cols.Contains("updated_at") ? "COALESCE(updated_at, @now)" : "@now";
+        string nextAttemptExpr = ColOr(cols, "next_attempt_at", "NULL");
 
         await ExecAsync(conn, tx, """
             DROP TABLE IF EXISTS outbox_ops__new;
@@ -1217,33 +1216,33 @@ internal static class SqliteSchemaMigrator
             FROM outbox_ops;
             """))
         {
-            cmd.Parameters.AddWithValue("@now", nowMs);
-            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@now", nowMs);
+            _ = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
         await ReplaceTableAsync(conn, tx, "outbox_ops", ct).ConfigureAwait(false);
     }
 
-    private static async Task RebuildCalendarsAsync(
+    static async Task RebuildCalendarsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CancellationToken ct)
     {
         var cols = await GetTableColumnsAsync(conn, tx, "calendars", ct).ConfigureAwait(false);
-        var nameExpr = cols.Contains("name") ? "COALESCE(name, '')" : "''";
-        var colorExpr = ColOr(cols, "color", "NULL");
-        var isDefaultExpr = cols.Contains("is_default") ? "COALESCE(is_default, 0)" : "0";
-        var isReadOnlyExpr = cols.Contains("is_read_only")
+        string nameExpr = cols.Contains("name") ? "COALESCE(name, '')" : "''";
+        string colorExpr = ColOr(cols, "color", "NULL");
+        string isDefaultExpr = cols.Contains("is_default") ? "COALESCE(is_default, 0)" : "0";
+        string isReadOnlyExpr = cols.Contains("is_read_only")
             ? "COALESCE(is_read_only, 0)"
             : cols.Contains("read_only")
                 ? "COALESCE(read_only, 0)"
                 : "0";
-        var isVisibleExpr = cols.Contains("is_visible")
+        string isVisibleExpr = cols.Contains("is_visible")
             ? "COALESCE(is_visible, 1)"
             : cols.Contains("visible")
                 ? "COALESCE(visible, 1)"
                 : "1";
-        var descExpr = ColOr(cols, "description", "NULL");
+        string descExpr = ColOr(cols, "description", "NULL");
 
         await ExecAsync(conn, tx, $"""
             DROP TABLE IF EXISTS calendars__new;
@@ -1267,20 +1266,20 @@ internal static class SqliteSchemaMigrator
         await ReplaceTableAsync(conn, tx, "calendars", ct).ConfigureAwait(false);
     }
 
-    private static async Task RebuildAddressBooksAsync(
+    static async Task RebuildAddressBooksAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CancellationToken ct)
     {
         var cols = await GetTableColumnsAsync(conn, tx, "address_books", ct).ConfigureAwait(false);
-        var nameExpr = cols.Contains("name") ? "COALESCE(name, '')" : "''";
-        var isDefaultExpr = cols.Contains("is_default") ? "COALESCE(is_default, 0)" : "0";
-        var isReadOnlyExpr = cols.Contains("is_read_only")
+        string nameExpr = cols.Contains("name") ? "COALESCE(name, '')" : "''";
+        string isDefaultExpr = cols.Contains("is_default") ? "COALESCE(is_default, 0)" : "0";
+        string isReadOnlyExpr = cols.Contains("is_read_only")
             ? "COALESCE(is_read_only, 0)"
             : cols.Contains("read_only")
                 ? "COALESCE(read_only, 0)"
                 : "0";
-        var descExpr = ColOr(cols, "description", "NULL");
+        string descExpr = ColOr(cols, "description", "NULL");
 
         await ExecAsync(conn, tx, $"""
             DROP TABLE IF EXISTS address_books__new;
@@ -1300,19 +1299,19 @@ internal static class SqliteSchemaMigrator
         await ReplaceTableAsync(conn, tx, "address_books", ct).ConfigureAwait(false);
     }
 
-    private static async Task RebuildContactsAsync(
+    static async Task RebuildContactsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CancellationToken ct)
     {
         var cols = await GetTableColumnsAsync(conn, tx, "contacts", ct).ConfigureAwait(false);
-        var abIdExpr = ColOr(cols, "address_book_id", "NULL");
-        var primaryEmailExpr = cols.Contains("primary_email") ? "NULLIF(primary_email, '')" : "NULL";
-        var displayNameExpr = cols.Contains("display_name")
+        string abIdExpr = ColOr(cols, "address_book_id", "NULL");
+        string primaryEmailExpr = cols.Contains("primary_email") ? "NULLIF(primary_email, '')" : "NULL";
+        string displayNameExpr = cols.Contains("display_name")
             ? $"COALESCE(NULLIF(display_name, ''), {primaryEmailExpr}, '')"
             : $"COALESCE({primaryEmailExpr}, '')";
-        var emailsJsonExpr = cols.Contains("emails_json") ? "emails_json" : "NULL";
-        var groupsJsonExpr = cols.Contains("groups_json") ? "groups_json" : "NULL";
+        string emailsJsonExpr = cols.Contains("emails_json") ? "emails_json" : "NULL";
+        string groupsJsonExpr = cols.Contains("groups_json") ? "groups_json" : "NULL";
 
         await ExecAsync(conn, tx, """
             DROP TABLE IF EXISTS contacts__new;
@@ -1334,12 +1333,12 @@ internal static class SqliteSchemaMigrator
         {
             while (await r.ReadAsync(ct).ConfigureAwait(false))
             {
-                var id = r.GetString(0);
-                var abId = r.IsDBNull(1) ? null : r.GetString(1);
-                var displayName = r.GetString(2);
-                var rawEmails = r.IsDBNull(3) ? null : r.GetString(3);
-                var primaryEmail = r.IsDBNull(4) ? null : r.GetString(4);
-                var rawGroups = r.IsDBNull(5) ? null : r.GetString(5);
+                string id = r.GetString(0);
+                string? abId = r.IsDBNull(1) ? null : r.GetString(1);
+                string displayName = r.GetString(2);
+                string? rawEmails = r.IsDBNull(3) ? null : r.GetString(3);
+                string? primaryEmail = r.IsDBNull(4) ? null : r.GetString(4);
+                string? rawGroups = r.IsDBNull(5) ? null : r.GetString(5);
 
                 var emails = ParseLegacyStringList(rawEmails, "value", "email");
                 if (emails.Count == 0 && !string.IsNullOrWhiteSpace(primaryEmail))
@@ -1355,46 +1354,46 @@ internal static class SqliteSchemaMigrator
             VALUES (@id, @address_book_id, @display_name, @emails_json, @groups_json);
             """))
         {
-            foreach (var row in rows)
+            foreach (var (id, addressBookId, displayName, emailsJson, groupsJson) in rows)
             {
                 ins.Parameters.Clear();
-                ins.Parameters.AddWithValue("@id", row.Id);
-                ins.Parameters.AddWithValue("@address_book_id", row.AddressBookId is null ? DBNull.Value : row.AddressBookId);
-                ins.Parameters.AddWithValue("@display_name", row.DisplayName);
-                ins.Parameters.AddWithValue("@emails_json", row.EmailsJson);
-                ins.Parameters.AddWithValue("@groups_json", row.GroupsJson);
-                await ins.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                _ = ins.Parameters.AddWithValue("@id", id);
+                _ = ins.Parameters.AddWithValue("@address_book_id", addressBookId is null ? DBNull.Value : addressBookId);
+                _ = ins.Parameters.AddWithValue("@display_name", displayName);
+                _ = ins.Parameters.AddWithValue("@emails_json", emailsJson);
+                _ = ins.Parameters.AddWithValue("@groups_json", groupsJson);
+                _ = await ins.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
         }
 
         await ReplaceTableAsync(conn, tx, "contacts", ct).ConfigureAwait(false);
     }
 
-    private static async Task RebuildScamAssessmentsAsync(
+    static async Task RebuildScamAssessmentsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         long nowMs,
         CancellationToken ct)
     {
         var cols = await GetTableColumnsAsync(conn, tx, "scam_assessments", ct).ConfigureAwait(false);
-        var scoreExpr = cols.Contains("local_score")
+        string scoreExpr = cols.Contains("local_score")
             ? "COALESCE(local_score, 0)"
             : cols.Contains("score")
                 ? "COALESCE(score, 0)"
                 : "0";
-        var flagsExpr = cols.Contains("local_flags_json")
+        string flagsExpr = cols.Contains("local_flags_json")
             ? "COALESCE(NULLIF(local_flags_json, ''), '[]')"
             : cols.Contains("reasons_json")
                 ? "COALESCE(NULLIF(reasons_json, ''), '[]')"
                 : "'[]'";
         // Never copy legacy plain-text ai_verdict into JSON ai_verdict_json.
-        var aiVerdictJsonExpr = cols.Contains("ai_verdict_json") ? "ai_verdict_json" : "NULL";
-        var userVerdictExpr = cols.Contains("user_verdict")
+        string aiVerdictJsonExpr = cols.Contains("ai_verdict_json") ? "ai_verdict_json" : "NULL";
+        string userVerdictExpr = cols.Contains("user_verdict")
             ? "CASE WHEN lower(COALESCE(user_verdict, '')) IN ('safe', 'scam') THEN lower(user_verdict) ELSE NULL END"
             : "NULL";
-        var checkedAtExpr = cols.Contains("checked_at") ? "COALESCE(checked_at, @now)" : "@now";
-        var domainIntelExpr = cols.Contains("domain_intel_json") ? "domain_intel_json" : "NULL";
-        var userVerdictAtExpr = cols.Contains("user_verdict_at")
+        string checkedAtExpr = cols.Contains("checked_at") ? "COALESCE(checked_at, @now)" : "@now";
+        string domainIntelExpr = cols.Contains("domain_intel_json") ? "domain_intel_json" : "NULL";
+        string userVerdictAtExpr = cols.Contains("user_verdict_at")
             ? "user_verdict_at"
             : cols.Contains("user_verdict")
                 ? $"CASE WHEN lower(COALESCE(user_verdict, '')) IN ('safe', 'scam') THEN {checkedAtExpr} ELSE NULL END"
@@ -1426,21 +1425,21 @@ internal static class SqliteSchemaMigrator
             FROM scam_assessments;
             """))
         {
-            cmd.Parameters.AddWithValue("@now", nowMs);
-            await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            _ = cmd.Parameters.AddWithValue("@now", nowMs);
+            _ = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
 
         await ReplaceTableAsync(conn, tx, "scam_assessments", ct).ConfigureAwait(false);
     }
 
-    private static async Task RebuildSettingsAsync(
+    static async Task RebuildSettingsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CancellationToken ct)
     {
         var cols = await GetTableColumnsAsync(conn, tx, "settings", ct).ConfigureAwait(false);
-        var valueExpr = cols.Contains("value") ? "COALESCE(value, '')" : "''";
-        var updatedAtExpr = cols.Contains("updated_at") ? "COALESCE(updated_at, 0)" : "0";
+        string valueExpr = cols.Contains("value") ? "COALESCE(value, '')" : "''";
+        string updatedAtExpr = cols.Contains("updated_at") ? "COALESCE(updated_at, 0)" : "0";
 
         await ExecAsync(conn, tx, $"""
             DROP TABLE IF EXISTS settings__new;
@@ -1457,7 +1456,7 @@ internal static class SqliteSchemaMigrator
         await ReplaceTableAsync(conn, tx, "settings", ct).ConfigureAwait(false);
     }
 
-    private static async Task MigrateLegacyEventsAsync(
+    static async Task MigrateLegacyEventsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         HashSet<string> tables,
@@ -1468,7 +1467,7 @@ internal static class SqliteSchemaMigrator
 
         using (var countCmd = CreateCmd(conn, tx, "SELECT COUNT(*) FROM events;"))
         {
-            var existingCount = (long)(await countCmd.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0L);
+            long existingCount = (long)(await countCmd.ExecuteScalarAsync(ct).ConfigureAwait(false) ?? 0L);
             if (existingCount > 0)
                 return;
         }
@@ -1477,22 +1476,22 @@ internal static class SqliteSchemaMigrator
         if (!cols.Contains("id") || !cols.Contains("calendar_id"))
             return;
 
-        var titleExpr = cols.Contains("title") ? "COALESCE(title, '')" : "''";
-        var startExpr = cols.Contains("start_ms") ? "COALESCE(start_ms, 0)" : "0";
-        var endExpr = cols.Contains("end_ms") ? $"COALESCE(end_ms, {startExpr})" : startExpr;
-        var attendeesExpr = cols.Contains("attendees_json")
+        string titleExpr = cols.Contains("title") ? "COALESCE(title, '')" : "''";
+        string startExpr = cols.Contains("start_ms") ? "COALESCE(start_ms, 0)" : "0";
+        string endExpr = cols.Contains("end_ms") ? $"COALESCE(end_ms, {startExpr})" : startExpr;
+        string attendeesExpr = cols.Contains("attendees_json")
             ? "attendees_json"
             : cols.Contains("attendee_emails_json")
                 ? "attendee_emails_json"
                 : "NULL";
-        var allDayExpr = cols.Contains("is_all_day")
+        string allDayExpr = cols.Contains("is_all_day")
             ? "COALESCE(is_all_day, 0)"
             : cols.Contains("all_day")
                 ? "COALESCE(all_day, 0)"
                 : "0";
-        var locationExpr = ColOr(cols, "location", "NULL");
-        var descriptionExpr = ColOr(cols, "description", "NULL");
-        var rruleExpr = ColOr(cols, "rrule", "NULL");
+        string locationExpr = ColOr(cols, "location", "NULL");
+        string descriptionExpr = ColOr(cols, "description", "NULL");
+        string rruleExpr = ColOr(cols, "rrule", "NULL");
 
         var rows = new List<(string Id, string CalendarId, string Title, long StartMs, long EndMs, string AttendeesJson, long IsAllDay, string? Location, string? Description, string? RRule)>();
         using (var sel = CreateCmd(conn, tx, $"""
@@ -1504,7 +1503,7 @@ internal static class SqliteSchemaMigrator
         {
             while (await r.ReadAsync(ct).ConfigureAwait(false))
             {
-                var rawAttendees = r.IsDBNull(5) ? null : r.GetString(5);
+                string? rawAttendees = r.IsDBNull(5) ? null : r.GetString(5);
                 var emails = ParseLegacyStringList(rawAttendees, "email");
                 rows.Add((
                     r.GetString(0),
@@ -1524,24 +1523,24 @@ internal static class SqliteSchemaMigrator
             INSERT OR IGNORE INTO events(id, calendar_id, title, start_ms, end_ms, attendee_emails_json, is_all_day, location, description, rrule)
             VALUES (@id, @calendar_id, @title, @start_ms, @end_ms, @attendee_emails_json, @is_all_day, @location, @description, @rrule);
             """);
-        foreach (var row in rows)
+        foreach (var (id, calendarId, title, startMs, endMs, attendeesJson, isAllDay, location, description, rrule) in rows)
         {
             ins.Parameters.Clear();
-            ins.Parameters.AddWithValue("@id", row.Id);
-            ins.Parameters.AddWithValue("@calendar_id", row.CalendarId);
-            ins.Parameters.AddWithValue("@title", row.Title);
-            ins.Parameters.AddWithValue("@start_ms", row.StartMs);
-            ins.Parameters.AddWithValue("@end_ms", row.EndMs);
-            ins.Parameters.AddWithValue("@attendee_emails_json", row.AttendeesJson);
-            ins.Parameters.AddWithValue("@is_all_day", row.IsAllDay);
-            ins.Parameters.AddWithValue("@location", string.IsNullOrWhiteSpace(row.Location) ? DBNull.Value : row.Location);
-            ins.Parameters.AddWithValue("@description", string.IsNullOrWhiteSpace(row.Description) ? DBNull.Value : row.Description);
-            ins.Parameters.AddWithValue("@rrule", string.IsNullOrWhiteSpace(row.RRule) ? DBNull.Value : row.RRule);
-            await ins.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            _ = ins.Parameters.AddWithValue("@id", id);
+            _ = ins.Parameters.AddWithValue("@calendar_id", calendarId);
+            _ = ins.Parameters.AddWithValue("@title", title);
+            _ = ins.Parameters.AddWithValue("@start_ms", startMs);
+            _ = ins.Parameters.AddWithValue("@end_ms", endMs);
+            _ = ins.Parameters.AddWithValue("@attendee_emails_json", attendeesJson);
+            _ = ins.Parameters.AddWithValue("@is_all_day", isAllDay);
+            _ = ins.Parameters.AddWithValue("@location", string.IsNullOrWhiteSpace(location) ? DBNull.Value : location);
+            _ = ins.Parameters.AddWithValue("@description", string.IsNullOrWhiteSpace(description) ? DBNull.Value : description);
+            _ = ins.Parameters.AddWithValue("@rrule", string.IsNullOrWhiteSpace(rrule) ? DBNull.Value : rrule);
+            _ = await ins.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
     }
 
-    private static async Task BackfillEventMetadataFromLegacyTableAsync(
+    static async Task BackfillEventMetadataFromLegacyTableAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         HashSet<string> tables,
@@ -1554,15 +1553,15 @@ internal static class SqliteSchemaMigrator
         if (!cols.Contains("id"))
             return;
 
-        var hasLocation = cols.Contains("location");
-        var hasDescription = cols.Contains("description");
-        var hasRRule = cols.Contains("rrule");
+        bool hasLocation = cols.Contains("location");
+        bool hasDescription = cols.Contains("description");
+        bool hasRRule = cols.Contains("rrule");
         if (!hasLocation && !hasDescription && !hasRRule)
             return;
 
-        var locExpr = hasLocation ? "NULLIF(location, '')" : "NULL";
-        var descExpr = hasDescription ? "NULLIF(description, '')" : "NULL";
-        var rruleExpr = hasRRule ? "NULLIF(rrule, '')" : "NULL";
+        string locExpr = hasLocation ? "NULLIF(location, '')" : "NULL";
+        string descExpr = hasDescription ? "NULLIF(description, '')" : "NULL";
+        string rruleExpr = hasRRule ? "NULLIF(rrule, '')" : "NULL";
 
         var legacyRows = new List<(string Id, string? Location, string? Description, string? RRule)>();
         using (var sel = CreateCmd(conn, tx, $"SELECT id, {locExpr}, {descExpr}, {rruleExpr} FROM calendar_events;"))
@@ -1570,9 +1569,9 @@ internal static class SqliteSchemaMigrator
         {
             while (await r.ReadAsync(ct).ConfigureAwait(false))
             {
-                var loc = r.IsDBNull(1) ? null : r.GetString(1);
-                var desc = r.IsDBNull(2) ? null : r.GetString(2);
-                var rrule = r.IsDBNull(3) ? null : r.GetString(3);
+                string? loc = r.IsDBNull(1) ? null : r.GetString(1);
+                string? desc = r.IsDBNull(2) ? null : r.GetString(2);
+                string? rrule = r.IsDBNull(3) ? null : r.GetString(3);
                 if (loc is null && desc is null && rrule is null)
                     continue;
                 legacyRows.Add((r.GetString(0), loc, desc, rrule));
@@ -1589,18 +1588,18 @@ internal static class SqliteSchemaMigrator
                 rrule = CASE WHEN rrule IS NULL OR rrule = '' THEN @rrule ELSE rrule END
             WHERE id = @id;
             """);
-        foreach (var row in legacyRows)
+        foreach (var (id, location, description, rrule) in legacyRows)
         {
             upd.Parameters.Clear();
-            upd.Parameters.AddWithValue("@id", row.Id);
-            upd.Parameters.AddWithValue("@location", row.Location is null ? DBNull.Value : row.Location);
-            upd.Parameters.AddWithValue("@description", row.Description is null ? DBNull.Value : row.Description);
-            upd.Parameters.AddWithValue("@rrule", row.RRule is null ? DBNull.Value : row.RRule);
-            await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            _ = upd.Parameters.AddWithValue("@id", id);
+            _ = upd.Parameters.AddWithValue("@location", location is null ? DBNull.Value : location);
+            _ = upd.Parameters.AddWithValue("@description", description is null ? DBNull.Value : description);
+            _ = upd.Parameters.AddWithValue("@rrule", rrule is null ? DBNull.Value : rrule);
+            _ = await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
     }
 
-    private static async Task ReconcileLegacyCalendarIdsAsync(
+    static async Task ReconcileLegacyCalendarIdsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CancellationToken ct)
@@ -1617,15 +1616,15 @@ internal static class SqliteSchemaMigrator
         {
             while (await r.ReadAsync(ct).ConfigureAwait(false))
             {
-                var id = r.GetString(0);
-                var accountId = r.GetString(1);
-                var isVisible = r.GetInt64(2);
-                existingByAccount.Add((accountId, id));
+                string id = r.GetString(0);
+                string accountId = r.GetString(1);
+                long isVisible = r.GetInt64(2);
+                _ = existingByAccount.Add((accountId, id));
 
-                var prefix = $"{accountId}::cal::";
+                string prefix = $"{accountId}::cal::";
                 if (id.StartsWith(prefix, StringComparison.Ordinal) && id.Length > prefix.Length)
                 {
-                    var canonicalId = id[prefix.Length..];
+                    string canonicalId = id[prefix.Length..];
                     legacyCals.Add((id, accountId, canonicalId, isVisible));
                 }
             }
@@ -1634,21 +1633,21 @@ internal static class SqliteSchemaMigrator
         if (legacyCals.Count == 0)
             return;
 
-        foreach (var cal in legacyCals)
+        foreach (var (legacyId, accountId, canonicalId, isVisible) in legacyCals)
         {
-            if (existingByAccount.Contains((cal.AccountId, cal.CanonicalId)))
+            if (existingByAccount.Contains((accountId, canonicalId)))
             {
-                if (cal.IsVisible == 0)
+                if (isVisible == 0)
                 {
                     using var visCmd = CreateCmd(conn, tx, "UPDATE calendars SET is_visible = 0 WHERE id = @canonicalId AND account_id = @accountId;");
-                    visCmd.Parameters.AddWithValue("@canonicalId", cal.CanonicalId);
-                    visCmd.Parameters.AddWithValue("@accountId", cal.AccountId);
-                    await visCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    _ = visCmd.Parameters.AddWithValue("@canonicalId", canonicalId);
+                    _ = visCmd.Parameters.AddWithValue("@accountId", accountId);
+                    _ = await visCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
 
                 using var delCmd = CreateCmd(conn, tx, "DELETE FROM calendars WHERE id = @legacyId;");
-                delCmd.Parameters.AddWithValue("@legacyId", cal.LegacyId);
-                await delCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                _ = delCmd.Parameters.AddWithValue("@legacyId", legacyId);
+                _ = await delCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
             else
             {
@@ -1656,7 +1655,7 @@ internal static class SqliteSchemaMigrator
                 bool takenGlobally;
                 using (var chkCmd = CreateCmd(conn, tx, "SELECT 1 FROM calendars WHERE id = @canonicalId LIMIT 1;"))
                 {
-                    chkCmd.Parameters.AddWithValue("@canonicalId", cal.CanonicalId);
+                    _ = chkCmd.Parameters.AddWithValue("@canonicalId", canonicalId);
                     takenGlobally = await chkCmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is not null;
                 }
                 if (takenGlobally)
@@ -1668,30 +1667,30 @@ internal static class SqliteSchemaMigrator
                     FROM calendars WHERE id = @legacyId;
                     """))
                 {
-                    insCmd.Parameters.AddWithValue("@canonicalId", cal.CanonicalId);
-                    insCmd.Parameters.AddWithValue("@legacyId", cal.LegacyId);
-                    await insCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    _ = insCmd.Parameters.AddWithValue("@canonicalId", canonicalId);
+                    _ = insCmd.Parameters.AddWithValue("@legacyId", legacyId);
+                    _ = await insCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
 
                 using (var mvCmd = CreateCmd(conn, tx, "UPDATE events SET calendar_id = @canonicalId WHERE calendar_id = @legacyId;"))
                 {
-                    mvCmd.Parameters.AddWithValue("@canonicalId", cal.CanonicalId);
-                    mvCmd.Parameters.AddWithValue("@legacyId", cal.LegacyId);
-                    await mvCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    _ = mvCmd.Parameters.AddWithValue("@canonicalId", canonicalId);
+                    _ = mvCmd.Parameters.AddWithValue("@legacyId", legacyId);
+                    _ = await mvCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
 
                 using (var delCmd = CreateCmd(conn, tx, "DELETE FROM calendars WHERE id = @legacyId;"))
                 {
-                    delCmd.Parameters.AddWithValue("@legacyId", cal.LegacyId);
-                    await delCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                    _ = delCmd.Parameters.AddWithValue("@legacyId", legacyId);
+                    _ = await delCmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
                 }
 
-                existingByAccount.Add((cal.AccountId, cal.CanonicalId));
+                _ = existingByAccount.Add((accountId, canonicalId));
             }
         }
     }
 
-    private static async Task ResetUnscopedSyncedCalendarEventsAsync(
+    static async Task ResetUnscopedSyncedCalendarEventsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CancellationToken ct)
@@ -1710,7 +1709,7 @@ internal static class SqliteSchemaMigrator
         if (syncedAccountIds.Count == 0)
             return;
 
-        foreach (var accountId in syncedAccountIds)
+        foreach (string accountId in syncedAccountIds)
         {
             using (var delEvents = CreateCmd(conn, tx, """
                 DELETE FROM events
@@ -1719,19 +1718,17 @@ internal static class SqliteSchemaMigrator
                   AND substr(id, 1, length(calendar_id) + 6) != (calendar_id || '::ev::');
                 """))
             {
-                delEvents.Parameters.AddWithValue("@accountId", accountId);
-                await delEvents.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+                _ = delEvents.Parameters.AddWithValue("@accountId", accountId);
+                _ = await delEvents.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
             }
 
-            using (var delCursor = CreateCmd(conn, tx, "DELETE FROM sync_cursors WHERE account_id = @accountId AND scope = 'calendar';"))
-            {
-                delCursor.Parameters.AddWithValue("@accountId", accountId);
-                await delCursor.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
-            }
+            using var delCursor = CreateCmd(conn, tx, "DELETE FROM sync_cursors WHERE account_id = @accountId AND scope = 'calendar';");
+            _ = delCursor.Parameters.AddWithValue("@accountId", accountId);
+            _ = await delCursor.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
     }
 
-    private static async Task MigrateLegacyDomainIntelAsync(
+    static async Task MigrateLegacyDomainIntelAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         HashSet<string> tables,
@@ -1745,12 +1742,12 @@ internal static class SqliteSchemaMigrator
         if (!cols.Contains("domain"))
             return;
 
-        var ageExpr = cols.Contains("age_days") ? "COALESCE(age_days, 0)" : "0";
-        var regExpr = cols.Contains("registrar") ? "COALESCE(registrar, '')" : "''";
-        var mxExpr = cols.Contains("has_mx_record") ? "COALESCE(has_mx_record, 0)" : "0";
-        var webExpr = cols.Contains("has_web_record") ? "COALESCE(has_web_record, 0)" : "0";
-        var espExpr = cols.Contains("esp_hint") ? "COALESCE(esp_hint, '')" : "''";
-        var updatedExpr = cols.Contains("updated_at")
+        string ageExpr = cols.Contains("age_days") ? "COALESCE(age_days, 0)" : "0";
+        string regExpr = cols.Contains("registrar") ? "COALESCE(registrar, '')" : "''";
+        string mxExpr = cols.Contains("has_mx_record") ? "COALESCE(has_mx_record, 0)" : "0";
+        string webExpr = cols.Contains("has_web_record") ? "COALESCE(has_web_record, 0)" : "0";
+        string espExpr = cols.Contains("esp_hint") ? "COALESCE(esp_hint, '')" : "''";
+        string updatedExpr = cols.Contains("updated_at")
             ? "COALESCE(updated_at, @now)"
             : cols.Contains("checked_at")
                 ? "COALESCE(checked_at, @now)"
@@ -1763,11 +1760,11 @@ internal static class SqliteSchemaMigrator
                 domain, {ageExpr}, {regExpr}, {mxExpr}, {webExpr}, {espExpr}, {updatedExpr}
             FROM domain_intel_cache;
             """);
-        cmd.Parameters.AddWithValue("@now", nowMs);
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        _ = cmd.Parameters.AddWithValue("@now", nowMs);
+        _ = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    private static async Task MigrateLegacyBlocklistAsync(
+    static async Task MigrateLegacyBlocklistAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         HashSet<string> tables,
@@ -1781,20 +1778,20 @@ internal static class SqliteSchemaMigrator
         if (!cols.Contains("kind") || !cols.Contains("value"))
             return;
 
-        var reasonExpr = cols.Contains("reason") ? "COALESCE(reason, '')" : "''";
-        var createdExpr = cols.Contains("created_at") ? "COALESCE(created_at, @now)" : "@now";
-        var remoteRuleExpr = cols.Contains("remote_rule_id") ? "NULLIF(remote_rule_id, '')" : "NULL";
+        string reasonExpr = cols.Contains("reason") ? "COALESCE(reason, '')" : "''";
+        string createdExpr = cols.Contains("created_at") ? "COALESCE(created_at, @now)" : "@now";
+        string remoteRuleExpr = cols.Contains("remote_rule_id") ? "NULLIF(remote_rule_id, '')" : "NULL";
 
         using var cmd = CreateCmd(conn, tx, $"""
             INSERT OR IGNORE INTO blocklist(kind, value, reason, created_at, remote_rule_id)
             SELECT kind, value, {reasonExpr}, {createdExpr}, {remoteRuleExpr}
             FROM scam_blocked_entries;
             """);
-        cmd.Parameters.AddWithValue("@now", nowMs);
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        _ = cmd.Parameters.AddWithValue("@now", nowMs);
+        _ = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    private static async Task MigrateLegacySyncCursorsAsync(
+    static async Task MigrateLegacySyncCursorsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         HashSet<string> tables,
@@ -1807,7 +1804,7 @@ internal static class SqliteSchemaMigrator
         if (!cols.Contains("account_id") || !cols.Contains("scope"))
             return;
 
-        var cursorExpr = cols.Contains("cursor") ? "COALESCE(cursor, '')" : "''";
+        string cursorExpr = cols.Contains("cursor") ? "COALESCE(cursor, '')" : "''";
         await ExecAsync(conn, tx, $"""
             INSERT OR IGNORE INTO sync_cursors(account_id, scope, cursor)
             SELECT account_id, scope, {cursorExpr}
@@ -1815,7 +1812,7 @@ internal static class SqliteSchemaMigrator
             """, ct).ConfigureAwait(false);
     }
 
-    private static async Task EnsureCanonicalColumnsAsync(
+    static async Task EnsureCanonicalColumnsAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         CancellationToken ct)
@@ -1875,19 +1872,19 @@ internal static class SqliteSchemaMigrator
         await EnsureColumnAsync(conn, tx, "error_logs", "severity", "TEXT NOT NULL DEFAULT 'error'", ct).ConfigureAwait(false);
     }
 
-    private static async Task BackfillBodyHtmlFromV0BackupAsync(
+    static async Task BackfillBodyHtmlFromV0BackupAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         string dbPath,
         CancellationToken ct)
     {
-        var backupPath = $"{dbPath}.pre-migration-v0.bak";
+        string backupPath = $"{dbPath}.pre-migration-v0.bak";
         if (!File.Exists(backupPath))
             return;
 
         using (var countCmd = CreateCmd(conn, tx, "SELECT COUNT(*) FROM messages WHERE body_html IS NOT NULL AND body_html != '';"))
         {
-            var existing = await countCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+            object? existing = await countCmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
             if (existing is long l && l > 0)
                 return;
         }
@@ -1929,13 +1926,13 @@ internal static class SqliteSchemaMigrator
         foreach (var (id, bodyHtml) in backfillRows)
         {
             upd.Parameters.Clear();
-            upd.Parameters.AddWithValue("@id", id);
-            upd.Parameters.AddWithValue("@body_html", bodyHtml);
-            await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+            _ = upd.Parameters.AddWithValue("@id", id);
+            _ = upd.Parameters.AddWithValue("@body_html", bodyHtml);
+            _ = await upd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
         }
     }
 
-    private static async Task EnsureColumnAsync(
+    static async Task EnsureColumnAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         string table,
@@ -1950,17 +1947,14 @@ internal static class SqliteSchemaMigrator
         await ExecAsync(conn, tx, $"ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {definition};", ct).ConfigureAwait(false);
     }
 
-    private static async Task ReplaceTableAsync(
+    static async Task ReplaceTableAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         string table,
-        CancellationToken ct)
-    {
-        await ExecAsync(conn, tx, $"DROP TABLE \"{table}\"; ALTER TABLE \"{table}__new\" RENAME TO \"{table}\";", ct)
+        CancellationToken ct) => await ExecAsync(conn, tx, $"DROP TABLE \"{table}\"; ALTER TABLE \"{table}__new\" RENAME TO \"{table}\";", ct)
             .ConfigureAwait(false);
-    }
 
-    private static async Task RecordMigrationAsync(
+    static async Task RecordMigrationAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         string description,
@@ -1971,37 +1965,37 @@ internal static class SqliteSchemaMigrator
             INSERT OR REPLACE INTO schema_migrations(version, description, applied_at)
             VALUES (@version, @description, @applied_at);
             """);
-        cmd.Parameters.AddWithValue("@version", CurrentSchemaVersion);
-        cmd.Parameters.AddWithValue("@description", description);
-        cmd.Parameters.AddWithValue("@applied_at", appliedAtMs);
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        _ = cmd.Parameters.AddWithValue("@version", CurrentSchemaVersion);
+        _ = cmd.Parameters.AddWithValue("@description", description);
+        _ = cmd.Parameters.AddWithValue("@applied_at", appliedAtMs);
+        _ = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    private static async Task<bool> HasRecordedMigrationVersionAsync(
+    static async Task<bool> HasRecordedMigrationVersionAsync(
         SqliteConnection conn,
         int version,
         CancellationToken ct)
     {
         using var cmd = CreateCmd(conn, null, "SELECT 1 FROM schema_migrations WHERE version >= @v LIMIT 1;");
-        cmd.Parameters.AddWithValue("@v", version);
+        _ = cmd.Parameters.AddWithValue("@v", version);
         return await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false) is not null;
     }
 
-    private static async Task<long> GetUserVersionAsync(SqliteConnection conn, CancellationToken ct)
+    static async Task<long> GetUserVersionAsync(SqliteConnection conn, CancellationToken ct)
     {
         using var cmd = CreateCmd(conn, null, "PRAGMA user_version;");
-        var result = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
+        object? result = await cmd.ExecuteScalarAsync(ct).ConfigureAwait(false);
         return result is long l ? l : 0L;
     }
 
-    private static Task SetUserVersionAsync(
+    static Task SetUserVersionAsync(
         SqliteConnection conn,
         SqliteTransaction tx,
         int version,
         CancellationToken ct)
         => ExecAsync(conn, tx, $"PRAGMA user_version = {version};", ct);
 
-    private static async Task<HashSet<string>> GetExistingTablesAsync(
+    static async Task<HashSet<string>> GetExistingTablesAsync(
         SqliteConnection conn,
         SqliteTransaction? tx,
         CancellationToken ct)
@@ -2010,11 +2004,11 @@ internal static class SqliteSchemaMigrator
         using var cmd = CreateCmd(conn, tx, "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%';");
         using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
-            tables.Add(r.GetString(0));
+            _ = tables.Add(r.GetString(0));
         return tables;
     }
 
-    private static async Task<HashSet<string>> GetTableColumnsAsync(
+    static async Task<HashSet<string>> GetTableColumnsAsync(
         SqliteConnection conn,
         SqliteTransaction? tx,
         string tableName,
@@ -2024,11 +2018,11 @@ internal static class SqliteSchemaMigrator
         using var cmd = CreateCmd(conn, tx, $"PRAGMA table_info(\"{tableName}\");");
         using var r = await cmd.ExecuteReaderAsync(ct).ConfigureAwait(false);
         while (await r.ReadAsync(ct).ConfigureAwait(false))
-            cols.Add(r.GetString(1));
+            _ = cols.Add(r.GetString(1));
         return cols;
     }
 
-    private static List<string> ParseLegacyStringList(string? rawJson, params string[] objectKeys)
+    static List<string> ParseLegacyStringList(string? rawJson, params string[] objectKeys)
     {
         var items = new List<string>();
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -2050,7 +2044,7 @@ internal static class SqliteSchemaMigrator
                 }
                 else if (elem.ValueKind == JsonValueKind.Object)
                 {
-                    foreach (var key in objectKeys)
+                    foreach (string key in objectKeys)
                     {
                         foreach (var prop in elem.EnumerateObject())
                         {
@@ -2067,7 +2061,7 @@ internal static class SqliteSchemaMigrator
                     }
                 }
 
-                var trimmed = extracted?.Trim();
+                string? trimmed = extracted?.Trim();
                 if (!string.IsNullOrEmpty(trimmed) && seen.Add(trimmed))
                     items.Add(trimmed);
             }
@@ -2080,13 +2074,13 @@ internal static class SqliteSchemaMigrator
         return items;
     }
 
-    private static string ColOr(HashSet<string> cols, string colName, string fallbackSql)
+    static string ColOr(HashSet<string> cols, string colName, string fallbackSql)
         => cols.Contains(colName) ? colName : fallbackSql;
 
-    private static string SerializeStrings(IReadOnlyList<string> values)
+    static string SerializeStrings(IReadOnlyList<string> values)
         => JsonSerializer.Serialize(values, DataJsonContext.Default.IReadOnlyListString);
 
-    private static SqliteCommand CreateCmd(SqliteConnection conn, SqliteTransaction? tx, string sql)
+    static SqliteCommand CreateCmd(SqliteConnection conn, SqliteTransaction? tx, string sql)
     {
         var cmd = conn.CreateCommand();
         cmd.Transaction = tx;
@@ -2094,13 +2088,13 @@ internal static class SqliteSchemaMigrator
         return cmd;
     }
 
-    private static async Task ExecAsync(SqliteConnection conn, SqliteTransaction? tx, string sql, CancellationToken ct)
+    static async Task ExecAsync(SqliteConnection conn, SqliteTransaction? tx, string sql, CancellationToken ct)
     {
         using var cmd = CreateCmd(conn, tx, sql);
-        await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
+        _ = await cmd.ExecuteNonQueryAsync(ct).ConfigureAwait(false);
     }
 
-    private static void TryDeleteFile(string path)
+    static void TryDeleteFile(string path)
     {
         try
         {

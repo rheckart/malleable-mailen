@@ -6,130 +6,106 @@ namespace Mailien.UI.Services;
 
 public sealed class WorkspaceStateService
 {
-    private readonly StarterPackCatalog _packCatalog;
-    private readonly ILocalStore? _localStore;
-    private readonly object _persistGate = new();
-    private Task _persistChain = Task.CompletedTask;
-    private readonly List<SpecHistoryEntry> _history = [];
-    private int _historyIndex = -1;
-    private WorkspaceSpec _baseSpec;
-    private WorkspaceSpec _activeSpec;
-    private string _activeSpecYaml;
-    private readonly List<string> _enabledOverlaySlugs = [];
-    private ThemePalette _themePalette = ThemePalette.DefaultDark;
-    private Dictionary<string, string> _hostThemeTokens = new(StringComparer.Ordinal);
-    private string _breakpoint = "desktop";
-    private string _activePerspectiveId = string.Empty;
-    private string? _selectedThreadId;
-    private string? _selectedMessageId;
-    private string _searchQuery = string.Empty;
-    private bool _isPackPickerOpen;
-    private bool _packPickerStartInSaveMode;
-    private bool _isSculptorOpen;
-    private bool _isComposeOpen;
-    private UiComposeRequest? _activeComposeRequest;
-    private int _composeRequestRevision;
-    private bool _isSettingsOpen;
-    private string _activeSettingsTab = "ai";
-    private UiThreadContextMenuState? _contextMenu;
-    private LensSpec? _inspectedLens;
-    private string? _statusMessage;
+    readonly ILocalStore? localStore;
+    readonly Lock persistGate = new();
+    Task persistChain = Task.CompletedTask;
+    readonly List<SpecHistoryEntry> history = [];
+    readonly List<string> enabledOverlaySlugs = [];
+    Dictionary<string, string> hostThemeTokens = [with(StringComparer.Ordinal)];
 
     public event Action? Changed;
     public event Action? DataChanged;
 
     public WorkspaceStateService(StarterPackCatalog? packCatalog = null, ILocalStore? localStore = null)
     {
-        _packCatalog = packCatalog ?? new StarterPackCatalog();
-        _localStore = localStore;
-        var defaultPack = _packCatalog.DefaultPack;
-        _activeSpecYaml = defaultPack.SpecYaml;
-        _baseSpec = WorkspaceSpecCodec.DeserializeYaml(defaultPack.SpecYaml);
-        _activeSpec = _baseSpec;
-        _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
-        PushHistoryEntry(_activeSpecYaml, "pack", $"Loaded {defaultPack.Name}", revisionId: null);
+        PackCatalog = packCatalog ?? new StarterPackCatalog();
+        this.localStore = localStore;
+        var defaultPack = PackCatalog.DefaultPack;
+        ActiveSpecYaml = defaultPack.SpecYaml;
+        BaseSpec = WorkspaceSpecCodec.DeserializeYaml(defaultPack.SpecYaml);
+        ActiveSpec = BaseSpec;
+        ActivePerspectiveId = ActiveSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
+        _ = PushHistoryEntry(ActiveSpecYaml, "pack", $"Loaded {defaultPack.Name}", revisionId: null);
     }
 
-    private int _sculptorPromptRevision;
-
     public string? SculptorDraftPrompt { get; private set; }
-    public int SculptorPromptRevision => _sculptorPromptRevision;
+    public int SculptorPromptRevision { get; private set; }
 
-    public StarterPackCatalog PackCatalog => _packCatalog;
-    public WorkspaceSpec BaseSpec => _baseSpec;
-    public WorkspaceSpec ActiveSpec => _activeSpec;
-    public string ActiveSpecYaml => _activeSpecYaml;
+    public StarterPackCatalog PackCatalog { get; }
+    public WorkspaceSpec BaseSpec { get; private set; }
+    public WorkspaceSpec ActiveSpec { get; private set; }
+    public string ActiveSpecYaml { get; private set; }
     public string EffectiveSpecYaml =>
-        _enabledOverlaySlugs.Count == 0
-            ? _activeSpecYaml
-            : WorkspaceSpecCodec.SerializeYaml(_activeSpec);
-    public IReadOnlyList<string> EnabledOverlayPackSlugs => _enabledOverlaySlugs.AsReadOnly();
+        enabledOverlaySlugs.Count == 0
+            ? ActiveSpecYaml
+            : WorkspaceSpecCodec.SerializeYaml(ActiveSpec);
+    public IReadOnlyList<string> EnabledOverlayPackSlugs => enabledOverlaySlugs.AsReadOnly();
     public IReadOnlyList<StarterPackInfo> ActiveOverlayPacks
     {
         get
         {
-            var baseSlug = _baseSpec.Metadata.Slug;
+            string? baseSlug = BaseSpec.Metadata.Slug;
             var list = new List<StarterPackInfo>();
-            foreach (var slug in _enabledOverlaySlugs)
+            foreach (string slug in enabledOverlaySlugs)
             {
                 if (!string.IsNullOrWhiteSpace(baseSlug) &&
                     string.Equals(slug, baseSlug, StringComparison.OrdinalIgnoreCase))
                 {
                     continue;
                 }
-                if (_packCatalog.TryGet(slug, out var pack) && pack is not null)
+                if (PackCatalog.TryGet(slug, out var pack) && pack is not null)
                     list.Add(pack);
             }
             return list;
         }
     }
-    public IReadOnlyList<SpecHistoryEntry> History => _history.AsReadOnly();
-    public int HistoryIndex => _historyIndex;
-    public bool CanUndo => _historyIndex > 0;
-    public bool CanRedo => _historyIndex >= 0 && _historyIndex < _history.Count - 1;
-    public string ActivePerspectiveId => _activePerspectiveId;
+    public IReadOnlyList<SpecHistoryEntry> History => history.AsReadOnly();
+    public int HistoryIndex { get; private set; } = -1;
+    public bool CanUndo => HistoryIndex > 0;
+    public bool CanRedo => HistoryIndex >= 0 && HistoryIndex < history.Count - 1;
+    public string ActivePerspectiveId { get; private set; } = string.Empty;
 
     public PerspectiveSpec? ActivePerspective =>
-        _activeSpec.Perspectives.FirstOrDefault(p => string.Equals(p.Id, _activePerspectiveId, StringComparison.Ordinal))
-        ?? _activeSpec.Perspectives.FirstOrDefault();
+        ActiveSpec.Perspectives.FirstOrDefault(p => string.Equals(p.Id, ActivePerspectiveId, StringComparison.Ordinal))
+        ?? ActiveSpec.Perspectives.FirstOrDefault();
 
-    public string Breakpoint => _breakpoint;
-    public bool IsMobile => string.Equals(_breakpoint, "mobile", StringComparison.OrdinalIgnoreCase);
-    public string? SelectedThreadId => _selectedThreadId;
-    public string? SelectedMessageId => _selectedMessageId;
-    public string SearchQuery => _searchQuery;
-    public bool IsPackPickerOpen => _isPackPickerOpen;
-    public bool PackPickerStartInSaveMode => _packPickerStartInSaveMode;
-    public bool IsSculptorOpen => _isSculptorOpen;
-    public bool IsComposeOpen => _isComposeOpen;
-    public UiComposeRequest? ActiveComposeRequest => _activeComposeRequest;
-    public int ComposeRequestRevision => _composeRequestRevision;
-    public bool IsSettingsOpen => _isSettingsOpen;
-    public string ActiveSettingsTab => _activeSettingsTab;
-    public UiThreadContextMenuState? ContextMenu => _contextMenu;
-    public LensSpec? InspectedLens => _inspectedLens;
-    public string? StatusMessage => _statusMessage;
-    public ThemePalette ThemePalette => _themePalette;
+    public string Breakpoint { get; private set; } = "desktop";
+    public bool IsMobile => string.Equals(Breakpoint, "mobile", StringComparison.OrdinalIgnoreCase);
+    public string? SelectedThreadId { get; private set; }
+    public string? SelectedMessageId { get; private set; }
+    public string SearchQuery { get; private set; } = string.Empty;
+    public bool IsPackPickerOpen { get; private set; }
+    public bool PackPickerStartInSaveMode { get; private set; }
+    public bool IsSculptorOpen { get; private set; }
+    public bool IsComposeOpen { get; private set; }
+    public UiComposeRequest? ActiveComposeRequest { get; private set; }
+    public int ComposeRequestRevision { get; private set; }
+    public bool IsSettingsOpen { get; private set; }
+    public string ActiveSettingsTab { get; private set; } = "ai";
+    public UiThreadContextMenuState? ContextMenu { get; private set; }
+    public LensSpec? InspectedLens { get; private set; }
+    public string? StatusMessage { get; private set; }
+    public ThemePalette ThemePalette { get; private set; } = ThemePalette.DefaultDark;
 
     public IReadOnlyDictionary<string, string> EffectiveThemeTokens
     {
         get
         {
-            var tokens = new Dictionary<string, string>(_themePalette.ToCssVariables(), StringComparer.Ordinal);
-            foreach (var (k, v) in _hostThemeTokens)
+            var tokens = new Dictionary<string, string>(ThemePalette.ToCssVariables(), StringComparer.Ordinal);
+            foreach (var (k, v) in hostThemeTokens)
             {
                 if (!string.IsNullOrWhiteSpace(v))
                     tokens[k] = v;
             }
-            if (!string.IsNullOrWhiteSpace(_activeSpec.Theme.Accent))
-                tokens["--accent"] = _activeSpec.Theme.Accent!;
-            foreach (var (k, v) in _activeSpec.Theme.Tokens)
+            if (!string.IsNullOrWhiteSpace(ActiveSpec.Theme.Accent))
+                tokens["--accent"] = ActiveSpec.Theme.Accent;
+            foreach (var (k, v) in ActiveSpec.Theme.Tokens)
             {
-                var cssKey = k.StartsWith("--", StringComparison.Ordinal) ? k : $"--{k}";
+                string cssKey = k.StartsWith("--", StringComparison.Ordinal) ? k : $"--{k}";
                 if (!string.IsNullOrWhiteSpace(v))
                     tokens[cssKey] = v;
             }
-            tokens["--font-scale"] = _activeSpec.Theme.FontScale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
+            tokens["--font-scale"] = ActiveSpec.Theme.FontScale.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture);
             return tokens;
         }
     }
@@ -141,7 +117,7 @@ public sealed class WorkspaceStateService
         if (!validation.IsValid)
             return validation;
 
-        var canonicalYaml = WorkspaceSpecCodec.SerializeYaml(spec);
+        string canonicalYaml = WorkspaceSpecCodec.SerializeYaml(spec);
         var cloned = WorkspaceSpecCodec.DeserializeYaml(canonicalYaml);
         CommitSpec(cloned, canonicalYaml, summary, source);
         return validation;
@@ -174,7 +150,7 @@ public sealed class WorkspaceStateService
         if (!validation.IsValid)
             return validation;
 
-        var canonicalYaml = WorkspaceSpecCodec.SerializeYaml(parsed);
+        string canonicalYaml = WorkspaceSpecCodec.SerializeYaml(parsed);
         var cloned = WorkspaceSpecCodec.DeserializeYaml(canonicalYaml);
         CommitSpec(cloned, canonicalYaml, summary, source);
         return validation;
@@ -183,50 +159,50 @@ public sealed class WorkspaceStateService
     public async Task FlushPersistenceAsync(CancellationToken ct = default)
     {
         Task pending;
-        lock (_persistGate)
+        lock (persistGate)
         {
-            pending = _persistChain;
+            pending = persistChain;
         }
         await pending.WaitAsync(ct).ConfigureAwait(false);
     }
 
     public async Task LoadPersistedRevisionsAsync(CancellationToken ct = default)
     {
-        if (_localStore is null)
+        if (localStore is null)
             return;
 
         await FlushPersistenceAsync(ct).ConfigureAwait(false);
 
         // Restore persisted add-on/overlay packs (from local SQLite or E2EE cloud sync).
-        var installedPacks = await _localStore.GetInstalledPacksAsync(ct).ConfigureAwait(false);
-        _enabledOverlaySlugs.Clear();
+        var installedPacks = await localStore.GetInstalledPacksAsync(ct).ConfigureAwait(false);
+        enabledOverlaySlugs.Clear();
         foreach (var installed in installedPacks.Where(p => p.Enabled))
         {
-            if (_packCatalog.TryGet(installed.Slug, out var known) && known is not null &&
-                !_enabledOverlaySlugs.Contains(known.Slug, StringComparer.OrdinalIgnoreCase))
+            if (PackCatalog.TryGet(installed.Slug, out var known) && known is not null &&
+                !enabledOverlaySlugs.Contains(known.Slug, StringComparer.OrdinalIgnoreCase))
             {
-                _enabledOverlaySlugs.Add(known.Slug);
+                enabledOverlaySlugs.Add(known.Slug);
             }
         }
 
-        var revisions = await _localStore.ListSpecRevisionsAsync(limit: 100, ct).ConfigureAwait(false);
+        var revisions = await localStore.ListSpecRevisionsAsync(limit: 100, ct).ConfigureAwait(false);
         if (revisions.Count == 0)
         {
             RecomposeActiveSpec();
-            if (_history.Count == 0)
+            if (history.Count == 0)
                 return;
 
-            var initial = _history[0];
-            var revId = string.IsNullOrWhiteSpace(initial.RevisionId)
+            var initial = history[0];
+            string revId = string.IsNullOrWhiteSpace(initial.RevisionId)
                 ? NewRevisionId()
                 : initial.RevisionId;
             if (!string.Equals(initial.RevisionId, revId, StringComparison.Ordinal))
             {
-                _history[0] = initial with { RevisionId = revId };
-                initial = _history[0];
+                history[0] = initial with { RevisionId = revId };
+                initial = history[0];
             }
 
-            await _localStore.AddSpecRevisionAsync(
+            await localStore.AddSpecRevisionAsync(
                 new SpecRevisionRecord(
                     initial.RevisionId!,
                     initial.SpecYaml,
@@ -246,36 +222,36 @@ public sealed class WorkspaceStateService
             .ToList();
 
         var entries = new List<SpecHistoryEntry>(ordered.Count);
-        for (var i = 0; i < ordered.Count; i++)
+        for (int i = 0; i < ordered.Count; i++)
         {
             var rev = ordered[i];
-            var sha = string.IsNullOrWhiteSpace(rev.Sha256)
+            string sha = string.IsNullOrWhiteSpace(rev.Sha256)
                 ? WorkspaceSpecCodec.ComputeSha256Hex(rev.SpecYaml)
                 : rev.Sha256;
-            var summary = string.IsNullOrWhiteSpace(rev.Summary)
+            string summary = string.IsNullOrWhiteSpace(rev.Summary)
                 ? $"Revision ({rev.Source})"
                 : rev.Summary;
             entries.Add(new SpecHistoryEntry(i, rev.SpecYaml, sha, rev.Source, summary, rev.CreatedAt, rev.Id));
         }
 
-        var activeId = ordered.LastOrDefault(r => r.IsActive)?.Id;
+        string? activeId = ordered.LastOrDefault(r => r.IsActive)?.Id;
         if (string.IsNullOrWhiteSpace(activeId))
         {
-            var activeRev = await _localStore.GetActiveSpecRevisionAsync(ct).ConfigureAwait(false);
+            var activeRev = await localStore.GetActiveSpecRevisionAsync(ct).ConfigureAwait(false);
             activeId = activeRev?.Id;
         }
 
-        var targetIdx = !string.IsNullOrWhiteSpace(activeId)
+        int targetIdx = !string.IsNullOrWhiteSpace(activeId)
             ? entries.FindIndex(e => string.Equals(e.RevisionId, activeId, StringComparison.Ordinal))
             : -1;
         if (targetIdx < 0)
             targetIdx = entries.Count - 1;
 
-        var resolvedIdx = -1;
+        int resolvedIdx = -1;
         WorkspaceSpec? resolvedSpec = null;
         string? resolvedYaml = null;
 
-        if (TryDeserializeValidSpec(entries[targetIdx].SpecYaml, out var preferredSpec, out var preferredYaml))
+        if (TryDeserializeValidSpec(entries[targetIdx].SpecYaml, out var preferredSpec, out string? preferredYaml))
         {
             resolvedIdx = targetIdx;
             resolvedSpec = preferredSpec;
@@ -283,11 +259,11 @@ public sealed class WorkspaceStateService
         }
         else
         {
-            for (var i = entries.Count - 1; i >= 0; i--)
+            for (int i = entries.Count - 1; i >= 0; i--)
             {
                 if (i == targetIdx)
                     continue;
-                if (TryDeserializeValidSpec(entries[i].SpecYaml, out var fallbackSpec, out var fallbackYaml))
+                if (TryDeserializeValidSpec(entries[i].SpecYaml, out var fallbackSpec, out string? fallbackYaml))
                 {
                     resolvedIdx = i;
                     resolvedSpec = fallbackSpec;
@@ -299,49 +275,37 @@ public sealed class WorkspaceStateService
 
         if (resolvedSpec is not null && resolvedYaml is not null && resolvedIdx >= 0)
         {
-            _history.Clear();
-            _history.AddRange(entries);
-            _historyIndex = resolvedIdx;
-            _baseSpec = resolvedSpec;
-            _activeSpecYaml = resolvedYaml;
+            history.Clear();
+            history.AddRange(entries);
+            HistoryIndex = resolvedIdx;
+            BaseSpec = resolvedSpec;
+            ActiveSpecYaml = resolvedYaml;
             RecomposeActiveSpec();
-            if (!_activeSpec.Perspectives.Any(p => string.Equals(p.Id, _activePerspectiveId, StringComparison.Ordinal)))
-                _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
+            if (!ActiveSpec.Perspectives.Any(p => string.Equals(p.Id, ActivePerspectiveId, StringComparison.Ordinal)))
+                ActivePerspectiveId = ActiveSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
 
             if (resolvedIdx != targetIdx)
-                _statusMessage = $"Fell back to valid revision: {entries[resolvedIdx].Summary}";
+                StatusMessage = $"Fell back to valid revision: {entries[resolvedIdx].Summary}";
         }
         else
         {
-            var defaultPack = _packCatalog.DefaultPack;
-            _activeSpecYaml = defaultPack.SpecYaml;
-            _baseSpec = WorkspaceSpecCodec.DeserializeYaml(defaultPack.SpecYaml);
+            var defaultPack = PackCatalog.DefaultPack;
+            ActiveSpecYaml = defaultPack.SpecYaml;
+            BaseSpec = WorkspaceSpecCodec.DeserializeYaml(defaultPack.SpecYaml);
             RecomposeActiveSpec();
-            _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
-            _history.Clear();
-            _historyIndex = -1;
-            PushHistoryEntry(_activeSpecYaml, "pack", $"Loaded {defaultPack.Name}", revisionId: null);
-            _statusMessage = $"Persisted revisions were invalid; loaded {defaultPack.Name}.";
+            ActivePerspectiveId = ActiveSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
+            history.Clear();
+            HistoryIndex = -1;
+            _ = PushHistoryEntry(ActiveSpecYaml, "pack", $"Loaded {defaultPack.Name}", revisionId: null);
+            StatusMessage = $"Persisted revisions were invalid; loaded {defaultPack.Name}.";
         }
 
         Changed?.Invoke();
     }
 
-    public bool Undo()
-    {
-        if (!CanUndo)
-            return false;
+    public bool Undo() => CanUndo && RestoreHistoryIndexCore(HistoryIndex - 1, entry => $"Undid to: {entry.Summary}");
 
-        return RestoreHistoryIndexCore(_historyIndex - 1, entry => $"Undid to: {entry.Summary}");
-    }
-
-    public bool Redo()
-    {
-        if (!CanRedo)
-            return false;
-
-        return RestoreHistoryIndexCore(_historyIndex + 1, entry => $"Redid to: {entry.Summary}");
-    }
+    public bool Redo() => CanRedo && RestoreHistoryIndexCore(HistoryIndex + 1, entry => $"Redid to: {entry.Summary}");
 
     public bool RestoreHistoryIndex(int index)
         => RestoreHistoryIndexCore(index, entry => $"Restored: {entry.Summary}");
@@ -351,52 +315,48 @@ public sealed class WorkspaceStateService
         if (string.IsNullOrWhiteSpace(revisionId))
             return false;
 
-        var idx = _history.FindIndex(e => string.Equals(e.RevisionId, revisionId, StringComparison.Ordinal));
+        int idx = history.FindIndex(e => string.Equals(e.RevisionId, revisionId, StringComparison.Ordinal));
         return idx >= 0 && RestoreHistoryIndex(idx);
     }
 
     public bool SwitchStarterPack(string slug)
     {
-        if (!_packCatalog.TryGet(slug, out var pack) || pack is null)
+        if (!PackCatalog.TryGet(slug, out var pack) || pack is null)
             return false;
 
         var res = ApplySpecYaml(pack.SpecYaml, $"Switched layout pack: {pack.Name}", source: "pack");
         if (!res.IsValid)
             return false;
 
-        _isPackPickerOpen = false;
+        IsPackPickerOpen = false;
         Changed?.Invoke();
         return true;
     }
 
-    public bool IsOverlayPackEnabled(string? slug)
-    {
-        if (string.IsNullOrWhiteSpace(slug))
-            return false;
-        return _enabledOverlaySlugs.Any(s => string.Equals(s, slug.Trim(), StringComparison.OrdinalIgnoreCase));
-    }
+    public bool IsOverlayPackEnabled(string? slug) => !string.IsNullOrWhiteSpace(slug)
+            && enabledOverlaySlugs.Any(s => string.Equals(s, slug.Trim(), StringComparison.OrdinalIgnoreCase));
 
     public bool SetOverlayPackEnabled(string slug, bool enabled)
     {
-        if (!_packCatalog.TryGet(slug, out var pack) || pack is null)
+        if (!PackCatalog.TryGet(slug, out var pack) || pack is null)
             return false;
 
-        var alreadyEnabled = IsOverlayPackEnabled(pack.Slug);
+        bool alreadyEnabled = IsOverlayPackEnabled(pack.Slug);
         if (alreadyEnabled == enabled)
             return true;
 
         if (enabled)
-            _enabledOverlaySlugs.Add(pack.Slug);
+            enabledOverlaySlugs.Add(pack.Slug);
         else
-            _enabledOverlaySlugs.RemoveAll(s => string.Equals(s, pack.Slug, StringComparison.OrdinalIgnoreCase));
+            _ = enabledOverlaySlugs.RemoveAll(s => string.Equals(s, pack.Slug, StringComparison.OrdinalIgnoreCase));
 
         RecomposeActiveSpec();
 
-        var sha = WorkspaceSpecCodec.ComputeSha256Hex(pack.SpecYaml);
+        string sha = WorkspaceSpecCodec.ComputeSha256Hex(pack.SpecYaml);
         var packRef = new SyncedPackRef(pack.Slug, pack.Version, sha, enabled, DateTimeOffset.UtcNow);
         EnqueuePersistence(store => store.UpsertInstalledPackAsync(packRef));
 
-        _statusMessage = enabled
+        StatusMessage = enabled
             ? $"Enabled rules & lenses from {pack.Name}"
             : $"Disabled rules & lenses from {pack.Name}";
         Changed?.Invoke();
@@ -416,7 +376,7 @@ public sealed class WorkspaceStateService
         string? onlyPerspectiveId = null,
         bool includeRulesAndLenses = true)
     {
-        var sourceYaml = includeRulesAndLenses && includeOverlayRules ? EffectiveSpecYaml : ActiveSpecYaml;
+        string sourceYaml = includeRulesAndLenses && includeOverlayRules ? EffectiveSpecYaml : ActiveSpecYaml;
 
         WorkspaceSpec spec;
         try
@@ -447,8 +407,8 @@ public sealed class WorkspaceStateService
             spec.DeclaredCapabilities = ["read:mail"];
         }
 
-        var preparedYaml = WorkspaceSpecCodec.SerializeYaml(spec);
-        var (ok, error, pack) = _packCatalog.SaveCustomPack(preparedYaml, name, slug, description, tags);
+        string preparedYaml = WorkspaceSpecCodec.SerializeYaml(spec);
+        var (ok, error, pack) = PackCatalog.SaveCustomPack(preparedYaml, name, slug, description, tags);
         if (!ok || pack is null)
             return (false, error ?? "Could not save custom pack.", null);
 
@@ -460,7 +420,7 @@ public sealed class WorkspaceStateService
         }
         else
         {
-            _statusMessage = $"Saved custom pack: {pack.Name}";
+            StatusMessage = $"Saved custom pack: {pack.Name}";
             Changed?.Invoke();
         }
 
@@ -473,12 +433,12 @@ public sealed class WorkspaceStateService
             return false;
 
         if (IsOverlayPackEnabled(slug))
-            SetOverlayPackEnabled(slug, false);
+            _ = SetOverlayPackEnabled(slug, false);
 
-        var deleted = _packCatalog.DeleteCustomPack(slug);
+        bool deleted = PackCatalog.DeleteCustomPack(slug);
         if (deleted)
         {
-            _statusMessage = $"Deleted custom pack: {slug}";
+            StatusMessage = $"Deleted custom pack: {slug}";
             Changed?.Invoke();
         }
         return deleted;
@@ -486,66 +446,66 @@ public sealed class WorkspaceStateService
 
     public void SetPerspective(string perspectiveId)
     {
-        if (_activeSpec.Perspectives.Any(p => string.Equals(p.Id, perspectiveId, StringComparison.Ordinal)))
+        if (ActiveSpec.Perspectives.Any(p => string.Equals(p.Id, perspectiveId, StringComparison.Ordinal)))
         {
-            _activePerspectiveId = perspectiveId;
+            ActivePerspectiveId = perspectiveId;
             Changed?.Invoke();
         }
     }
 
     public bool SelectPerspectiveByIndex(int oneBasedIndex)
     {
-        var idx = oneBasedIndex - 1;
-        if (idx < 0 || idx >= _activeSpec.Perspectives.Count)
+        int idx = oneBasedIndex - 1;
+        if (idx < 0 || idx >= ActiveSpec.Perspectives.Count)
             return false;
 
-        _activePerspectiveId = _activeSpec.Perspectives[idx].Id;
+        ActivePerspectiveId = ActiveSpec.Perspectives[idx].Id;
         Changed?.Invoke();
         return true;
     }
 
     public void SelectThread(string? threadId, string? messageId = null)
     {
-        if (string.Equals(_selectedThreadId, threadId, StringComparison.Ordinal) &&
-            string.Equals(_selectedMessageId, messageId, StringComparison.Ordinal))
+        if (string.Equals(SelectedThreadId, threadId, StringComparison.Ordinal) &&
+            string.Equals(SelectedMessageId, messageId, StringComparison.Ordinal))
         {
             return;
         }
 
-        _selectedThreadId = threadId;
-        _selectedMessageId = messageId;
+        SelectedThreadId = threadId;
+        SelectedMessageId = messageId;
         Changed?.Invoke();
     }
 
     public void SetBreakpoint(string breakpoint)
     {
-        var normalized = string.Equals(breakpoint, "mobile", StringComparison.OrdinalIgnoreCase)
+        string normalized = string.Equals(breakpoint, "mobile", StringComparison.OrdinalIgnoreCase)
             ? "mobile"
             : "desktop";
-        if (string.Equals(_breakpoint, normalized, StringComparison.Ordinal))
+        if (string.Equals(Breakpoint, normalized, StringComparison.Ordinal))
             return;
 
-        _breakpoint = normalized;
+        Breakpoint = normalized;
         Changed?.Invoke();
     }
 
     public void SetSearchQuery(string? query)
     {
-        var normalized = query ?? string.Empty;
-        if (string.Equals(_searchQuery, normalized, StringComparison.Ordinal))
+        string normalized = query ?? string.Empty;
+        if (string.Equals(SearchQuery, normalized, StringComparison.Ordinal))
             return;
 
-        _searchQuery = normalized;
+        SearchQuery = normalized;
         Changed?.Invoke();
     }
 
     public void ApplyThemePalette(ThemePalette palette, IReadOnlyDictionary<string, string>? extraTokens = null)
     {
         ArgumentNullException.ThrowIfNull(palette);
-        _themePalette = palette;
+        ThemePalette = palette;
         if (extraTokens is not null)
         {
-            _hostThemeTokens = new Dictionary<string, string>(extraTokens, StringComparer.Ordinal);
+            hostThemeTokens = new Dictionary<string, string>(extraTokens, StringComparer.Ordinal);
         }
         Changed?.Invoke();
     }
@@ -555,9 +515,9 @@ public sealed class WorkspaceStateService
         ArgumentNullException.ThrowIfNull(tokens);
         foreach (var (k, v) in tokens)
         {
-            var cssKey = k.StartsWith("--", StringComparison.Ordinal) ? k : $"--{k}";
+            string cssKey = k.StartsWith("--", StringComparison.Ordinal) ? k : $"--{k}";
             if (!string.IsNullOrWhiteSpace(v))
-                _hostThemeTokens[cssKey] = v;
+                hostThemeTokens[cssKey] = v;
         }
 
         if (!string.IsNullOrWhiteSpace(mode))
@@ -565,7 +525,7 @@ public sealed class WorkspaceStateService
             var basePalette = string.Equals(mode, "light", StringComparison.OrdinalIgnoreCase)
                 ? ThemePalette.DefaultLight
                 : ThemePalette.DefaultDark;
-            _themePalette = basePalette;
+            ThemePalette = basePalette;
         }
         Changed?.Invoke();
     }
@@ -573,23 +533,23 @@ public sealed class WorkspaceStateService
     public void OpenLensInspector(LensSpec lens)
     {
         ArgumentNullException.ThrowIfNull(lens);
-        _inspectedLens = CloneLens(lens);
+        InspectedLens = CloneLens(lens);
         Changed?.Invoke();
     }
 
     public void CloseLensInspector()
     {
-        if (_inspectedLens is null)
+        if (InspectedLens is null)
             return;
-        _inspectedLens = null;
+        InspectedLens = null;
         Changed?.Invoke();
     }
 
     public SpecValidationResult ForkLens(LensSpec sourceLens, string? customName = null)
     {
         ArgumentNullException.ThrowIfNull(sourceLens);
-        var clonedSpec = WorkspaceSpecCodec.DeserializeYaml(_activeSpecYaml);
-        var suffix = 1;
+        var clonedSpec = WorkspaceSpecCodec.DeserializeYaml(ActiveSpecYaml);
+        int suffix = 1;
         string forkedId;
         do
         {
@@ -605,7 +565,7 @@ public sealed class WorkspaceStateService
         var res = ApplySpec(clonedSpec, $"Forked lens '{sourceLens.Name}' as '{forked.Name}'", source: "lens-fork");
         if (res.IsValid)
         {
-            _inspectedLens = CloneLens(forked);
+            InspectedLens = CloneLens(forked);
             Changed?.Invoke();
         }
         return res;
@@ -614,8 +574,8 @@ public sealed class WorkspaceStateService
     public SpecValidationResult SaveLens(LensSpec updatedLens)
     {
         ArgumentNullException.ThrowIfNull(updatedLens);
-        var clonedSpec = WorkspaceSpecCodec.DeserializeYaml(_activeSpecYaml);
-        var existingIdx = clonedSpec.Lenses.FindIndex(l => string.Equals(l.Id, updatedLens.Id, StringComparison.Ordinal));
+        var clonedSpec = WorkspaceSpecCodec.DeserializeYaml(ActiveSpecYaml);
+        int existingIdx = clonedSpec.Lenses.FindIndex(l => string.Equals(l.Id, updatedLens.Id, StringComparison.Ordinal));
         var copy = CloneLens(updatedLens);
         string summary;
         if (existingIdx >= 0)
@@ -632,7 +592,7 @@ public sealed class WorkspaceStateService
         var res = ApplySpec(clonedSpec, summary, source: "lens-edit");
         if (res.IsValid)
         {
-            _inspectedLens = CloneLens(copy);
+            InspectedLens = CloneLens(copy);
             Changed?.Invoke();
         }
         return res;
@@ -640,117 +600,114 @@ public sealed class WorkspaceStateService
 
     public void TogglePackPicker(bool? open = null)
     {
-        _isPackPickerOpen = open ?? !_isPackPickerOpen;
-        if (!_isPackPickerOpen)
-            _packPickerStartInSaveMode = false;
+        IsPackPickerOpen = open ?? !IsPackPickerOpen;
+        if (!IsPackPickerOpen)
+            PackPickerStartInSaveMode = false;
         Changed?.Invoke();
     }
 
     public void OpenPackPickerForSave()
     {
-        _packPickerStartInSaveMode = true;
-        _isPackPickerOpen = true;
-        _isSettingsOpen = false;
-        _contextMenu = null;
+        PackPickerStartInSaveMode = true;
+        IsPackPickerOpen = true;
+        IsSettingsOpen = false;
+        ContextMenu = null;
         Changed?.Invoke();
     }
 
     public bool ConsumePackPickerStartInSaveMode()
     {
-        var val = _packPickerStartInSaveMode;
-        _packPickerStartInSaveMode = false;
+        bool val = PackPickerStartInSaveMode;
+        PackPickerStartInSaveMode = false;
         return val;
     }
 
     public void ToggleSculptor(bool? open = null)
     {
-        _isSculptorOpen = open ?? !_isSculptorOpen;
+        IsSculptorOpen = open ?? !IsSculptorOpen;
         Changed?.Invoke();
     }
 
-    public void SetSculptorDraftPrompt(string? prompt)
-    {
-        SculptorDraftPrompt = string.IsNullOrEmpty(prompt) ? null : prompt;
-    }
+    public void SetSculptorDraftPrompt(string? prompt) => SculptorDraftPrompt = string.IsNullOrEmpty(prompt) ? null : prompt;
 
     public void OpenSculptorWithPrompt(string prompt)
     {
         SculptorDraftPrompt = string.IsNullOrWhiteSpace(prompt) ? null : prompt.Trim();
-        _sculptorPromptRevision++;
-        _isSculptorOpen = true;
-        _contextMenu = null;
+        SculptorPromptRevision++;
+        IsSculptorOpen = true;
+        ContextMenu = null;
         Changed?.Invoke();
     }
 
     public string? ConsumeSculptorDraftPrompt()
     {
-        var prompt = SculptorDraftPrompt;
+        string? prompt = SculptorDraftPrompt;
         SculptorDraftPrompt = null;
         return prompt;
     }
 
     public void OpenCompose(UiComposeRequest? request = null)
     {
-        _activeComposeRequest = request;
-        _composeRequestRevision++;
-        _isComposeOpen = true;
-        _contextMenu = null;
+        ActiveComposeRequest = request;
+        ComposeRequestRevision++;
+        IsComposeOpen = true;
+        ContextMenu = null;
         Changed?.Invoke();
     }
 
     public void ToggleCompose(bool? open = null)
     {
-        var next = open ?? !_isComposeOpen;
-        _isComposeOpen = next;
+        bool next = open ?? !IsComposeOpen;
+        IsComposeOpen = next;
         if (next)
         {
-            _activeComposeRequest = null;
-            _composeRequestRevision++;
-            _contextMenu = null;
+            ActiveComposeRequest = null;
+            ComposeRequestRevision++;
+            ContextMenu = null;
         }
         else
         {
-            _activeComposeRequest = null;
+            ActiveComposeRequest = null;
         }
         Changed?.Invoke();
     }
 
     public void OpenSettings(string tab = "ai")
     {
-        _activeSettingsTab = string.IsNullOrWhiteSpace(tab) ? "ai" : tab.Trim().ToLowerInvariant();
-        _isSettingsOpen = true;
-        _contextMenu = null;
+        ActiveSettingsTab = string.IsNullOrWhiteSpace(tab) ? "ai" : tab.Trim().ToLowerInvariant();
+        IsSettingsOpen = true;
+        ContextMenu = null;
         Changed?.Invoke();
     }
 
     public void ToggleSettings(bool? open = null, string? tab = null)
     {
         if (!string.IsNullOrWhiteSpace(tab))
-            _activeSettingsTab = tab.Trim().ToLowerInvariant();
-        _isSettingsOpen = open ?? !_isSettingsOpen;
-        if (_isSettingsOpen)
-            _contextMenu = null;
+            ActiveSettingsTab = tab.Trim().ToLowerInvariant();
+        IsSettingsOpen = open ?? !IsSettingsOpen;
+        if (IsSettingsOpen)
+            ContextMenu = null;
         Changed?.Invoke();
     }
 
     public void OpenThreadContextMenu(UiThreadSummary thread, double clientX, double clientY)
     {
         ArgumentNullException.ThrowIfNull(thread);
-        _contextMenu = new UiThreadContextMenuState(thread, clientX, clientY);
+        ContextMenu = new UiThreadContextMenuState(thread, clientX, clientY);
         Changed?.Invoke();
     }
 
     public void CloseContextMenu()
     {
-        if (_contextMenu is null)
+        if (ContextMenu is null)
             return;
-        _contextMenu = null;
+        ContextMenu = null;
         Changed?.Invoke();
     }
 
     public void Notify(string? message)
     {
-        _statusMessage = message;
+        StatusMessage = message;
         Changed?.Invoke();
     }
 
@@ -760,31 +717,31 @@ public sealed class WorkspaceStateService
         Changed?.Invoke();
     }
 
-    private void CommitSpec(WorkspaceSpec spec, string canonicalYaml, string summary, string source)
+    void CommitSpec(WorkspaceSpec spec, string canonicalYaml, string summary, string source)
     {
-        var previousPerspectiveIds = _activeSpec.Perspectives
+        var previousPerspectiveIds = ActiveSpec.Perspectives
             .Select(p => p.Id)
             .ToHashSet(StringComparer.Ordinal);
 
-        if (_historyIndex < _history.Count - 1)
-            _history.RemoveRange(_historyIndex + 1, _history.Count - _historyIndex - 1);
+        if (HistoryIndex < history.Count - 1)
+            history.RemoveRange(HistoryIndex + 1, history.Count - HistoryIndex - 1);
 
-        _baseSpec = spec;
-        _activeSpecYaml = canonicalYaml;
+        BaseSpec = spec;
+        ActiveSpecYaml = canonicalYaml;
         RecomposeActiveSpec();
-        if (!_activeSpec.Perspectives.Any(p => string.Equals(p.Id, _activePerspectiveId, StringComparison.Ordinal)))
+        if (!ActiveSpec.Perspectives.Any(p => string.Equals(p.Id, ActivePerspectiveId, StringComparison.Ordinal)))
         {
-            _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
+            ActivePerspectiveId = ActiveSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
         }
         else if (string.Equals(source, "ai-sculptor", StringComparison.OrdinalIgnoreCase))
         {
-            var addedPerspective = _activeSpec.Perspectives
+            var addedPerspective = ActiveSpec.Perspectives
                 .FirstOrDefault(p => !previousPerspectiveIds.Contains(p.Id));
             if (addedPerspective is not null)
-                _activePerspectiveId = addedPerspective.Id;
+                ActivePerspectiveId = addedPerspective.Id;
         }
 
-        var revId = NewRevisionId();
+        string revId = NewRevisionId();
         var entry = PushHistoryEntry(canonicalYaml, source, summary, revId);
         EnqueuePersistence(store => store.AddSpecRevisionAsync(
             new SpecRevisionRecord(
@@ -796,73 +753,73 @@ public sealed class WorkspaceStateService
                 entry.Timestamp,
                 IsActive: true)));
 
-        _statusMessage = summary;
+        StatusMessage = summary;
         Changed?.Invoke();
     }
 
-    private SpecHistoryEntry PushHistoryEntry(string canonicalYaml, string source, string summary, string? revisionId)
+    SpecHistoryEntry PushHistoryEntry(string canonicalYaml, string source, string summary, string? revisionId)
     {
-        var sha = WorkspaceSpecCodec.ComputeSha256Hex(canonicalYaml);
+        string sha = WorkspaceSpecCodec.ComputeSha256Hex(canonicalYaml);
         var now = DateTimeOffset.UtcNow;
-        if (_history.Count > 0)
+        if (history.Count > 0)
         {
-            var lastTs = _history[^1].Timestamp;
+            var lastTs = history[^1].Timestamp;
             if (now.ToUnixTimeMilliseconds() <= lastTs.ToUnixTimeMilliseconds())
                 now = lastTs.AddMilliseconds(1);
         }
 
-        var entry = new SpecHistoryEntry(_history.Count, canonicalYaml, sha, source, summary, now, revisionId);
-        _history.Add(entry);
-        _historyIndex = _history.Count - 1;
+        var entry = new SpecHistoryEntry(history.Count, canonicalYaml, sha, source, summary, now, revisionId);
+        history.Add(entry);
+        HistoryIndex = history.Count - 1;
         return entry;
     }
 
-    private bool RestoreHistoryIndexCore(int index, Func<SpecHistoryEntry, string> messageFactory)
+    bool RestoreHistoryIndexCore(int index, Func<SpecHistoryEntry, string> messageFactory)
     {
-        if (index < 0 || index >= _history.Count)
+        if (index < 0 || index >= history.Count)
             return false;
 
-        var entry = _history[index];
+        var entry = history[index];
         if (!TryRestoreEntry(entry))
             return false;
 
-        _historyIndex = index;
+        HistoryIndex = index;
         if (!string.IsNullOrWhiteSpace(entry.RevisionId))
         {
-            var revId = entry.RevisionId;
+            string revId = entry.RevisionId;
             EnqueuePersistence(store => store.SetActiveSpecRevisionAsync(revId));
         }
 
-        _statusMessage = messageFactory(entry);
+        StatusMessage = messageFactory(entry);
         Changed?.Invoke();
         return true;
     }
 
-    private bool TryRestoreEntry(SpecHistoryEntry entry)
+    bool TryRestoreEntry(SpecHistoryEntry entry)
     {
         if (!TryDeserializeValidSpec(entry.SpecYaml, out var spec, out _) || spec is null)
             return false;
 
-        _activeSpecYaml = entry.SpecYaml;
-        _baseSpec = spec;
+        ActiveSpecYaml = entry.SpecYaml;
+        BaseSpec = spec;
         RecomposeActiveSpec();
-        if (!_activeSpec.Perspectives.Any(p => string.Equals(p.Id, _activePerspectiveId, StringComparison.Ordinal)))
-            _activePerspectiveId = _activeSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
+        if (!ActiveSpec.Perspectives.Any(p => string.Equals(p.Id, ActivePerspectiveId, StringComparison.Ordinal)))
+            ActivePerspectiveId = ActiveSpec.Perspectives.FirstOrDefault()?.Id ?? string.Empty;
         return true;
     }
 
-    private void RecomposeActiveSpec()
+    void RecomposeActiveSpec()
     {
-        if (_enabledOverlaySlugs.Count == 0)
+        if (enabledOverlaySlugs.Count == 0)
         {
-            _activeSpec = _baseSpec;
+            ActiveSpec = BaseSpec;
             return;
         }
 
         var overlays = new List<WorkspaceSpec>();
-        foreach (var slug in _enabledOverlaySlugs)
+        foreach (string slug in enabledOverlaySlugs)
         {
-            if (_packCatalog.TryGet(slug, out var pack) && pack is not null)
+            if (PackCatalog.TryGet(slug, out var pack) && pack is not null)
             {
                 try
                 {
@@ -875,10 +832,10 @@ public sealed class WorkspaceStateService
             }
         }
 
-        _activeSpec = WorkspaceSpecComposer.Compose(_baseSpec, overlays);
+        ActiveSpec = WorkspaceSpecComposer.Compose(BaseSpec, overlays);
     }
 
-    private static bool TryDeserializeValidSpec(string yaml, out WorkspaceSpec? spec, out string? normalizedYaml)
+    static bool TryDeserializeValidSpec(string yaml, out WorkspaceSpec? spec, out string? normalizedYaml)
     {
         spec = null;
         normalizedYaml = null;
@@ -902,15 +859,15 @@ public sealed class WorkspaceStateService
         }
     }
 
-    private void EnqueuePersistence(Func<ILocalStore, Task> work)
+    void EnqueuePersistence(Func<ILocalStore, Task> work)
     {
-        if (_localStore is null)
+        if (localStore is null)
             return;
 
-        var store = _localStore;
-        lock (_persistGate)
+        var store = localStore;
+        lock (persistGate)
         {
-            _persistChain = _persistChain.ContinueWith(
+            persistChain = persistChain.ContinueWith(
                 async _ =>
                 {
                     try
@@ -919,7 +876,7 @@ public sealed class WorkspaceStateService
                     }
                     catch (Exception ex)
                     {
-                        _statusMessage = $"Spec persistence warning: {ex.Message}";
+                        StatusMessage = $"Spec persistence warning: {ex.Message}";
                     }
                 },
                 CancellationToken.None,
@@ -928,9 +885,9 @@ public sealed class WorkspaceStateService
         }
     }
 
-    private static string NewRevisionId() => $"rev-{Guid.NewGuid():N}";
+    static string NewRevisionId() => $"rev-{Guid.NewGuid():N}";
 
-    private static LensSpec CloneLens(LensSpec lens) => new()
+    static LensSpec CloneLens(LensSpec lens) => new()
     {
         Id = lens.Id,
         Name = lens.Name,
@@ -939,14 +896,14 @@ public sealed class WorkspaceStateService
         MatchQuery = lens.MatchQuery,
         ExtractorScript = lens.ExtractorScript,
         ListChipTemplate = lens.ListChipTemplate,
-        RegexExtractors = lens.RegexExtractors.Select(r => new RegexExtractorSpec
+        RegexExtractors = [.. lens.RegexExtractors.Select(r => new RegexExtractorSpec
         {
             Field = r.Field,
             Source = r.Source,
             Pattern = r.Pattern,
             Group = r.Group,
             ValueType = r.ValueType
-        }).ToList(),
+        })],
         Card = lens.Card is null
             ? null
             : new CardTemplateSpec
@@ -955,13 +912,13 @@ public sealed class WorkspaceStateService
                 Subtitle = lens.Card.Subtitle,
                 Badge = lens.Card.Badge,
                 Severity = lens.Card.Severity,
-                Fields = lens.Card.Fields.Select(f => new CardFieldSpec { Label = f.Label, Template = f.Template }).ToList(),
-                Actions = lens.Card.Actions.Select(a => new CardActionSpec
+                Fields = [.. lens.Card.Fields.Select(f => new CardFieldSpec { Label = f.Label, Template = f.Template })],
+                Actions = [.. lens.Card.Actions.Select(a => new CardActionSpec
                 {
                     Label = a.Label,
                     Action = a.Action,
                     Params = new Dictionary<string, object?>(a.Params, StringComparer.Ordinal)
-                }).ToList()
+                })]
             }
     };
 }

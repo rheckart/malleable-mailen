@@ -1,3 +1,5 @@
+using System.Diagnostics.CodeAnalysis;
+using System.Globalization;
 using System.Reflection;
 using System.Runtime.Loader;
 using System.Text.RegularExpressions;
@@ -12,28 +14,28 @@ namespace Mailien.Scripting;
 
 public sealed class CompiledScript<T> : IDisposable where T : class
 {
-    private ScriptLoadContext? _loadContext;
-    private T? _instance;
+    ScriptLoadContext? loadContext;
 
-    public T Instance => _instance ?? throw new ObjectDisposedException(nameof(CompiledScript<T>));
+    [AllowNull]
+    public T Instance { get => field ?? throw new ObjectDisposedException(nameof(CompiledScript<>)); private set; }
     public IReadOnlySet<string> InferredCapabilities { get; }
 
     internal CompiledScript(ScriptLoadContext loadContext, T instance, IReadOnlySet<string> inferredCapabilities)
     {
-        _loadContext = loadContext;
-        _instance = instance;
+        this.loadContext = loadContext;
+        Instance = instance;
         InferredCapabilities = inferredCapabilities;
     }
 
     public void Dispose()
     {
-        _instance = null;
-        var alc = Interlocked.Exchange(ref _loadContext, null);
+        Instance = null;
+        var alc = Interlocked.Exchange(ref loadContext, null);
         alc?.Unload();
     }
 }
 
-internal sealed class ScriptLoadContext : AssemblyLoadContext
+sealed class ScriptLoadContext : AssemblyLoadContext
 {
     public ScriptLoadContext() : base(isCollectible: true) { }
     protected override Assembly? Load(AssemblyName assemblyName) => null;
@@ -52,17 +54,17 @@ public sealed record SpecSecurityAnalysisResult(
 
 public sealed class RoslynScriptCompiler
 {
-    private static readonly Lazy<IReadOnlyList<MetadataReference>> MinimalReferences = new(BuildMinimalReferences);
+    static readonly Lazy<IReadOnlyList<MetadataReference>> MinimalReferences = new(BuildMinimalReferences);
 
-    private static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Latest);
+    static readonly CSharpParseOptions ParseOptions = new(LanguageVersion.Latest);
 
-    private static IReadOnlyList<MetadataReference> BuildMinimalReferences()
+    static IReadOnlyList<MetadataReference> BuildMinimalReferences()
     {
         var paths = new HashSet<string>(StringComparer.Ordinal);
         void AddAssembly(Assembly asm)
         {
             if (!string.IsNullOrEmpty(asm.Location))
-                paths.Add(asm.Location);
+                _ = paths.Add(asm.Location);
         }
 
         AddAssembly(typeof(object).Assembly);
@@ -72,7 +74,7 @@ public sealed class RoslynScriptCompiler
         AddAssembly(typeof(RuleContext).Assembly);
         AddAssembly(typeof(DateTimeOffset).Assembly);
 
-        foreach (var name in new[] { "System.Runtime", "System.Collections", "System.Linq", "System.Text.RegularExpressions" })
+        foreach (string? name in new[] { "System.Runtime", "System.Collections", "System.Linq", "System.Text.RegularExpressions" })
         {
             try
             {
@@ -84,9 +86,10 @@ public sealed class RoslynScriptCompiler
             }
         }
 
-        return paths.Select(p => (MetadataReference)MetadataReference.CreateFromFile(p)).ToList();
+        return [.. paths.Select(p => (MetadataReference)MetadataReference.CreateFromFile(p))];
     }
 
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Part of the public RoslynScriptCompiler instance API; making it static would break existing callers.")]
     public ScriptCompilationResult<IMailienCompiledRule> CompileRule(string scriptText)
     {
         if (string.IsNullOrWhiteSpace(scriptText))
@@ -94,15 +97,15 @@ public sealed class RoslynScriptCompiler
             return new(false, null, [new("MLNSCRIPT001", "Rule script is empty.")], new HashSet<string>());
         }
 
-        var isExpression = LooksLikeExpression(scriptText);
-        var className = $"CompiledRule_{Guid.NewGuid():N}";
+        bool isExpression = LooksLikeExpression(scriptText);
+        string className = $"CompiledRule_{Guid.NewGuid():N}";
         const int headerLines = 18;
 
-        var bodyCode = isExpression
+        string bodyCode = isExpression
             ? $"        return (bool)({scriptText});"
             : $"        {scriptText}\n        return Actions.HasActions;";
 
-        var source = $$"""
+        string source = $$"""
             using System;
             using System.Collections.Generic;
             using System.Linq;
@@ -132,6 +135,7 @@ public sealed class RoslynScriptCompiler
         return CompileCore<IMailienCompiledRule>(source, className, headerLines + 3, isExpression ? 1 : 0);
     }
 
+    [SuppressMessage("Performance", "CA1822:Mark members as static", Justification = "Part of the public RoslynScriptCompiler instance API; making it static would break existing callers.")]
     public ScriptCompilationResult<IMailienCompiledExtractor> CompileExtractor(string scriptText)
     {
         if (string.IsNullOrWhiteSpace(scriptText))
@@ -139,10 +143,10 @@ public sealed class RoslynScriptCompiler
             return new(false, null, [new("MLNSCRIPT001", "Extractor script is empty.")], new HashSet<string>());
         }
 
-        var className = $"CompiledExtractor_{Guid.NewGuid():N}";
+        string className = $"CompiledExtractor_{Guid.NewGuid():N}";
         const int headerLines = 16;
 
-        var source = $$"""
+        string source = $$"""
             using System;
             using System.Collections.Generic;
             using System.Linq;
@@ -171,7 +175,7 @@ public sealed class RoslynScriptCompiler
         return CompileCore<IMailienCompiledExtractor>(source, className, headerLines + 3, 0);
     }
 
-    private static ScriptCompilationResult<T> CompileCore<T>(
+    static ScriptCompilationResult<T> CompileCore<T>(
         string wrappedSource,
         string className,
         int userLineOffset,
@@ -193,7 +197,7 @@ public sealed class RoslynScriptCompiler
         var body = methodDecl.Body!;
 
         // Determine user statements (skip the alias declarations injected at top of Execute).
-        var aliasCount = body.Statements
+        int aliasCount = body.Statements
             .TakeWhile(s => s is LocalDeclarationStatementSyntax ld &&
                             ld.Declaration.Variables.Count == 1 &&
                             ld.Declaration.Variables[0].Initializer?.Value is MemberAccessExpressionSyntax ma &&
@@ -244,7 +248,7 @@ public sealed class RoslynScriptCompiler
             .ToList();
 
         if (secDiagnostics.Count > 0)
-            return new(false, null, secDiagnostics.Concat(initialErrors).ToList(), inferredCaps);
+            return new(false, null, [.. secDiagnostics, .. initialErrors], inferredCaps);
 
         if (initialErrors.Count > 0)
             return new(false, null, initialErrors, inferredCaps);
@@ -293,16 +297,16 @@ public sealed class RoslynScriptCompiler
         var reads = new SortedSet<string>(StringComparer.Ordinal);
         var writes = new SortedSet<string>(StringComparer.Ordinal);
         var actions = new SortedSet<string>(StringComparer.Ordinal);
-        var scriptCount = 0;
+        int scriptCount = 0;
 
         void MergeCap(string cap)
         {
             if (cap.StartsWith("read:", StringComparison.Ordinal))
-                reads.Add(cap);
+                _ = reads.Add(cap);
             else if (cap.StartsWith("write:", StringComparison.Ordinal))
-                writes.Add(cap);
+                _ = writes.Add(cap);
             else
-                actions.Add(cap);
+                _ = actions.Add(cap);
         }
 
         // Declarative rule capabilities
@@ -310,11 +314,11 @@ public sealed class RoslynScriptCompiler
         {
             if (rule.When is not null)
             {
-                reads.Add("read:mail");
+                _ = reads.Add("read:mail");
                 if (rule.When.SenderInContacts is not null)
-                    reads.Add("read:contacts");
+                    _ = reads.Add("read:contacts");
                 if (rule.When.DomainAgeDaysLessThan is not null)
-                    reads.Add("read:domain_intel");
+                    _ = reads.Add("read:domain_intel");
             }
 
             foreach (var action in rule.Then)
@@ -322,23 +326,25 @@ public sealed class RoslynScriptCompiler
                 switch (action.Type)
                 {
                     case "label" or "remove_label" or "archive" or "trash" or "star" or "mark_read" or "mark_unread" or "snooze":
-                        writes.Add("write:mail_state");
+                        _ = writes.Add("write:mail_state");
                         break;
                     case "classify_labels":
-                        writes.Add("write:mail_state");
-                        writes.Add("write:annotations");
+                        _ = writes.Add("write:mail_state");
+                        _ = writes.Add("write:annotations");
                         break;
                     case "add_scam_score" or "escalate_ai":
-                        writes.Add("write:scam_shield");
+                        _ = writes.Add("write:scam_shield");
                         break;
                     case "extract":
-                        writes.Add("write:annotations");
+                        _ = writes.Add("write:annotations");
                         break;
                     case "notify" or "notify_urgent" or "suppress_notification":
-                        actions.Add("action:notify");
+                        _ = actions.Add("action:notify");
                         break;
                     case "webhook":
-                        actions.Add("action:webhook");
+                        _ = actions.Add("action:webhook");
+                        break;
+                    default:
                         break;
                 }
             }
@@ -351,7 +357,7 @@ public sealed class RoslynScriptCompiler
                 {
                     foreach (var d in compiled.Diagnostics)
                         diagnostics.Add(d with { Message = $"[rule:{rule.Id}] {d.Message}" });
-                    foreach (var cap in compiled.InferredCapabilities)
+                    foreach (string cap in compiled.InferredCapabilities)
                         MergeCap(cap);
                 }
             }
@@ -360,8 +366,8 @@ public sealed class RoslynScriptCompiler
         // Lens capabilities
         foreach (var lens in spec.Lenses)
         {
-            reads.Add("read:mail");
-            writes.Add("write:annotations");
+            _ = reads.Add("read:mail");
+            _ = writes.Add("write:annotations");
 
             if (!string.IsNullOrWhiteSpace(lens.ExtractorScript))
             {
@@ -371,16 +377,16 @@ public sealed class RoslynScriptCompiler
                 {
                     foreach (var d in compiled.Diagnostics)
                         diagnostics.Add(d with { Message = $"[lens:{lens.Id}] {d.Message}" });
-                    foreach (var cap in compiled.InferredCapabilities)
+                    foreach (string cap in compiled.InferredCapabilities)
                         MergeCap(cap);
                 }
             }
         }
 
         var manifest = new CapabilityManifest(
-            Reads: reads.ToList(),
-            Writes: writes.ToList(),
-            Actions: actions.ToList(),
+            Reads: [.. reads],
+            Writes: [.. writes],
+            Actions: [.. actions],
             ScriptCount: scriptCount,
             RequiresJitRuntime: scriptCount > 0,
             IsAotMobileSafe: scriptCount == 0);
@@ -389,7 +395,7 @@ public sealed class RoslynScriptCompiler
         if (spec.DeclaredCapabilities.Count > 0)
         {
             var declared = new HashSet<string>(spec.DeclaredCapabilities, StringComparer.Ordinal);
-            foreach (var cap in manifest.AllCapabilities())
+            foreach (string cap in manifest.AllCapabilities())
             {
                 if (!declared.Contains(cap))
                 {
@@ -403,9 +409,9 @@ public sealed class RoslynScriptCompiler
         return new SpecSecurityAnalysisResult(diagnostics.Count == 0, manifest, diagnostics);
     }
 
-    private static bool LooksLikeExpression(string scriptText)
+    static bool LooksLikeExpression(string scriptText)
     {
-        var trimmed = scriptText.Trim();
+        string trimmed = scriptText.Trim();
         if (trimmed.Contains(';') || trimmed.Contains('{') || trimmed.Contains('}'))
             return false;
 
@@ -413,10 +419,10 @@ public sealed class RoslynScriptCompiler
         return !expr.GetDiagnostics().Any(d => d.Severity == DiagnosticSeverity.Error);
     }
 
-    private static ScriptDiagnostic ToScriptDiagnostic(Diagnostic d, int lineOffset)
+    static ScriptDiagnostic ToScriptDiagnostic(Diagnostic d, int lineOffset)
     {
         var pos = d.Location.GetLineSpan().StartLinePosition;
-        var line = Math.Max(1, pos.Line + 1 - lineOffset);
-        return new ScriptDiagnostic(d.Id, d.GetMessage(), line, pos.Character + 1);
+        int line = Math.Max(1, pos.Line + 1 - lineOffset);
+        return new ScriptDiagnostic(d.Id, d.GetMessage(CultureInfo.InvariantCulture), line, pos.Character + 1);
     }
 }

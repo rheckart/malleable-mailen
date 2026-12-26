@@ -3,7 +3,6 @@ using System.Text;
 using System.Text.Json.Nodes;
 using Mailien.Domain;
 using Mailien.Intelligence;
-using Mailien.Providers;
 using Xunit;
 
 namespace Mailien.Providers.Tests;
@@ -56,7 +55,7 @@ public sealed class HtmlEmailDocumentParserTests
         var inlineNodes = HtmlEmailDocumentParser.Parse(inlineHtml);
         var para = Assert.Single(inlineNodes.OfType<HtmlParagraphNode>());
         Assert.All(para.Children, n => Assert.IsType<HtmlTextRunNode>(n));
-        var combined = string.Concat(para.Children.Cast<HtmlTextRunNode>().Select(r => r.Text));
+        string combined = string.Concat(para.Children.Cast<HtmlTextRunNode>().Select(r => r.Text));
         Assert.Equal("Hello foo bar baz", combined);
         Assert.Contains(para.Children.Cast<HtmlTextRunNode>(), r => r.Text.Contains("bar") && r.Style.Bold);
 
@@ -134,7 +133,7 @@ public sealed class HtmlEmailDocumentParserTests
         var mixedTable = Assert.Single(mixedNodes.OfType<HtmlTableNode>());
         Assert.False(mixedTable.IsDataTable);
         Assert.Equal(2, mixedTable.Rows[0].Cells.Count);
-        Assert.Single(mixedTable.Rows[1].Cells);
+        _ = Assert.Single(mixedTable.Rows[1].Cells);
     }
 
     [Fact]
@@ -160,8 +159,8 @@ public sealed class HtmlEmailDocumentParserTests
         Assert.Contains(images, i => i.Src == "https://cdn.example/logo.png" && i.Alt == "Logo");
 
         var quotes = Flatten<HtmlBlockquoteNode>(nodes).ToList();
-        Assert.Single(quotes, q => q.IsTopLevelQuote);
-        Assert.Single(quotes, q => !q.IsTopLevelQuote);
+        _ = Assert.Single(quotes, q => q.IsTopLevelQuote);
+        _ = Assert.Single(quotes, q => !q.IsTopLevelQuote);
     }
 
     [Fact]
@@ -201,7 +200,7 @@ public sealed class HtmlEmailDocumentParserTests
         Assert.DoesNotContain(texts, t => t.Contains("Hidden preheader", StringComparison.Ordinal));
 
         var images = Flatten<HtmlImageNode>(nodes).ToList();
-        Assert.Single(images);
+        _ = Assert.Single(images);
         Assert.Equal("Logo Light", images[0].Alt);
         Assert.Equal("https://cdn.example/light.png", images[0].Src);
     }
@@ -344,25 +343,33 @@ public sealed class HtmlEmailDocumentParserTests
         var fmHandler = new MockHttpMessageHandler((req, _) =>
         {
             if (req.Method == HttpMethod.Get)
-                return MockHttpMessageHandler.JsonResponse("""
+            {
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                     {
                       "apiUrl": "https://api.fastmail.test/jmap/api/",
                       "primaryAccounts": { "urn:ietf:params:jmap:mail": "u1" }
                     }
                     """);
-            var body = req.Content is null ? string.Empty : req.Content.ReadAsStringAsync().GetAwaiter().GetResult();
+            }
+
+            string body = req.Content is null ? string.Empty : req.Content.ReadAsStringAsync().GetAwaiter().GetResult();
             var doc = JsonNode.Parse(body)!.AsObject();
             var responses = new JsonArray();
             foreach (var call in doc["methodCalls"]!.AsArray())
             {
                 var c = call!.AsArray();
-                var name = c[0]!.GetValue<string>();
-                var callId = c[2]!.GetValue<string>();
+                string name = c[0]!.GetValue<string>();
+                string callId = c[2]!.GetValue<string>();
                 if (name == "Mailbox/get")
+                {
                     responses.Add(new JsonArray(name, JsonNode.Parse("""{ "list": [{ "id": "mb_inbox", "name": "Inbox", "role": "inbox" }] }"""), callId));
+                }
                 else if (name == "Email/query")
+                {
                     responses.Add(new JsonArray(name, JsonNode.Parse("""{ "ids": ["e1"], "queryState": "s1" }"""), callId));
+                }
                 else if (name == "Email/get")
+                {
                     responses.Add(new JsonArray(name, JsonNode.Parse("""
                     { "list": [{
                         "id": "e1", "threadId": "t1", "subject": "HTML",
@@ -377,8 +384,11 @@ public sealed class HtmlEmailDocumentParserTests
                         }
                     }]}
                     """), callId));
+                }
                 else if (name == "Thread/get")
+                {
                     responses.Add(new JsonArray(name, JsonNode.Parse("""{ "list": [{ "id": "t1", "emailIds": ["e1"] }] }"""), callId));
+                }
             }
             return MockHttpMessageHandler.JsonResponse(new JsonObject { ["methodResponses"] = responses }.ToJsonString());
         });
@@ -393,17 +403,17 @@ public sealed class HtmlEmailDocumentParserTests
 
         var gmSecrets = new InMemorySecretStore();
         await gmSecrets.SetAsync("gm1:oauth_access_token", "gm-token");
-        var htmlB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("<p><b>Gmail HTML</b></p>")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
-        var plainB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("Gmail plain")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        string htmlB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("<p><b>Gmail HTML</b></p>")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        string plainB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("Gmail plain")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var gmHandler = new MockHttpMessageHandler((req, _) =>
         {
-            var path = req.RequestUri!.AbsolutePath;
-            if (path.EndsWith("/labels"))
-                return MockHttpMessageHandler.JsonResponse("""{"labels":[{"id":"INBOX","name":"INBOX"}]}""");
-            if (path.EndsWith("/messages") && req.Method == HttpMethod.Get)
-                return MockHttpMessageHandler.JsonResponse("""{"messages":[{"id":"m1","threadId":"th1"}],"historyId":"200"}""");
-            if (path.EndsWith("/messages/m1"))
-                return MockHttpMessageHandler.JsonResponse($$"""
+            string path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/labels", StringComparison.Ordinal))
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"labels":[{"id":"INBOX","name":"INBOX"}]}""");
+            if (path.EndsWith("/messages", StringComparison.Ordinal) && req.Method == HttpMethod.Get)
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"messages":[{"id":"m1","threadId":"th1"}],"historyId":"200"}""");
+            return path.EndsWith("/messages/m1", StringComparison.Ordinal)
+                ? MockHttpMessageHandler.JsonResponse($$"""
                 {
                   "id":"m1","threadId":"th1","snippet":"Gmail plain","internalDate":"1734700000000",
                   "labelIds":["INBOX"],
@@ -416,8 +426,8 @@ public sealed class HtmlEmailDocumentParserTests
                     ]
                   }
                 }
-                """);
-            return MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
+                """)
+                : MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
         });
         using var gmHttp = new HttpClient(gmHandler);
         var gm = new GmailApiProvider(gmHttp, gmSecrets, "https://gmail.test/gmail/v1");
@@ -427,7 +437,7 @@ public sealed class HtmlEmailDocumentParserTests
         Assert.Equal("<p><b>Gmail HTML</b></p>", Assert.Single(gmSync.Messages).BodyHtml);
     }
 
-    private static IEnumerable<T> Flatten<T>(IEnumerable<HtmlEmailNode> nodes) where T : HtmlEmailNode
+    static IEnumerable<T> Flatten<T>(IEnumerable<HtmlEmailNode> nodes) where T : HtmlEmailNode
     {
         foreach (var n in nodes)
         {

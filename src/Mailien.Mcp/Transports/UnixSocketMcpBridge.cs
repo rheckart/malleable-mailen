@@ -20,10 +20,10 @@ public static class UnixSocketMcpBridge
             throw new ArgumentException("Socket path is required.", nameof(socketPath));
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxLineLength);
 
-        var fullPath = Path.GetFullPath(socketPath);
-        var dir = Path.GetDirectoryName(fullPath);
+        string fullPath = Path.GetFullPath(socketPath);
+        string? dir = Path.GetDirectoryName(fullPath);
         if (!string.IsNullOrEmpty(dir))
-            Directory.CreateDirectory(dir);
+            _ = Directory.CreateDirectory(dir);
 
         if (File.Exists(fullPath))
             File.Delete(fullPath);
@@ -69,7 +69,7 @@ public static class UnixSocketMcpBridge
             AutoFlush = true
         };
 
-        var singleLine = jsonPayload.Replace("\r", string.Empty, StringComparison.Ordinal)
+        string singleLine = jsonPayload.Replace("\r", string.Empty, StringComparison.Ordinal)
                                     .Replace("\n", string.Empty, StringComparison.Ordinal);
         await writer.WriteLineAsync(singleLine.AsMemory(), ct).ConfigureAwait(false);
         await writer.FlushAsync(ct).ConfigureAwait(false);
@@ -80,9 +80,7 @@ public static class UnixSocketMcpBridge
         var (eof, line, tooLong) = await StdioMcpTransport.ReadBoundedLineAsync(reader, maxLineLength, ct).ConfigureAwait(false);
         if (eof)
             return null;
-        if (tooLong)
-            throw new InvalidDataException("Response exceeded maximum allowed line length.");
-        return line;
+        return tooLong ? throw new InvalidDataException("Response exceeded maximum allowed line length.") : line;
     }
 
     public static async Task RelayStdioAsync(
@@ -179,35 +177,35 @@ public static class UnixSocketMcpBridge
 
 public sealed class UnixSocketMcpServer : IAsyncDisposable
 {
-    private readonly MailienMcpServer _server;
-    private readonly Socket _listener;
-    private readonly int _maxLineLength;
-    private readonly CancellationTokenSource _cts = new();
-    private readonly Task _acceptLoop;
-    private int _disposed;
+    readonly MailienMcpServer server;
+    readonly Socket listener;
+    readonly int maxLineLength;
+    readonly CancellationTokenSource cts = new();
+    readonly Task acceptLoop;
+    int disposed;
 
     public string SocketPath { get; }
 
     internal UnixSocketMcpServer(MailienMcpServer server, Socket listener, string socketPath, int maxLineLength)
     {
-        _server = server;
-        _listener = listener;
+        this.server = server;
+        this.listener = listener;
         SocketPath = socketPath;
-        _maxLineLength = maxLineLength;
-        _acceptLoop = Task.Run(AcceptLoopAsync);
+        this.maxLineLength = maxLineLength;
+        acceptLoop = Task.Run(AcceptLoopAsync);
     }
 
-    private async Task AcceptLoopAsync()
+    async Task AcceptLoopAsync()
     {
         var activeClients = new List<Task>();
         try
         {
-            while (!_cts.Token.IsCancellationRequested)
+            while (!cts.Token.IsCancellationRequested)
             {
                 Socket client;
                 try
                 {
-                    client = await _listener.AcceptAsync(_cts.Token).ConfigureAwait(false);
+                    client = await listener.AcceptAsync(cts.Token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException)
                 {
@@ -217,13 +215,13 @@ public sealed class UnixSocketMcpServer : IAsyncDisposable
                 {
                     break;
                 }
-                catch (SocketException) when (_cts.Token.IsCancellationRequested)
+                catch (SocketException) when (cts.Token.IsCancellationRequested)
                 {
                     break;
                 }
 
-                activeClients.RemoveAll(t => t.IsCompleted);
-                activeClients.Add(HandleClientAsync(client, _cts.Token));
+                _ = activeClients.RemoveAll(t => t.IsCompleted);
+                activeClients.Add(HandleClientAsync(client, cts.Token));
             }
         }
         finally
@@ -242,7 +240,7 @@ public sealed class UnixSocketMcpServer : IAsyncDisposable
         }
     }
 
-    private async Task HandleClientAsync(Socket client, CancellationToken ct)
+    async Task HandleClientAsync(Socket client, CancellationToken ct)
     {
         using (client)
         await using (var stream = new NetworkStream(client, ownsSocket: false))
@@ -257,14 +255,15 @@ public sealed class UnixSocketMcpServer : IAsyncDisposable
             {
                 while (!ct.IsCancellationRequested)
                 {
-                    var (eof, line, tooLong) = await StdioMcpTransport.ReadBoundedLineAsync(reader, _maxLineLength, ct).ConfigureAwait(false);
+                    var (eof, line, tooLong) = await StdioMcpTransport.ReadBoundedLineAsync(reader, maxLineLength, ct).ConfigureAwait(false);
                     if (eof)
                         break;
 
                     if (tooLong)
                     {
                         await writer.WriteLineAsync(
-                            """{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request line exceeds maximum allowed size."}}""")
+                            /*lang=json,strict*/
+                                                 """{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request line exceeds maximum allowed size."}}""")
                             .ConfigureAwait(false);
                         await writer.FlushAsync(ct).ConfigureAwait(false);
                         continue;
@@ -273,10 +272,10 @@ public sealed class UnixSocketMcpServer : IAsyncDisposable
                     if (string.IsNullOrWhiteSpace(line))
                         continue;
 
-                    var response = await _server.HandlePayloadAsync(line, ct).ConfigureAwait(false);
+                    string? response = await server.HandlePayloadAsync(line, ct).ConfigureAwait(false);
                     if (response is not null)
                     {
-                        var singleLine = response.Replace("\r", string.Empty, StringComparison.Ordinal)
+                        string singleLine = response.Replace("\r", string.Empty, StringComparison.Ordinal)
                                                  .Replace("\n", string.Empty, StringComparison.Ordinal);
                         await writer.WriteLineAsync(singleLine.AsMemory(), ct).ConfigureAwait(false);
                         await writer.FlushAsync(ct).ConfigureAwait(false);
@@ -300,20 +299,20 @@ public sealed class UnixSocketMcpServer : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
-        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        if (Interlocked.Exchange(ref disposed, 1) != 0)
             return;
 
-        await _cts.CancelAsync().ConfigureAwait(false);
-        _listener.Dispose();
+        await cts.CancelAsync().ConfigureAwait(false);
+        listener.Dispose();
         try
         {
-            await _acceptLoop.ConfigureAwait(false);
+            await acceptLoop.ConfigureAwait(false);
         }
         catch
         {
             // Ignore shutdown errors.
         }
-        _cts.Dispose();
+        cts.Dispose();
         UnixSocketMcpBridge.TryDeleteFile(SocketPath);
     }
 }

@@ -8,10 +8,7 @@ namespace Mailien.UI.Tests;
 
 public sealed class ThreadReaderSecurityTests : BunitContext
 {
-    public ThreadReaderSecurityTests()
-    {
-        Services.AddMailienUiServices();
-    }
+    public ThreadReaderSecurityTests() => _ = Services.AddMailienUiServices();
 
     [Fact]
     public void ThreadReaderWidget_UsesStrictSandboxedIframe_WithoutScriptsOrSameOrigin()
@@ -22,12 +19,12 @@ public sealed class ThreadReaderSecurityTests : BunitContext
         var cut = Render<ThreadReaderWidget>();
         var iframe = cut.Find("iframe");
 
-        var sandbox = iframe.GetAttribute("sandbox");
+        string? sandbox = iframe.GetAttribute("sandbox");
         Assert.Equal("allow-popups allow-popups-to-escape-sandbox", sandbox);
         Assert.DoesNotContain("allow-scripts", cut.Markup, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("allow-same-origin", cut.Markup, StringComparison.OrdinalIgnoreCase);
 
-        var srcdoc = iframe.GetAttribute("srcdoc");
+        string? srcdoc = iframe.GetAttribute("srcdoc");
         Assert.NotNull(srcdoc);
         Assert.Contains("482910", srcdoc, StringComparison.Ordinal);
     }
@@ -43,12 +40,12 @@ public sealed class ThreadReaderSecurityTests : BunitContext
         // Remote image warning banner appears and external URL is blocked inside srcdoc.
         Assert.NotEmpty(cut.FindAll(".mln-remote-img-banner"));
         var iframe = cut.Find("iframe");
-        var srcdocBefore = iframe.GetAttribute("srcdoc") ?? string.Empty;
+        string srcdocBefore = iframe.GetAttribute("srcdoc") ?? string.Empty;
         Assert.Contains("data-blocked-src", srcdocBefore, StringComparison.Ordinal);
 
         // Clicking "Load images" reloads with external image permitted.
         cut.FindAll(".mln-remote-img-banner button").First(b => b.TextContent.Contains("Load images")).Click();
-        var srcdocAfter = cut.Find("iframe").GetAttribute("srcdoc") ?? string.Empty;
+        string srcdocAfter = cut.Find("iframe").GetAttribute("srcdoc") ?? string.Empty;
         Assert.Contains("https://cdn.stripe.com/receipt-logo.png", srcdocAfter, StringComparison.Ordinal);
 
         // Clicking "Inspect / Fork Lens" populates WorkspaceStateService.InspectedLens.

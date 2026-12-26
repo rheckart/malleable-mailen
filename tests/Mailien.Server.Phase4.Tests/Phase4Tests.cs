@@ -1,6 +1,5 @@
 using System.Net;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using Mailien.Domain;
@@ -13,7 +12,6 @@ using Mailien.Server.Mailer;
 using Mailien.Server.Store;
 using Mailien.Specs;
 using Microsoft.AspNetCore.Builder;
-using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -23,7 +21,9 @@ namespace Mailien.Server.Phase4.Tests;
 
 public sealed class Phase4Tests
 {
-    private const string ValidPhase4SpecYaml = """
+    static readonly string[] RwScopes = ["mcp:read", "mcp:write"];
+
+    const string ValidPhase4SpecYaml = """
         specVersion: 1
         metadata:
           name: Phase 4 Server Pack
@@ -384,7 +384,7 @@ public sealed class Phase4Tests
         var result = runner.Evaluate(spec, [input], now);
         Assert.Contains("infinite-loop", result.EvaluatedRuleIds);
         Assert.Contains("desktop-skip", result.SkippedRuleIds);
-        Assert.Single(result.RuntimeErrors);
+        _ = Assert.Single(result.RuntimeErrors);
         Assert.Equal("MLNRUN_BUDGET", result.RuntimeErrors[0].Code);
         Assert.Empty(result.Results[0].MatchedRules);
         Assert.Empty(result.Results[0].PlannedActions);
@@ -407,7 +407,7 @@ public sealed class Phase4Tests
         Assert.Equal(HttpStatusCode.BadRequest, (await host.Client.SendAsync(pastRun)).StatusCode);
 
         // Payload > 64 KB -> 413
-        var hugePayload = JsonSerializer.Serialize(new { data = new string('x', 65 * 1024) });
+        string hugePayload = JsonSerializer.Serialize(new { data = new string('x', 65 * 1024) });
         using var tooBig = AuthJson(HttpMethod.Post, "/v1/jobs/schedule", jwtA, new { kind = "snooze", run_at = future, payload_json = hugePayload });
         Assert.Equal(HttpStatusCode.RequestEntityTooLarge, (await host.Client.SendAsync(tooBig)).StatusCode);
 
@@ -420,12 +420,12 @@ public sealed class Phase4Tests
         {
             kind = "snooze",
             run_at = future,
-            payload_json = """{"thread_id":"t-1"}"""
+            payload_json = /*lang=json,strict*/ """{"thread_id":"t-1"}"""
         });
         var createResp = await host.Client.SendAsync(createReq);
         Assert.Equal(HttpStatusCode.Created, createResp.StatusCode);
         var created = await createResp.Content.ReadFromJsonAsync<JsonElement>();
-        var jobId = created.GetProperty("id").GetString()!;
+        string jobId = created.GetProperty("id").GetString()!;
         Assert.Equal("pending", created.GetProperty("status").GetString());
 
         // List with status filter (user A sees 1, user B sees 0)
@@ -474,11 +474,11 @@ public sealed class Phase4Tests
 
         // Add one failing job
         var failJob = await host.Phase4Store.CreateJobAsync(
-            user.Id, ScheduledJobKinds.Snooze, start.AddMinutes(1), """{"fail":true}""", start);
+            user.Id, ScheduledJobKinds.Snooze, start.AddMinutes(1), /*lang=json,strict*/ """{"fail":true}""", start);
 
         // Advance clock past due jobs and process
         host.Time.AdvanceTo(windowEnd);
-        var processed = await bg.ProcessDueJobsOnceAsync();
+        int processed = await bg.ProcessDueJobsOnceAsync();
         Assert.Equal(2, processed);
         Assert.Equal(2, executor.SeenJobs.Count);
 
@@ -507,8 +507,8 @@ public sealed class Phase4Tests
         var roResp = await host.Client.SendAsync(roCreate);
         Assert.Equal(HttpStatusCode.Created, roResp.StatusCode);
         var roJson = await roResp.Content.ReadFromJsonAsync<JsonElement>();
-        var roTokenId = roJson.GetProperty("id").GetString()!;
-        var roPlain = roJson.GetProperty("token").GetString()!;
+        string roTokenId = roJson.GetProperty("id").GetString()!;
+        string roPlain = roJson.GetProperty("token").GetString()!;
         Assert.StartsWith("mlm_", roPlain);
         Assert.False(roJson.GetProperty("allow_send").GetBoolean());
         Assert.False(roJson.GetProperty("allow_permanent_delete").GetBoolean());
@@ -517,17 +517,17 @@ public sealed class Phase4Tests
         using var rwCreate = AuthJson(HttpMethod.Post, "/v1/mcp/tokens", jwtA, new
         {
             name = "rw-agent",
-            scopes = new[] { "mcp:read", "mcp:write" },
+            scopes = RwScopes,
             allow_send = true,
             allow_permanent_delete = true,
             expires_in_days = 7
         });
         var rwJson = await (await host.Client.SendAsync(rwCreate)).Content.ReadFromJsonAsync<JsonElement>();
-        var rwPlain = rwJson.GetProperty("token").GetString()!;
+        string rwPlain = rwJson.GetProperty("token").GetString()!;
 
         // List tokens never returns hashes or plaintext tokens
         using var listTokReq = AuthRequest(HttpMethod.Get, "/v1/mcp/tokens", jwtA);
-        var listTokRaw = await (await host.Client.SendAsync(listTokReq)).Content.ReadAsStringAsync();
+        string listTokRaw = await (await host.Client.SendAsync(listTokReq)).Content.ReadAsStringAsync();
         Assert.DoesNotContain("token_hash", listTokRaw);
         Assert.DoesNotContain(roPlain, listTokRaw);
         Assert.DoesNotContain(rwPlain, listTokRaw);
@@ -551,7 +551,7 @@ public sealed class Phase4Tests
         Assert.Contains("lookup_invoices", toolNames); // Dynamic WorkspaceSpec.McpExports tool
 
         var resList = await CallMcpAsync(host.Client, roPlain, new { jsonrpc = "2.0", id = 3, method = "resources/list" });
-        var resUri = resList.GetProperty("result").GetProperty("resources")[0].GetProperty("uri").GetString()!;
+        string resUri = resList.GetProperty("result").GetProperty("resources")[0].GetProperty("uri").GetString()!;
         Assert.Contains("exp-resource", resUri);
 
         var resRead = await CallMcpAsync(host.Client, roPlain, new { jsonrpc = "2.0", id = 4, method = "resources/read", @params = new { uri = resUri } });
@@ -568,7 +568,7 @@ public sealed class Phase4Tests
         Assert.False(dynCall.GetProperty("result").GetProperty("isError").GetBoolean());
 
         // Policy enforcement on read-only token: send_scheduled_email, schedule_job(scheduled_send), delete_permanent_stub MUST fail
-        var future = host.Time.GetUtcNow().AddHours(2).ToString("O");
+        string future = host.Time.GetUtcNow().AddHours(2).ToString("O");
         var sendDenied = await CallMcpAsync(host.Client, roPlain, new
         {
             jsonrpc = "2.0",
@@ -577,7 +577,7 @@ public sealed class Phase4Tests
             @params = new
             {
                 name = "send_scheduled_email",
-                arguments = new { run_at = future, payload_json = """{"body":"SUPER_SECRET_BODY_99","subject":"CONFIDENTIAL_SUBJECT_88"}""" }
+                arguments = new { run_at = future, payload_json = /*lang=json,strict*/ """{"body":"SUPER_SECRET_BODY_99","subject":"CONFIDENTIAL_SUBJECT_88"}""" }
             }
         });
         Assert.True(sendDenied.GetProperty("result").GetProperty("isError").GetBoolean());
@@ -619,7 +619,7 @@ public sealed class Phase4Tests
             @params = new
             {
                 name = "send_scheduled_email",
-                arguments = new { run_at = future, payload_json = """{"to":"private@secret.invalid","body":"SUPER_SECRET_BODY_99"}""" }
+                arguments = new { run_at = future, payload_json = /*lang=json,strict*/ """{"to":"private@secret.invalid","body":"SUPER_SECRET_BODY_99"}""" }
             }
         });
         Assert.False(sendAllowed.GetProperty("result").GetProperty("isError").GetBoolean());
@@ -659,7 +659,7 @@ public sealed class Phase4Tests
 
         // Audit log zero-content check
         using var auditReq = AuthRequest(HttpMethod.Get, "/v1/mcp/audit", jwtA);
-        var auditRaw = await (await host.Client.SendAsync(auditReq)).Content.ReadAsStringAsync();
+        string auditRaw = await (await host.Client.SendAsync(auditReq)).Content.ReadAsStringAsync();
         Assert.DoesNotContain("SUPER_SECRET_BODY_99", auditRaw);
         Assert.DoesNotContain("CONFIDENTIAL_SUBJECT_88", auditRaw);
         Assert.DoesNotContain("private@secret.invalid", auditRaw);
@@ -667,7 +667,7 @@ public sealed class Phase4Tests
         Assert.DoesNotContain("SMUGGLED_SUBJECT_77", auditRaw);
         Assert.DoesNotContain("arguments", auditRaw);
 
-        var auditEntries = JsonDocument.Parse(auditRaw).RootElement.GetProperty("entries").EnumerateArray().ToList();
+        var auditEntries = JsonElement.Parse(auditRaw).GetProperty("entries").EnumerateArray().ToList();
         Assert.True(auditEntries.Count >= 8);
         Assert.Contains(auditEntries, e => e.GetProperty("tool_name").GetString() == "(unknown)" && !e.GetProperty("ok").GetBoolean());
         Assert.Contains(auditEntries, e => e.GetProperty("tool_name").GetString() == "evaluate_server_rules" && !e.GetProperty("ok").GetBoolean());
@@ -693,10 +693,10 @@ public sealed class Phase4Tests
         Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.SendAsync(afterRevoke)).StatusCode);
 
         // Expired token rejected -> 401
-        var expPlain = "mlm_expired_" + Guid.NewGuid().ToString("N");
-        await host.Phase4Store.CreateMcpTokenAsync(
+        string expPlain = "mlm_expired_" + Guid.NewGuid().ToString("N");
+        _ = await host.Phase4Store.CreateMcpTokenAsync(
             (await host.CloudStore.GetUserAndSubscriptionAsync(Guid.Parse(
-                JsonDocument.Parse(Encoding.UTF8.GetString(DecodePayload(jwtA))).RootElement.GetProperty("sub").GetString()!))).User.Id,
+                JsonElement.Parse(Encoding.UTF8.GetString(DecodePayload(jwtA))).GetProperty("sub").GetString()!))).User.Id,
             "expired",
             Ed25519KeyLoader.Sha256Bytes(expPlain),
             ["mcp:read"],
@@ -708,7 +708,7 @@ public sealed class Phase4Tests
         Assert.Equal(HttpStatusCode.Unauthorized, (await host.Client.SendAsync(expReq)).StatusCode);
     }
 
-    private static async Task<JsonElement> CallMcpAsync(HttpClient client, string bearer, object payload)
+    static async Task<JsonElement> CallMcpAsync(HttpClient client, string bearer, object payload)
     {
         using var req = AuthJson(HttpMethod.Post, "/mcp", bearer, payload);
         var resp = await client.SendAsync(req);
@@ -716,53 +716,55 @@ public sealed class Phase4Tests
         return await resp.Content.ReadFromJsonAsync<JsonElement>();
     }
 
-    private static HttpRequestMessage AuthRequest(HttpMethod method, string path, string token)
+    static HttpRequestMessage AuthRequest(HttpMethod method, string path, string token)
     {
         var req = new HttpRequestMessage(method, path);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         return req;
     }
 
-    private static HttpRequestMessage AuthJson(HttpMethod method, string path, string token, object body)
+    static HttpRequestMessage AuthJson(HttpMethod method, string path, string token, object body)
     {
         var req = AuthRequest(method, path, token);
         req.Content = JsonContent.Create(body);
         return req;
     }
 
-    private static byte[] DecodePayload(string jwt)
+    static byte[] DecodePayload(string jwt)
     {
-        var part = jwt.Split('.')[1].Replace('-', '+').Replace('_', '/');
+        string part = jwt.Split('.')[1].Replace('-', '+').Replace('_', '/');
         switch (part.Length % 4)
         {
             case 2: part += "=="; break;
             case 3: part += "="; break;
+            default:
+                break;
         }
         return Convert.FromBase64String(part);
     }
 
-    private sealed class RecordingJobExecutor : IScheduledJobExecutor
+    sealed class RecordingJobExecutor : IScheduledJobExecutor
     {
         public List<ScheduledJobRecord> SeenJobs { get; } = [];
 
         public Task ExecuteAsync(ScheduledJobRecord job, CancellationToken ct = default)
         {
             SeenJobs.Add(job);
-            if (job.PayloadJson.Contains("\"fail\":true", StringComparison.Ordinal))
-                throw new InvalidOperationException("boom");
-            return Task.CompletedTask;
+            return job.PayloadJson.Contains("\"fail\":true", StringComparison.Ordinal)
+                ? throw new InvalidOperationException("boom")
+                : Task.CompletedTask;
         }
     }
 
-    private sealed class MutableTimeProvider : TimeProvider
+    sealed class MutableTimeProvider(DateTimeOffset start) : TimeProvider
     {
-        private DateTimeOffset _now;
-        public MutableTimeProvider(DateTimeOffset start) => _now = start;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void AdvanceTo(DateTimeOffset target) => _now = target;
+        DateTimeOffset now = start;
+
+        public override DateTimeOffset GetUtcNow() => now;
+        public void AdvanceTo(DateTimeOffset target) => now = target;
     }
 
-    private sealed class Phase4TestHost : IAsyncDisposable
+    sealed class Phase4TestHost : IAsyncDisposable
     {
         public WebApplication App { get; }
         public HttpClient Client { get; }
@@ -771,7 +773,7 @@ public sealed class Phase4Tests
         public Ed25519JwtService Jwt { get; }
         public MutableTimeProvider Time { get; }
 
-        private Phase4TestHost(
+        Phase4TestHost(
             WebApplication app,
             InMemoryCloudStore cloudStore,
             IPhase4Store phase4Store,
@@ -807,14 +809,14 @@ public sealed class Phase4Tests
             var cloudStore = new InMemoryCloudStore();
             var jwt = new Ed25519JwtService(jwtKey, cfg.AppBaseUrl, time);
             var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = "Testing" });
-            builder.WebHost.UseTestServer();
-            builder.Services.AddSingleton(cfg);
-            builder.Services.AddSingleton<TimeProvider>(time);
-            builder.Services.AddSingleton<ICloudStore>(cloudStore);
-            builder.Services.AddSingleton<IAuthMailer>(new LogAuthMailer(NullLogger<LogAuthMailer>.Instance));
-            builder.Services.AddSingleton(jwt);
-            builder.Services.AddSingleton<RoslynScriptCompiler>();
-            builder.Services.AddSingleton(sp => new AuthEndpoints(
+            _ = builder.WebHost.UseTestServer();
+            _ = builder.Services.AddSingleton(cfg);
+            _ = builder.Services.AddSingleton<TimeProvider>(time);
+            _ = builder.Services.AddSingleton<ICloudStore>(cloudStore);
+            _ = builder.Services.AddSingleton<IAuthMailer>(new LogAuthMailer(NullLogger<LogAuthMailer>.Instance));
+            _ = builder.Services.AddSingleton(jwt);
+            _ = builder.Services.AddSingleton<RoslynScriptCompiler>();
+            _ = builder.Services.AddSingleton(sp => new AuthEndpoints(
                 cloudStore,
                 sp.GetRequiredService<IAuthMailer>(),
                 jwt,
@@ -823,12 +825,12 @@ public sealed class Phase4Tests
                 time,
                 NullLogger<AuthEndpoints>.Instance));
             if (executor is not null)
-                builder.Services.AddSingleton(executor);
-            builder.Services.AddPhase4Services(useInMemory: true);
+                _ = builder.Services.AddSingleton(executor);
+            _ = builder.Services.AddPhase4Services(useInMemory: true);
 
             var app = builder.Build();
             var auth = app.Services.GetRequiredService<AuthEndpoints>();
-            app.MapPhase4Endpoints(auth);
+            _ = app.MapPhase4Endpoints(auth);
             await app.StartAsync();
 
             return new Phase4TestHost(app, cloudStore, app.Services.GetRequiredService<IPhase4Store>(), jwt, time);
@@ -857,7 +859,7 @@ public sealed class Phase4Tests
                 now);
 
             var desiredSub = sub with { Status = status, PlanTier = planTier, CurrentPeriodEnd = now.AddDays(30) };
-            await CloudStore.ApplyStripeWebhookEventAsync($"evt-{Guid.NewGuid():N}", "test", tx => tx.UpsertSubscriptionAsync(desiredSub));
+            _ = await CloudStore.ApplyStripeWebhookEventAsync($"evt-{Guid.NewGuid():N}", "test", tx => tx.UpsertSubscriptionAsync(desiredSub));
             return (user, Jwt.SignAccessToken(user, desiredSub, now));
         }
 

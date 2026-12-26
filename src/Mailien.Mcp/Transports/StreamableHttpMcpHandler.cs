@@ -17,10 +17,10 @@ public sealed class StreamableHttpMcpHandler
 {
     public const int DefaultMaxBodyBytes = 4 * 1024 * 1024;
 
-    private readonly MailienMcpServer _server;
-    private readonly byte[]? _expectedTokenBytes;
-    private readonly Func<string, CancellationToken, Task<bool>>? _bearerTokenValidator;
-    private readonly int _maxBodyBytes;
+    readonly MailienMcpServer server;
+    readonly byte[]? expectedTokenBytes;
+    readonly Func<string, CancellationToken, Task<bool>>? bearerTokenValidator;
+    readonly int maxBodyBytes;
 
     public StreamableHttpMcpHandler(
         MailienMcpServer server,
@@ -28,13 +28,13 @@ public sealed class StreamableHttpMcpHandler
         Func<string, CancellationToken, Task<bool>>? bearerTokenValidator = null,
         int maxBodyBytes = DefaultMaxBodyBytes)
     {
-        _server = server ?? throw new ArgumentNullException(nameof(server));
-        _expectedTokenBytes = string.IsNullOrEmpty(expectedBearerToken)
+        this.server = server ?? throw new ArgumentNullException(nameof(server));
+        expectedTokenBytes = string.IsNullOrEmpty(expectedBearerToken)
             ? null
             : Encoding.UTF8.GetBytes(expectedBearerToken);
-        _bearerTokenValidator = bearerTokenValidator;
+        this.bearerTokenValidator = bearerTokenValidator;
         ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxBodyBytes);
-        _maxBodyBytes = maxBodyBytes;
+        this.maxBodyBytes = maxBodyBytes;
     }
 
     public async Task<StreamableHttpResponse> HandleAsync(
@@ -61,7 +61,8 @@ public sealed class StreamableHttpMcpHandler
             return new StreamableHttpResponse(
                 405,
                 "application/json",
-                """{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Method not allowed. Use POST."}}""",
+                /*lang=json,strict*/
+                                     """{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Method not allowed. Use POST."}}""",
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 {
                     ["Allow"] = "POST, OPTIONS"
@@ -73,7 +74,8 @@ public sealed class StreamableHttpMcpHandler
             return new StreamableHttpResponse(
                 401,
                 "application/json",
-                """{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Unauthorized."}}""",
+                /*lang=json,strict*/
+                                     """{"jsonrpc":"2.0","id":null,"error":{"code":-32001,"message":"Unauthorized."}}""",
                 new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
                 {
                     ["WWW-Authenticate"] = "Bearer"
@@ -86,7 +88,8 @@ public sealed class StreamableHttpMcpHandler
             return new StreamableHttpResponse(
                 415,
                 "application/json",
-                """{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Unsupported Media Type. Expected application/json."}}""");
+                /*lang=json,strict*/
+                                     """{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Unsupported Media Type. Expected application/json."}}""");
         }
 
         if (string.IsNullOrWhiteSpace(body))
@@ -94,57 +97,53 @@ public sealed class StreamableHttpMcpHandler
             return new StreamableHttpResponse(
                 400,
                 "application/json",
-                """{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Request body is empty."}}""");
+                /*lang=json,strict*/
+                                     """{"jsonrpc":"2.0","id":null,"error":{"code":-32700,"message":"Request body is empty."}}""");
         }
 
-        if (Encoding.UTF8.GetByteCount(body) > _maxBodyBytes)
+        if (Encoding.UTF8.GetByteCount(body) > maxBodyBytes)
         {
             return new StreamableHttpResponse(
                 413,
                 "application/json",
-                """{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request body exceeds maximum allowed size."}}""");
+                /*lang=json,strict*/
+                                     """{"jsonrpc":"2.0","id":null,"error":{"code":-32600,"message":"Request body exceeds maximum allowed size."}}""");
         }
 
-        var response = await _server.HandlePayloadAsync(body, ct).ConfigureAwait(false);
-        if (response is null)
-            return new StreamableHttpResponse(202, null, null);
-
-        return new StreamableHttpResponse(200, "application/json", response);
+        string? response = await server.HandlePayloadAsync(body, ct).ConfigureAwait(false);
+        return response is null ? new StreamableHttpResponse(202, null, null) : new StreamableHttpResponse(200, "application/json", response);
     }
 
-    private async Task<bool> IsAuthorizedAsync(string? authorizationHeader, CancellationToken ct)
+    async Task<bool> IsAuthorizedAsync(string? authorizationHeader, CancellationToken ct)
     {
-        if (_expectedTokenBytes is null && _bearerTokenValidator is null)
+        if (expectedTokenBytes is null && bearerTokenValidator is null)
             return true;
 
-        var token = ExtractBearerToken(authorizationHeader);
+        string? token = ExtractBearerToken(authorizationHeader);
         if (string.IsNullOrEmpty(token))
             return false;
 
-        if (_expectedTokenBytes is not null)
+        if (expectedTokenBytes is not null)
         {
-            var actual = Encoding.UTF8.GetBytes(token);
-            if (!CryptographicOperations.FixedTimeEquals(actual, _expectedTokenBytes))
+            byte[] actual = Encoding.UTF8.GetBytes(token);
+            if (!CryptographicOperations.FixedTimeEquals(actual, expectedTokenBytes))
                 return false;
         }
 
-        if (_bearerTokenValidator is not null)
-            return await _bearerTokenValidator(token, ct).ConfigureAwait(false);
-
-        return true;
+        return bearerTokenValidator is null || await bearerTokenValidator(token, ct).ConfigureAwait(false);
     }
 
-    private static string? ExtractBearerToken(string? header)
+    static string? ExtractBearerToken(string? header)
     {
         if (string.IsNullOrWhiteSpace(header))
             return null;
 
         const string prefix = "Bearer ";
-        var trimmed = header.Trim();
+        string trimmed = header.Trim();
         if (!trimmed.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             return null;
 
-        var token = trimmed[prefix.Length..].Trim();
+        string token = trimmed[prefix.Length..].Trim();
         return string.IsNullOrEmpty(token) ? null : token;
     }
 }

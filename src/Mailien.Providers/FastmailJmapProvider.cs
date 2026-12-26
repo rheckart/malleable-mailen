@@ -22,57 +22,59 @@ public sealed record JmapSessionInfo(
 /// </summary>
 public sealed class JmapSseParser
 {
-    private string? _eventType;
-    private string? _id;
-    private int? _retryMs;
-    private readonly StringBuilder _data = new();
+    string? eventType;
+    string? id;
+    int? retryMs;
+    readonly StringBuilder data = new();
 
     public JmapSseEvent? FeedLine(string? rawLine)
     {
         if (rawLine is null)
             return null;
 
-        var line = rawLine.TrimEnd('\r');
+        string line = rawLine.TrimEnd('\r');
         if (line.Length == 0)
         {
-            if (_data.Length == 0 && _eventType is null && _id is null)
+            if (data.Length == 0 && eventType is null && id is null)
                 return null;
 
-            var payload = _data.ToString();
+            string payload = data.ToString();
             if (payload.EndsWith('\n'))
                 payload = payload[..^1];
-            var evt = new JmapSseEvent(_eventType, payload, _id, _retryMs);
-            _eventType = null;
-            _id = null;
-            _retryMs = null;
-            _data.Clear();
+            var evt = new JmapSseEvent(eventType, payload, id, retryMs);
+            eventType = null;
+            id = null;
+            retryMs = null;
+            _ = data.Clear();
             return evt;
         }
 
         if (line.StartsWith(':'))
             return null; // SSE comment / keepalive ping
 
-        var colon = line.IndexOf(':');
-        var field = colon >= 0 ? line[..colon] : line;
-        var value = colon >= 0 ? line[(colon + 1)..] : string.Empty;
+        int colon = line.IndexOf(':');
+        string field = colon >= 0 ? line[..colon] : line;
+        string value = colon >= 0 ? line[(colon + 1)..] : string.Empty;
         if (value.StartsWith(' '))
             value = value[1..];
 
         switch (field)
         {
             case "event":
-                _eventType = value;
+                eventType = value;
                 break;
             case "data":
-                _data.Append(value).Append('\n');
+                _ = data.Append(value).Append('\n');
                 break;
             case "id":
                 if (!value.Contains('\0'))
-                    _id = value;
+                    id = value;
                 break;
             case "retry":
-                if (int.TryParse(value, out var ms) && ms >= 0)
-                    _retryMs = ms;
+                if (int.TryParse(value, out int ms) && ms >= 0)
+                    retryMs = ms;
+                break;
+            default:
                 break;
         }
         return null;
@@ -82,7 +84,7 @@ public sealed class JmapSseParser
     {
         var parser = new JmapSseParser();
         var events = new List<JmapSseEvent>();
-        foreach (var line in (text ?? string.Empty).Split('\n'))
+        foreach (string line in (text ?? string.Empty).Split('\n'))
         {
             var evt = parser.FeedLine(line);
             if (evt is not null)
@@ -100,26 +102,20 @@ public sealed class JmapSseParser
         && evt.Data.Contains("StateChange", StringComparison.OrdinalIgnoreCase);
 }
 
-public sealed class FastmailJmapProvider : IMailProvider
+public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore secrets) : IMailProvider
 {
     public const string DefaultSessionUrl = "https://api.fastmail.com/jmap/session";
-    private const string CoreCap = "urn:ietf:params:jmap:core";
-    private const string MailCap = "urn:ietf:params:jmap:mail";
-    private const string SubmissionCap = "urn:ietf:params:jmap:submission";
+    const string CoreCap = "urn:ietf:params:jmap:core";
+    const string MailCap = "urn:ietf:params:jmap:mail";
+    const string SubmissionCap = "urn:ietf:params:jmap:submission";
 
-    private readonly HttpClient _http;
-    private readonly ISecretStore _secrets;
-    private readonly Dictionary<string, JmapSessionInfo> _sessions = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, IReadOnlyList<MailboxRecord>> _mailboxCache = new(StringComparer.Ordinal);
-    private readonly Dictionary<string, IReadOnlyList<IdentityRecord>> _identityCache = new(StringComparer.Ordinal);
+    readonly HttpClient http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+    readonly ISecretStore secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
+    readonly Dictionary<string, JmapSessionInfo> sessions = [with(StringComparer.Ordinal)];
+    readonly Dictionary<string, IReadOnlyList<MailboxRecord>> mailboxCache = [with(StringComparer.Ordinal)];
+    readonly Dictionary<string, IReadOnlyList<IdentityRecord>> identityCache = [with(StringComparer.Ordinal)];
 
     public string ProviderKind => "fastmail_jmap";
-
-    public FastmailJmapProvider(HttpClient httpClient, ISecretStore secrets)
-    {
-        _http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
-    }
 
     public static string EscapePointerToken(string token) =>
         token.Replace("~", "~0", StringComparison.Ordinal)
@@ -165,7 +161,7 @@ public sealed class FastmailJmapProvider : IMailProvider
                 if (!string.IsNullOrWhiteSpace(inboxId))
                     patch[$"mailboxIds/{EscapePointerToken(inboxId)}"] = null;
 
-                var hasRemaining = currentMailboxIds.Any(id =>
+                    bool hasRemaining = currentMailboxIds.Any(id =>
                     !string.IsNullOrWhiteSpace(id) && !string.Equals(id, inboxId, StringComparison.Ordinal));
                 if (!hasRemaining && !string.IsNullOrWhiteSpace(archiveId))
                     patch[$"mailboxIds/{EscapePointerToken(archiveId)}"] = true;
@@ -179,7 +175,7 @@ public sealed class FastmailJmapProvider : IMailProvider
                 if (!string.IsNullOrWhiteSpace(targetMailboxOrLabelId))
                 {
                     patch[$"mailboxIds/{EscapePointerToken(targetMailboxOrLabelId)}"] = null;
-                    var hasRemaining = currentMailboxIds.Any(id =>
+                    bool hasRemaining = currentMailboxIds.Any(id =>
                         !string.IsNullOrWhiteSpace(id) && !string.Equals(id, targetMailboxOrLabelId, StringComparison.Ordinal));
                     if (!hasRemaining && !string.IsNullOrWhiteSpace(archiveId))
                         patch[$"mailboxIds/{EscapePointerToken(archiveId)}"] = true;
@@ -198,12 +194,11 @@ public sealed class FastmailJmapProvider : IMailProvider
 
         const string openSentinel = "__JMAP_OPEN__";
         const string closeSentinel = "__JMAP_CLOSE__";
-        var protectedTpl = rawTemplate.Trim().Replace("{", openSentinel, StringComparison.Ordinal).Replace("}", closeSentinel, StringComparison.Ordinal);
+        string protectedTpl = rawTemplate.Trim().Replace("{", openSentinel, StringComparison.Ordinal).Replace("}", closeSentinel, StringComparison.Ordinal);
         var resolved = new Uri(baseUri, protectedTpl);
-        if (!ProviderHttpHelpers.IsSafeEndpointUrl(resolved))
-            throw new ProviderRejectedException($"Unsafe JMAP endpoint URL: {resolved}");
-
-        return resolved.ToString()
+        return !ProviderHttpHelpers.IsSafeEndpointUrl(resolved)
+            ? throw new ProviderRejectedException($"Unsafe JMAP endpoint URL: {resolved}")
+            : resolved.ToString()
             .Replace(openSentinel, "{", StringComparison.Ordinal)
             .Replace(closeSentinel, "}", StringComparison.Ordinal);
     }
@@ -211,7 +206,7 @@ public sealed class FastmailJmapProvider : IMailProvider
     public async Task<JmapSessionInfo> DiscoverSessionAsync(AccountRecord account, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(account);
-        var sessionUrl = string.IsNullOrWhiteSpace(account.ServerUrl) ? DefaultSessionUrl : account.ServerUrl.Trim();
+        string sessionUrl = string.IsNullOrWhiteSpace(account.ServerUrl) ? DefaultSessionUrl : account.ServerUrl.Trim();
         var sessionUri = new Uri(sessionUrl, UriKind.Absolute);
         if (!ProviderHttpHelpers.IsSafeEndpointUrl(sessionUri))
             throw new ProviderRejectedException($"Unsafe JMAP session URL: {sessionUrl}");
@@ -221,18 +216,18 @@ public sealed class FastmailJmapProvider : IMailProvider
             uri => new HttpRequestMessage(HttpMethod.Get, uri),
             account,
             ct).ConfigureAwait(false);
-        var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, json, "Fastmail JMAP");
 
         using var doc = JsonDocument.Parse(json);
         var root = doc.RootElement;
-        var apiUrl = ResolveUriTemplate(sessionUri, root.GetProperty("apiUrl").GetString() ?? string.Empty);
-        var downloadUrl = root.TryGetProperty("downloadUrl", out var dl) ? ResolveUriTemplate(sessionUri, dl.GetString() ?? string.Empty) : string.Empty;
-        var uploadUrl = root.TryGetProperty("uploadUrl", out var ul) ? ResolveUriTemplate(sessionUri, ul.GetString() ?? string.Empty) : string.Empty;
-        var eventSourceUrl = root.TryGetProperty("eventSourceUrl", out var es) ? ResolveUriTemplate(sessionUri, es.GetString() ?? string.Empty) : string.Empty;
+        string apiUrl = ResolveUriTemplate(sessionUri, root.GetProperty("apiUrl").GetString() ?? string.Empty);
+        string downloadUrl = root.TryGetProperty("downloadUrl", out var dl) ? ResolveUriTemplate(sessionUri, dl.GetString() ?? string.Empty) : string.Empty;
+        string uploadUrl = root.TryGetProperty("uploadUrl", out var ul) ? ResolveUriTemplate(sessionUri, ul.GetString() ?? string.Empty) : string.Empty;
+        string eventSourceUrl = root.TryGetProperty("eventSourceUrl", out var es) ? ResolveUriTemplate(sessionUri, es.GetString() ?? string.Empty) : string.Empty;
 
-        var primaryMailAccountId = string.Empty;
+        string primaryMailAccountId = string.Empty;
         if (root.TryGetProperty("primaryAccounts", out var primaries) && primaries.TryGetProperty(MailCap, out var mailAcc))
             primaryMailAccountId = mailAcc.GetString() ?? string.Empty;
 
@@ -240,11 +235,11 @@ public sealed class FastmailJmapProvider : IMailProvider
         if (root.TryGetProperty("capabilities", out var capsObj) && capsObj.ValueKind == JsonValueKind.Object)
         {
             foreach (var p in capsObj.EnumerateObject())
-                caps.Add(p.Name);
+                _ = caps.Add(p.Name);
         }
 
         var session = new JmapSessionInfo(apiUrl, downloadUrl, uploadUrl, eventSourceUrl, primaryMailAccountId, caps);
-        _sessions[account.Id] = session;
+        sessions[account.Id] = session;
         return session;
     }
 
@@ -261,15 +256,15 @@ public sealed class FastmailJmapProvider : IMailProvider
             var raw = new List<(string Id, string Email, string Name, string? ReplyTo, string Signature)>();
             foreach (var item in arr.EnumerateArray())
             {
-                var id = item.TryGetProperty("id", out var idp) ? idp.GetString() ?? string.Empty : string.Empty;
-                var email = item.TryGetProperty("email", out var ep) ? ep.GetString() ?? string.Empty : string.Empty;
-                var name = item.TryGetProperty("name", out var np) ? np.GetString() ?? string.Empty : string.Empty;
+                string id = item.TryGetProperty("id", out var idp) ? idp.GetString() ?? string.Empty : string.Empty;
+                string email = item.TryGetProperty("email", out var ep) ? ep.GetString() ?? string.Empty : string.Empty;
+                string name = item.TryGetProperty("name", out var np) ? np.GetString() ?? string.Empty : string.Empty;
                 string? replyTo = null;
                 if (item.TryGetProperty("replyTo", out var rtp) && rtp.ValueKind == JsonValueKind.Array)
                 {
                     foreach (var rItem in rtp.EnumerateArray())
                     {
-                        var rEmail = rItem.TryGetProperty("email", out var rep) ? rep.GetString()?.Trim() : null;
+                        string? rEmail = rItem.TryGetProperty("email", out var rep) ? rep.GetString()?.Trim() : null;
                         if (!string.IsNullOrWhiteSpace(rEmail))
                         {
                             replyTo = rEmail;
@@ -277,7 +272,7 @@ public sealed class FastmailJmapProvider : IMailProvider
                         }
                     }
                 }
-                var htmlSig = item.TryGetProperty("htmlSignature", out var sp) ? sp.GetString() ?? string.Empty : string.Empty;
+                string htmlSig = item.TryGetProperty("htmlSignature", out var sp) ? sp.GetString() ?? string.Empty : string.Empty;
                 if (string.IsNullOrWhiteSpace(htmlSig)
                     && item.TryGetProperty("textSignature", out var tsp)
                     && tsp.GetString() is { Length: > 0 } textSig)
@@ -289,21 +284,21 @@ public sealed class FastmailJmapProvider : IMailProvider
                 raw.Add((id, email, name, replyTo, htmlSig));
             }
 
-            var hasAccountMatch = raw.Any(r => string.Equals(r.Email, account.Email, StringComparison.OrdinalIgnoreCase));
-            for (var i = 0; i < raw.Count; i++)
+            bool hasAccountMatch = raw.Any(r => string.Equals(r.Email, account.Email, StringComparison.OrdinalIgnoreCase));
+            for (int i = 0; i < raw.Count; i++)
             {
-                var r = raw[i];
-                var isDefault = hasAccountMatch
-                    ? string.Equals(r.Email, account.Email, StringComparison.OrdinalIgnoreCase)
+                var (id, email, name, replyTo, signature) = raw[i];
+                bool isDefault = hasAccountMatch
+                    ? string.Equals(email, account.Email, StringComparison.OrdinalIgnoreCase)
                     : i == 0;
-                list.Add(new IdentityRecord(r.Id, account.Id, r.Email, r.Name, r.ReplyTo, r.Signature, isDefault, MaySend: true));
+                list.Add(new IdentityRecord(id, account.Id, email, name, replyTo, signature, isDefault, MaySend: true));
             }
         }
-        _identityCache[account.Id] = list;
+        identityCache[account.Id] = list;
         return list;
     }
 
-    private async Task<string> UploadBlobAsync(
+    async Task<string> UploadBlobAsync(
         AccountRecord account,
         JmapSessionInfo session,
         byte[] content,
@@ -313,14 +308,14 @@ public sealed class FastmailJmapProvider : IMailProvider
         if (string.IsNullOrWhiteSpace(session.UploadUrl))
             throw new ProviderRejectedException("JMAP session does not advertise an uploadUrl for attachments.");
 
-        var uploadUrl = session.UploadUrl.Replace(
+        string uploadUrl = session.UploadUrl.Replace(
             "{accountId}",
             Uri.EscapeDataString(session.PrimaryMailAccountId),
             StringComparison.Ordinal);
         if (!Uri.TryCreate(uploadUrl, UriKind.Absolute, out var uploadUri) || !ProviderHttpHelpers.IsSafeEndpointUrl(uploadUri))
             throw new ProviderRejectedException($"Unsafe JMAP upload URL: {uploadUrl}");
 
-        var sanitizedMime = string.IsNullOrWhiteSpace(mimeType) ? "application/octet-stream" : mimeType.Trim();
+        string sanitizedMime = string.IsNullOrWhiteSpace(mimeType) ? "application/octet-stream" : mimeType.Trim();
         using var req = new HttpRequestMessage(HttpMethod.Post, uploadUri)
         {
             Content = new ByteArrayContent(content)
@@ -331,22 +326,21 @@ public sealed class FastmailJmapProvider : IMailProvider
         await ApplyAuthHeaderAsync(req, account, ct).ConfigureAwait(false);
 
         using var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
-        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Fastmail JMAP upload");
 
         using var doc = JsonDocument.Parse(string.IsNullOrWhiteSpace(body) ? "{}" : body);
-        var blobId = doc.RootElement.TryGetProperty("blobId", out var bid) ? bid.GetString() : null;
-        if (string.IsNullOrWhiteSpace(blobId))
-            throw new ProviderRejectedException("JMAP blob upload response was missing 'blobId'.");
-
-        return blobId;
+        string? blobId = doc.RootElement.TryGetProperty("blobId", out var bid) ? bid.GetString() : null;
+        return string.IsNullOrWhiteSpace(blobId)
+            ? throw new ProviderRejectedException("JMAP blob upload response was missing 'blobId'.")
+            : blobId;
     }
 
     public async Task<ProviderSyncResult> SyncAsync(AccountRecord account, string? cursor, CancellationToken ct = default)
     {
         var session = await GetOrDiscoverSessionAsync(account, ct).ConfigureAwait(false);
-        var accId = session.PrimaryMailAccountId;
+        string accId = session.PrimaryMailAccountId;
 
         var mbCall = BuildMethodCall([CoreCap, MailCap],
             ["Mailbox/get", new JsonObject { ["accountId"] = accId }, "mb"],
@@ -372,11 +366,11 @@ public sealed class FastmailJmapProvider : IMailProvider
 
         using var doc = await PostJmapAsync(account, session.ApiUrl, mbCall, ct).ConfigureAwait(false);
         var mailboxes = ParseMailboxes(FindMethodResponse(doc.RootElement, "Mailbox/get"), account.Id);
-        _mailboxCache[account.Id] = mailboxes;
+        mailboxCache[account.Id] = mailboxes;
         var mailboxById = mailboxes.ToDictionary(m => m.Id, m => m, StringComparer.Ordinal);
 
         var emailGetResp = FindMethodResponse(doc.RootElement, "Email/get");
-        var nextCursor = emailGetResp.TryGetProperty("state", out var stateEl) ? stateEl.GetString() : cursor;
+        string? nextCursor = emailGetResp.TryGetProperty("state", out var stateEl) ? stateEl.GetString() : cursor;
         var messages = new List<MessageRecord>();
         var threadIds = new HashSet<string>(StringComparer.Ordinal);
 
@@ -387,7 +381,7 @@ public sealed class FastmailJmapProvider : IMailProvider
                 var msg = ParseMessage(em, account.Id, mailboxById);
                 messages.Add(msg);
                 if (!string.IsNullOrEmpty(msg.ThreadId))
-                    threadIds.Add(msg.ThreadId);
+                    _ = threadIds.Add(msg.ThreadId);
             }
         }
 
@@ -396,7 +390,7 @@ public sealed class FastmailJmapProvider : IMailProvider
         if (threadIds.Count > 0)
         {
             var tIdsArr = new JsonArray();
-            foreach (var tid in threadIds)
+            foreach (string tid in threadIds)
                 tIdsArr.Add(tid);
 
             var thPayload = BuildMethodCall([CoreCap, MailCap],
@@ -408,19 +402,19 @@ public sealed class FastmailJmapProvider : IMailProvider
                 var msgById = messages.ToDictionary(m => m.Id, m => m, StringComparer.Ordinal);
                 foreach (var th in thList.EnumerateArray())
                 {
-                    var tid = th.GetProperty("id").GetString() ?? string.Empty;
+                    string tid = th.GetProperty("id").GetString() ?? string.Empty;
                     var thMsgs = new List<MessageRecord>();
                     if (th.TryGetProperty("emailIds", out var eids) && eids.ValueKind == JsonValueKind.Array)
                     {
                         foreach (var eid in eids.EnumerateArray())
                         {
-                            var key = eid.GetString();
+                            string? key = eid.GetString();
                             if (key is not null && msgById.TryGetValue(key, out var m))
                                 thMsgs.Add(m);
                         }
                     }
                     if (thMsgs.Count == 0)
-                        thMsgs = messages.Where(m => m.ThreadId == tid).ToList();
+                        thMsgs = [.. messages.Where(m => m.ThreadId == tid)];
                     if (thMsgs.Count == 0)
                         continue;
 
@@ -482,7 +476,7 @@ public sealed class FastmailJmapProvider : IMailProvider
         if (string.IsNullOrWhiteSpace(session.DownloadUrl))
             return null;
 
-        var url = session.DownloadUrl
+        string url = session.DownloadUrl
             .Replace("{accountId}", Uri.EscapeDataString(session.PrimaryMailAccountId), StringComparison.Ordinal)
             .Replace("{blobId}", Uri.EscapeDataString(attachmentId), StringComparison.Ordinal)
             .Replace("{name}", Uri.EscapeDataString("attachment"), StringComparison.Ordinal)
@@ -493,10 +487,9 @@ public sealed class FastmailJmapProvider : IMailProvider
         using var resp = await SendHttpAsync(req, ct).ConfigureAwait(false);
         if (resp.StatusCode == System.Net.HttpStatusCode.NotFound)
             return null;
-        if (!resp.IsSuccessStatusCode)
-            throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "Fastmail JMAP");
-
-        return await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        return !resp.IsSuccessStatusCode
+            ? throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "Fastmail JMAP")
+            : await resp.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
     }
 
     public async Task<string> SendMessageAsync(AccountRecord account, SendMessageRequest request, CancellationToken ct = default)
@@ -547,7 +540,7 @@ public sealed class FastmailJmapProvider : IMailProvider
             var attachmentsArr = new JsonArray();
             foreach (var att in request.Attachments)
             {
-                var blobId = await UploadBlobAsync(account, session, att.Content, att.MimeType, ct).ConfigureAwait(false);
+                string blobId = await UploadBlobAsync(account, session, att.Content, att.MimeType, ct).ConfigureAwait(false);
                 var attObj = new JsonObject
                 {
                     ["blobId"] = blobId,
@@ -562,11 +555,10 @@ public sealed class FastmailJmapProvider : IMailProvider
             emailObj["attachments"] = attachmentsArr;
         }
 
-        var resolvedIdentityId = request.IdentityId?.Trim();
+        string? resolvedIdentityId = request.IdentityId?.Trim();
         if (string.IsNullOrWhiteSpace(resolvedIdentityId))
         {
-            IReadOnlyList<IdentityRecord>? identities = null;
-            if (!_identityCache.TryGetValue(account.Id, out identities))
+            if (!identityCache.TryGetValue(account.Id, out var identities))
             {
                 try
                 {
@@ -615,13 +607,11 @@ public sealed class FastmailJmapProvider : IMailProvider
         if (subResp.TryGetProperty("notCreated", out var subErrs) && subErrs.TryGetProperty("sub1", out var serr))
             throw new ProviderRejectedException($"JMAP EmailSubmission/set failed: {serr.GetRawText()}");
 
-        if (setResp.TryGetProperty("created", out var created)
+        return setResp.TryGetProperty("created", out var created)
             && created.TryGetProperty("draft1", out var draftObj)
-            && draftObj.TryGetProperty("id", out var idEl))
-        {
-            return idEl.GetString() ?? string.Empty;
-        }
-        return string.Empty;
+            && draftObj.TryGetProperty("id", out var idEl)
+            ? idEl.GetString() ?? string.Empty
+            : string.Empty;
     }
 
     public async Task ApplyMutationAsync(AccountRecord account, MailMutationRequest request, CancellationToken ct = default)
@@ -634,7 +624,7 @@ public sealed class FastmailJmapProvider : IMailProvider
         if (request.Kind == MailMutationKind.PermanentDelete)
         {
             var destroyIds = new JsonArray();
-            foreach (var id in request.MessageIds)
+            foreach (string id in request.MessageIds)
                 destroyIds.Add(id);
 
             var destroyPayload = BuildMethodCall([CoreCap, MailCap],
@@ -652,20 +642,20 @@ public sealed class FastmailJmapProvider : IMailProvider
         }
 
         var mailboxes = await GetMailboxesCachedAsync(account, session, ct).ConfigureAwait(false);
-        var inboxId = mailboxes.FirstOrDefault(m => string.Equals(m.Role, "inbox", StringComparison.OrdinalIgnoreCase))?.Id;
-        var archiveId = mailboxes.FirstOrDefault(m => string.Equals(m.Role, "archive", StringComparison.OrdinalIgnoreCase))?.Id;
-        var trashId = mailboxes.FirstOrDefault(m => string.Equals(m.Role, "trash", StringComparison.OrdinalIgnoreCase))?.Id;
-        var targetId = request.MailboxId;
+        string? inboxId = mailboxes.FirstOrDefault(m => string.Equals(m.Role, "inbox", StringComparison.OrdinalIgnoreCase))?.Id;
+        string? archiveId = mailboxes.FirstOrDefault(m => string.Equals(m.Role, "archive", StringComparison.OrdinalIgnoreCase))?.Id;
+        string? trashId = mailboxes.FirstOrDefault(m => string.Equals(m.Role, "trash", StringComparison.OrdinalIgnoreCase))?.Id;
+        string? targetId = request.MailboxId;
         if (request.Kind is MailMutationKind.AddLabel or MailMutationKind.RemoveLabel or MailMutationKind.MoveToMailbox)
         {
-            var lookupKey = !string.IsNullOrWhiteSpace(targetId) ? targetId : request.Label;
+            string? lookupKey = !string.IsNullOrWhiteSpace(targetId) ? targetId : request.Label;
             if (!string.IsNullOrWhiteSpace(lookupKey))
             {
                 var matched = UserLabelResolver.FindMatchingLabel(mailboxes, lookupKey, userLabelsOnly: false);
                 if (matched is null)
                 {
                     // Refresh mailbox cache once in case the label/folder was recently added in Fastmail.
-                    _mailboxCache.Remove(account.Id);
+                    _ = mailboxCache.Remove(account.Id);
                     mailboxes = await GetMailboxesCachedAsync(account, session, ct).ConfigureAwait(false);
                     matched = UserLabelResolver.FindMatchingLabel(mailboxes, lookupKey, userLabelsOnly: false);
                 }
@@ -680,7 +670,7 @@ public sealed class FastmailJmapProvider : IMailProvider
         if (request.Kind is MailMutationKind.Archive or MailMutationKind.RemoveLabel)
         {
             var idArr = new JsonArray();
-            foreach (var id in request.MessageIds)
+            foreach (string id in request.MessageIds)
                 idArr.Add(id);
 
             var fetchPayload = BuildMethodCall([CoreCap, MailCap],
@@ -697,7 +687,7 @@ public sealed class FastmailJmapProvider : IMailProvider
             {
                 foreach (var item in list.EnumerateArray())
                 {
-                    var mid = item.GetProperty("id").GetString() ?? string.Empty;
+                    string mid = item.GetProperty("id").GetString() ?? string.Empty;
                     var boxes = new List<string>();
                     if (item.TryGetProperty("mailboxIds", out var mbs) && mbs.ValueKind == JsonValueKind.Object)
                     {
@@ -713,7 +703,7 @@ public sealed class FastmailJmapProvider : IMailProvider
         }
 
         var updates = new JsonObject();
-        foreach (var msgId in request.MessageIds)
+        foreach (string msgId in request.MessageIds)
         {
             var existing = currentMailboxes.GetValueOrDefault(msgId, []);
             updates[msgId] = BuildEmailPatch(request.Kind, existing, inboxId, archiveId, trashId, targetId);
@@ -749,29 +739,24 @@ public sealed class FastmailJmapProvider : IMailProvider
         }
     }
 
-    private async Task<JmapSessionInfo> GetOrDiscoverSessionAsync(AccountRecord account, CancellationToken ct)
-    {
-        if (_sessions.TryGetValue(account.Id, out var cached))
-            return cached;
-        return await DiscoverSessionAsync(account, ct).ConfigureAwait(false);
-    }
+    async Task<JmapSessionInfo> GetOrDiscoverSessionAsync(AccountRecord account, CancellationToken ct) => sessions.TryGetValue(account.Id, out var cached) ? cached : await DiscoverSessionAsync(account, ct).ConfigureAwait(false);
 
-    private async Task<IReadOnlyList<MailboxRecord>> GetMailboxesCachedAsync(AccountRecord account, JmapSessionInfo session, CancellationToken ct)
+    async Task<IReadOnlyList<MailboxRecord>> GetMailboxesCachedAsync(AccountRecord account, JmapSessionInfo session, CancellationToken ct)
     {
-        if (_mailboxCache.TryGetValue(account.Id, out var cached))
+        if (mailboxCache.TryGetValue(account.Id, out var cached))
             return cached;
 
         var payload = BuildMethodCall([CoreCap, MailCap],
             ["Mailbox/get", new JsonObject { ["accountId"] = session.PrimaryMailAccountId }, "mb"]);
         using var doc = await PostJmapAsync(account, session.ApiUrl, payload, ct).ConfigureAwait(false);
         var parsed = ParseMailboxes(FindMethodResponse(doc.RootElement, "Mailbox/get"), account.Id);
-        _mailboxCache[account.Id] = parsed;
+        mailboxCache[account.Id] = parsed;
         return parsed;
     }
 
-    private async Task<JsonDocument> PostJmapAsync(AccountRecord account, string apiUrl, JsonObject payload, CancellationToken ct)
+    async Task<JsonDocument> PostJmapAsync(AccountRecord account, string apiUrl, JsonObject payload, CancellationToken ct)
     {
-        var jsonPayload = payload.ToJsonString();
+        string jsonPayload = payload.ToJsonString();
         using var resp = await SendWithRedirectsAsync(
             new Uri(apiUrl, UriKind.Absolute),
             uri => new HttpRequestMessage(HttpMethod.Post, uri)
@@ -780,21 +765,20 @@ public sealed class FastmailJmapProvider : IMailProvider
             },
             account,
             ct).ConfigureAwait(false);
-        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
-            throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Fastmail JMAP");
-
-        return JsonDocument.Parse(body);
+        string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        return !resp.IsSuccessStatusCode
+            ? throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Fastmail JMAP")
+            : JsonDocument.Parse(body);
     }
 
-    private async Task<HttpResponseMessage> SendWithRedirectsAsync(
+    async Task<HttpResponseMessage> SendWithRedirectsAsync(
         Uri startUri,
         Func<Uri, HttpRequestMessage> requestFactory,
         AccountRecord account,
         CancellationToken ct)
     {
         var currentUri = startUri;
-        for (var hop = 0; hop <= 5; hop++)
+        for (int hop = 0; hop <= 5; hop++)
         {
             if (!ProviderHttpHelpers.IsSafeEndpointUrl(currentUri))
                 throw new ProviderRejectedException($"Unsafe Fastmail JMAP URL: {currentUri}");
@@ -822,11 +806,11 @@ public sealed class FastmailJmapProvider : IMailProvider
         throw new ProviderRejectedException("Fastmail JMAP exceeded maximum redirect count (5).");
     }
 
-    private async Task<HttpResponseMessage> SendHttpAsync(HttpRequestMessage req, CancellationToken ct)
+    async Task<HttpResponseMessage> SendHttpAsync(HttpRequestMessage req, CancellationToken ct)
     {
         try
         {
-            return await _http.SendAsync(req, ct).ConfigureAwait(false);
+            return await http.SendAsync(req, ct).ConfigureAwait(false);
         }
         catch (HttpRequestException ex)
         {
@@ -838,28 +822,28 @@ public sealed class FastmailJmapProvider : IMailProvider
         }
     }
 
-    private async Task ApplyAuthHeaderAsync(HttpRequestMessage req, AccountRecord account, CancellationToken ct)
+    async Task ApplyAuthHeaderAsync(HttpRequestMessage req, AccountRecord account, CancellationToken ct)
     {
-        var token = await AccountSecretKeys.GetFirstSecretAsync(
-            _secrets, ct, AccountSecretKeys.JmapTokenKeys(account.Id)).ConfigureAwait(false);
+        string? token = await AccountSecretKeys.GetFirstSecretAsync(
+            this.secrets, ct, AccountSecretKeys.JmapTokenKeys(account.Id)).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(token))
         {
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
             return;
         }
-        var appPw = await AccountSecretKeys.GetFirstSecretAsync(
-            _secrets, ct, AccountSecretKeys.FastmailAppPasswordKeys(account.Id)).ConfigureAwait(false);
+        string? appPw = await AccountSecretKeys.GetFirstSecretAsync(
+            this.secrets, ct, AccountSecretKeys.FastmailAppPasswordKeys(account.Id)).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(appPw))
         {
-            var creds = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{account.Email}:{appPw}"));
+            string creds = Convert.ToBase64String(Encoding.UTF8.GetBytes($"{account.Email}:{appPw}"));
             req.Headers.Authorization = new AuthenticationHeaderValue("Basic", creds);
         }
     }
 
-    private static JsonObject BuildMethodCall(string[] capabilities, params JsonArray[] calls)
+    static JsonObject BuildMethodCall(string[] capabilities, params JsonArray[] calls)
     {
         var usingArr = new JsonArray();
-        foreach (var cap in capabilities)
+        foreach (string cap in capabilities)
             usingArr.Add(cap);
 
         var methodCalls = new JsonArray();
@@ -873,7 +857,7 @@ public sealed class FastmailJmapProvider : IMailProvider
         };
     }
 
-    private static JsonElement FindMethodResponse(JsonElement root, string methodName)
+    static JsonElement FindMethodResponse(JsonElement root, string methodName)
     {
         if (root.TryGetProperty("methodResponses", out var arr) && arr.ValueKind == JsonValueKind.Array)
         {
@@ -881,7 +865,7 @@ public sealed class FastmailJmapProvider : IMailProvider
             {
                 if (entry.ValueKind == JsonValueKind.Array && entry.GetArrayLength() >= 2)
                 {
-                    var name = entry[0].GetString();
+                    string? name = entry[0].GetString();
                     if (string.Equals(name, "error", StringComparison.OrdinalIgnoreCase))
                         throw new ProviderRejectedException($"JMAP method error: {entry[1].GetRawText()}");
                     if (string.Equals(name, methodName, StringComparison.Ordinal))
@@ -892,7 +876,7 @@ public sealed class FastmailJmapProvider : IMailProvider
         throw new ProviderRejectedException($"JMAP response missing '{methodName}'.");
     }
 
-    private static List<MailboxRecord> ParseMailboxes(JsonElement resp, string accountId)
+    static List<MailboxRecord> ParseMailboxes(JsonElement resp, string accountId)
     {
         var list = new List<MailboxRecord>();
         if (!resp.TryGetProperty("list", out var arr) || arr.ValueKind != JsonValueKind.Array)
@@ -900,25 +884,25 @@ public sealed class FastmailJmapProvider : IMailProvider
 
         foreach (var mb in arr.EnumerateArray())
         {
-            var id = mb.GetProperty("id").GetString() ?? string.Empty;
-            var name = mb.TryGetProperty("name", out var np) ? np.GetString() ?? id : id;
-            var parentId = mb.TryGetProperty("parentId", out var pp) && pp.ValueKind == JsonValueKind.String ? pp.GetString() : null;
-            var role = mb.TryGetProperty("role", out var rp) && rp.ValueKind == JsonValueKind.String ? rp.GetString() : null;
-            var total = mb.TryGetProperty("totalEmails", out var tp) && tp.ValueKind == JsonValueKind.Number ? tp.GetInt32() : 0;
-            var unread = mb.TryGetProperty("unreadEmails", out var up) && up.ValueKind == JsonValueKind.Number ? up.GetInt32() : 0;
-            var order = mb.TryGetProperty("sortOrder", out var sp) && sp.ValueKind == JsonValueKind.Number ? sp.GetUInt32() : 0u;
-            var subscribed = !mb.TryGetProperty("isSubscribed", out var isSub) || isSub.ValueKind != JsonValueKind.False;
+            string id = mb.GetProperty("id").GetString() ?? string.Empty;
+            string name = mb.TryGetProperty("name", out var np) ? np.GetString() ?? id : id;
+            string? parentId = mb.TryGetProperty("parentId", out var pp) && pp.ValueKind == JsonValueKind.String ? pp.GetString() : null;
+            string? role = mb.TryGetProperty("role", out var rp) && rp.ValueKind == JsonValueKind.String ? rp.GetString() : null;
+            int total = mb.TryGetProperty("totalEmails", out var tp) && tp.ValueKind == JsonValueKind.Number ? tp.GetInt32() : 0;
+            int unread = mb.TryGetProperty("unreadEmails", out var up) && up.ValueKind == JsonValueKind.Number ? up.GetInt32() : 0;
+            uint order = mb.TryGetProperty("sortOrder", out var sp) && sp.ValueKind == JsonValueKind.Number ? sp.GetUInt32() : 0u;
+            bool subscribed = !mb.TryGetProperty("isSubscribed", out var isSub) || isSub.ValueKind != JsonValueKind.False;
             list.Add(new MailboxRecord(id, accountId, name, parentId, role, total, unread, order, subscribed));
         }
         return list;
     }
 
-    private static MessageRecord ParseMessage(JsonElement em, string accountId, IReadOnlyDictionary<string, MailboxRecord> mailboxById)
+    static MessageRecord ParseMessage(JsonElement em, string accountId, Dictionary<string, MailboxRecord> mailboxById)
     {
-        var id = em.GetProperty("id").GetString() ?? string.Empty;
-        var threadId = em.TryGetProperty("threadId", out var tid) ? tid.GetString() ?? id : id;
-        var subject = em.TryGetProperty("subject", out var sub) ? sub.GetString() ?? string.Empty : string.Empty;
-        var preview = em.TryGetProperty("preview", out var prv) ? prv.GetString() ?? string.Empty : string.Empty;
+        string id = em.GetProperty("id").GetString() ?? string.Empty;
+        string threadId = em.TryGetProperty("threadId", out var tid) ? tid.GetString() ?? id : id;
+        string subject = em.TryGetProperty("subject", out var sub) ? sub.GetString() ?? string.Empty : string.Empty;
+        string preview = em.TryGetProperty("preview", out var prv) ? prv.GetString() ?? string.Empty : string.Empty;
         var date = em.TryGetProperty("receivedAt", out var dt) && DateTimeOffset.TryParse(dt.GetString(), out var parsedDt)
             ? parsedDt
             : DateTimeOffset.UtcNow;
@@ -928,8 +912,8 @@ public sealed class FastmailJmapProvider : IMailProvider
         var to = em.TryGetProperty("to", out var toEl) ? ParseAddresses(toEl) : [];
         var cc = em.TryGetProperty("cc", out var ccEl) ? ParseAddresses(ccEl) : [];
 
-        var isRead = false;
-        var isStarred = false;
+        bool isRead = false;
+        bool isStarred = false;
         if (em.TryGetProperty("keywords", out var kw) && kw.ValueKind == JsonValueKind.Object)
         {
             isRead = kw.TryGetProperty("$seen", out var s) && s.ValueKind == JsonValueKind.True;
@@ -944,32 +928,25 @@ public sealed class FastmailJmapProvider : IMailProvider
             {
                 if (p.Value.ValueKind != JsonValueKind.True)
                     continue;
-                string labelValue;
-                if (mailboxById.TryGetValue(p.Name, out var mb))
-                {
-                    labelValue = string.IsNullOrWhiteSpace(mb.Role)
+                string labelValue = mailboxById.TryGetValue(p.Name, out var mb)
+                    ? string.IsNullOrWhiteSpace(mb.Role)
                         ? UserLabelResolver.BuildMailboxPath(mb, mailboxById)
-                        : mb.Role.ToLowerInvariant();
-                }
-                else
-                {
-                    labelValue = p.Name;
-                }
-
+                        : mb.Role.ToLowerInvariant()
+                    : p.Name;
                 if (!string.IsNullOrWhiteSpace(labelValue) && seenLabels.Add(labelValue))
                     labels.Add(labelValue);
             }
         }
 
-        var bodyText = ExtractBodyValue(em, "textBody");
-        var bodyHtml = ExtractBodyValue(em, "htmlBody");
+        string bodyText = ExtractBodyValue(em, "textBody");
+        string bodyHtml = ExtractBodyValue(em, "htmlBody");
         if (string.IsNullOrEmpty(bodyText))
             bodyText = preview;
 
-        var authResults = em.TryGetProperty("header:Authentication-Results", out var ar)
+        string authResults = em.TryGetProperty("header:Authentication-Results", out var ar)
             ? ProviderHttpHelpers.UnfoldHeaderValue(ar.GetString())
             : string.Empty;
-        var listUnsub = em.TryGetProperty("header:List-Unsubscribe", out var lu)
+        string listUnsub = em.TryGetProperty("header:List-Unsubscribe", out var lu)
             ? ProviderHttpHelpers.UnfoldHeaderValue(lu.GetString())
             : string.Empty;
 
@@ -978,11 +955,11 @@ public sealed class FastmailJmapProvider : IMailProvider
         {
             foreach (var att in atts.EnumerateArray())
             {
-                var blobId = att.TryGetProperty("blobId", out var b) ? b.GetString() ?? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N");
-                var fname = att.TryGetProperty("name", out var n) ? n.GetString() ?? "attachment" : "attachment";
-                var mime = att.TryGetProperty("type", out var t) ? t.GetString() ?? "application/octet-stream" : "application/octet-stream";
-                var size = att.TryGetProperty("size", out var sz) && sz.ValueKind == JsonValueKind.Number ? sz.GetInt64() : 0L;
-                var inline = att.TryGetProperty("disposition", out var dp) && string.Equals(dp.GetString(), "inline", StringComparison.OrdinalIgnoreCase);
+                string blobId = att.TryGetProperty("blobId", out var b) ? b.GetString() ?? Guid.NewGuid().ToString("N") : Guid.NewGuid().ToString("N");
+                string fname = att.TryGetProperty("name", out var n) ? n.GetString() ?? "attachment" : "attachment";
+                string mime = att.TryGetProperty("type", out var t) ? t.GetString() ?? "application/octet-stream" : "application/octet-stream";
+                long size = att.TryGetProperty("size", out var sz) && sz.ValueKind == JsonValueKind.Number ? sz.GetInt64() : 0L;
+                bool inline = att.TryGetProperty("disposition", out var dp) && string.Equals(dp.GetString(), "inline", StringComparison.OrdinalIgnoreCase);
                 attachments.Add(new AttachmentRecord(blobId, fname, mime, size, inline));
             }
         }
@@ -1008,7 +985,7 @@ public sealed class FastmailJmapProvider : IMailProvider
             BodyHtml: string.IsNullOrWhiteSpace(bodyHtml) ? null : bodyHtml);
     }
 
-    private static string ExtractBodyValue(JsonElement em, string partListProp)
+    static string ExtractBodyValue(JsonElement em, string partListProp)
     {
         if (!em.TryGetProperty("bodyValues", out var bv) || bv.ValueKind != JsonValueKind.Object)
             return string.Empty;
@@ -1019,7 +996,7 @@ public sealed class FastmailJmapProvider : IMailProvider
         {
             if (part.TryGetProperty("partId", out var pidEl))
             {
-                var pid = pidEl.GetString();
+                string? pid = pidEl.GetString();
                 if (pid is not null && bv.TryGetProperty(pid, out var valObj) && valObj.TryGetProperty("value", out var val))
                     return val.GetString() ?? string.Empty;
             }
@@ -1027,22 +1004,22 @@ public sealed class FastmailJmapProvider : IMailProvider
         return string.Empty;
     }
 
-    private static List<EmailAddress> ParseAddresses(JsonElement arr)
+    static List<EmailAddress> ParseAddresses(JsonElement arr)
     {
         var list = new List<EmailAddress>();
         if (arr.ValueKind != JsonValueKind.Array)
             return list;
         foreach (var item in arr.EnumerateArray())
         {
-            var name = item.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? string.Empty : string.Empty;
-            var email = item.TryGetProperty("email", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() ?? string.Empty : string.Empty;
+            string name = item.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() ?? string.Empty : string.Empty;
+            string email = item.TryGetProperty("email", out var e) && e.ValueKind == JsonValueKind.String ? e.GetString() ?? string.Empty : string.Empty;
             if (!string.IsNullOrWhiteSpace(email) || !string.IsNullOrWhiteSpace(name))
                 list.Add(new EmailAddress(name.Trim(), email.Trim()));
         }
         return list;
     }
 
-    private static JsonArray ToJmapAddresses(IReadOnlyList<EmailAddress> addrs)
+    static JsonArray ToJmapAddresses(IReadOnlyList<EmailAddress> addrs)
     {
         var arr = new JsonArray();
         foreach (var a in addrs)

@@ -1,5 +1,4 @@
 using System.Net;
-using System.Net.Http.Json;
 using System.Text.Json;
 using Mailien.Domain;
 using Mailien.Domain.Contracts;
@@ -18,9 +17,9 @@ public sealed record CloudSyncOptions(
 
 public sealed class CloudSyncClient : ICloudSyncClient
 {
-    private readonly HttpClient _http;
-    private readonly CloudSyncOptions _options;
-    private readonly string _syncPath;
+    readonly HttpClient http;
+    readonly CloudSyncOptions options;
+    readonly string syncPath;
 
     public CloudSyncClient(HttpClient httpClient, CloudSyncOptions options, string syncPath = "/v1/sync")
     {
@@ -33,9 +32,9 @@ public sealed class CloudSyncClient : ICloudSyncClient
         if (options.KdfSalt.Length != CloudCrypto.SaltBytes)
             throw new ArgumentException($"KdfSalt must be {CloudCrypto.SaltBytes} bytes.", nameof(options));
 
-        _http = httpClient;
-        _options = options;
-        _syncPath = string.IsNullOrWhiteSpace(syncPath) ? "/v1/sync" : syncPath.TrimEnd('/');
+        http = httpClient;
+        this.options = options;
+        this.syncPath = string.IsNullOrWhiteSpace(syncPath) ? "/v1/sync" : syncPath.TrimEnd('/');
     }
 
     public async Task<CloudSyncResult> PullAsync(
@@ -46,15 +45,15 @@ public sealed class CloudSyncClient : ICloudSyncClient
         if (sinceSeq < 0)
             throw new ArgumentOutOfRangeException(nameof(sinceSeq), "sinceSeq must be non-negative.");
 
-        var url = $"{_syncPath}?since_seq={sinceSeq}&include_snapshot={(includeSnapshot ? "true" : "false")}";
-        using var response = await _http.GetAsync(url, ct).ConfigureAwait(false);
+        string url = $"{syncPath}?since_seq={sinceSeq}&include_snapshot={(includeSnapshot ? "true" : "false")}";
+        using var response = await http.GetAsync(url, ct).ConfigureAwait(false);
         if (!response.IsSuccessStatusCode)
         {
-            var err = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            return new CloudSyncResult(false, false, 0, false, null, $"GET {_syncPath} failed ({(int)response.StatusCode}): {err}");
+            string err = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            return new CloudSyncResult(false, false, 0, false, null, $"GET {syncPath} failed ({(int)response.StatusCode}): {err}");
         }
 
-        var body = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+        byte[] body = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
         var wire = JsonSerializer.Deserialize(body, CryptoJsonContext.Default.GetSyncWireResponse);
         if (wire is null)
             return new CloudSyncResult(false, false, 0, false, null, "Invalid JSON response from sync server.");
@@ -85,55 +84,52 @@ public sealed class CloudSyncClient : ICloudSyncClient
         var working = snapshot with
         {
             Preferences = SyncableStateSnapshot.FilterSafePreferences(snapshot.Preferences),
-            ScamBlockedEntries = snapshot.ScamBlockedEntries.Select(b => b with { RemoteRuleId = null }).ToArray()
+            ScamBlockedEntries = [.. snapshot.ScamBlockedEntries.Select(b => b with { RemoteRuleId = null })]
         };
 
-        var currentBaseSeq = baseSeq;
-        var currentKind = (forceSnapshot || baseSeq == 0) ? "snapshot" : "delta";
-        var maxAttempts = Math.Max(0, _options.MaxConflictRetries) + 1;
+        long currentBaseSeq = baseSeq;
+        string currentKind = (forceSnapshot || baseSeq == 0) ? "snapshot" : "delta";
+        int maxAttempts = Math.Max(0, options.MaxConflictRetries) + 1;
 
-        for (var attempt = 0; attempt < maxAttempts; attempt++)
+        for (int attempt = 0; attempt < maxAttempts; attempt++)
         {
             var (nonce, ctBytes) = CloudCrypto.EncryptSyncPayload(
-                _options.MasterKey,
+                options.MasterKey,
                 working,
-                _options.UserId,
-                _options.SchemaVersion,
-                _options.KeyVersion,
+                options.UserId,
+                options.SchemaVersion,
+                options.KeyVersion,
                 currentKind);
 
             var reqDto = new PushSyncWireRequest(
                 currentKind,
                 currentBaseSeq,
-                _options.SchemaVersion,
-                _options.KeyVersion,
-                Convert.ToBase64String(_options.KdfSalt),
+                options.SchemaVersion,
+                options.KeyVersion,
+                Convert.ToBase64String(options.KdfSalt),
                 CloudCrypto.SyncAlgorithm,
                 Convert.ToBase64String(nonce),
                 Convert.ToBase64String(ctBytes),
-                _options.DeviceId.ToString());
+                options.DeviceId.ToString());
 
             using var content = JsonContent.Create(reqDto, CryptoJsonContext.Default.PushSyncWireRequest);
-            using var response = await _http.PostAsync(_syncPath, content, ct).ConfigureAwait(false);
+            using var response = await http.PostAsync(syncPath, content, ct).ConfigureAwait(false);
 
             if (response.IsSuccessStatusCode)
             {
-                var okBytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+                byte[] okBytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
                 var okDto = JsonSerializer.Deserialize(okBytes, CryptoJsonContext.Default.PushSyncWireResponse);
                 if (okDto is null)
                     return new CloudSyncResult(false, false, currentBaseSeq, false, null, "Invalid JSON response from sync push.");
 
-                if (okDto.NeedsCompaction && currentKind == "delta")
-                {
-                    return await PushAsync(working, okDto.NewSeq, forceSnapshot: true, ct).ConfigureAwait(false);
-                }
-
-                return new CloudSyncResult(true, false, okDto.NewSeq, okDto.NeedsCompaction, working);
+                return okDto.NeedsCompaction && currentKind == "delta"
+                    ? await PushAsync(working, okDto.NewSeq, forceSnapshot: true, ct).ConfigureAwait(false)
+                    : new CloudSyncResult(true, false, okDto.NewSeq, okDto.NeedsCompaction, working);
             }
 
             if (response.StatusCode == HttpStatusCode.Conflict)
             {
-                var conflictBytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
+                byte[] conflictBytes = await response.Content.ReadAsByteArrayAsync(ct).ConfigureAwait(false);
                 var conflictDto = JsonSerializer.Deserialize(conflictBytes, CryptoJsonContext.Default.SyncConflictWireResponse);
                 if (conflictDto is null)
                     return new CloudSyncResult(false, true, currentBaseSeq, false, working, "Invalid 409 conflict payload.");
@@ -151,8 +147,8 @@ public sealed class CloudSyncClient : ICloudSyncClient
                 continue;
             }
 
-            var err = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-            return new CloudSyncResult(false, false, currentBaseSeq, false, null, $"POST {_syncPath} failed ({(int)response.StatusCode}): {err}");
+            string err = await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+            return new CloudSyncResult(false, false, currentBaseSeq, false, null, $"POST {syncPath} failed ({(int)response.StatusCode}): {err}");
         }
 
         return new CloudSyncResult(false, true, currentBaseSeq, false, working, "Sync conflict retry limit exceeded.");
@@ -160,11 +156,11 @@ public sealed class CloudSyncClient : ICloudSyncClient
 
     public async Task DeleteVaultAsync(CancellationToken ct = default)
     {
-        using var response = await _http.DeleteAsync(_syncPath, ct).ConfigureAwait(false);
-        response.EnsureSuccessStatusCode();
+        using var response = await http.DeleteAsync(syncPath, ct).ConfigureAwait(false);
+        _ = response.EnsureSuccessStatusCode();
     }
 
-    private SyncableStateSnapshot? DecryptAndMerge(
+    SyncableStateSnapshot? DecryptAndMerge(
         SyncSnapshotWireDto? snapshotDto,
         IReadOnlyList<SyncDeltaWireDto>? deltas,
         SyncableStateSnapshot? initial)
@@ -173,17 +169,17 @@ public sealed class CloudSyncClient : ICloudSyncClient
 
         if (snapshotDto is not null)
         {
-            var nonce = Convert.FromBase64String(snapshotDto.NonceB64);
-            var ciphertext = Convert.FromBase64String(snapshotDto.CiphertextB64);
+            byte[] nonce = Convert.FromBase64String(snapshotDto.NonceB64);
+            byte[] ciphertext = Convert.FromBase64String(snapshotDto.CiphertextB64);
             var decSnap = CloudCrypto.DecryptSyncPayload(
-                _options.MasterKey,
+                options.MasterKey,
                 nonce,
                 ciphertext,
-                _options.UserId,
+                options.UserId,
                 snapshotDto.SchemaVersion,
                 snapshotDto.KeyVersion,
                 "snapshot",
-                _options.MaxDecompressedBytes);
+                options.MaxDecompressedBytes);
             merged = merged is null ? decSnap : CloudSyncMerger.Merge(merged, decSnap);
         }
 
@@ -191,17 +187,17 @@ public sealed class CloudSyncClient : ICloudSyncClient
         {
             foreach (var delta in deltas.OrderBy(d => d.Seq))
             {
-                var nonce = Convert.FromBase64String(delta.NonceB64);
-                var ciphertext = Convert.FromBase64String(delta.CiphertextB64);
+                byte[] nonce = Convert.FromBase64String(delta.NonceB64);
+                byte[] ciphertext = Convert.FromBase64String(delta.CiphertextB64);
                 var decDelta = CloudCrypto.DecryptSyncPayload(
-                    _options.MasterKey,
+                    options.MasterKey,
                     nonce,
                     ciphertext,
-                    _options.UserId,
+                    options.UserId,
                     delta.SchemaVersion,
                     delta.KeyVersion,
                     "delta",
-                    _options.MaxDecompressedBytes);
+                    options.MaxDecompressedBytes);
                 merged = merged is null ? decDelta : CloudSyncMerger.Merge(merged, decDelta);
             }
         }

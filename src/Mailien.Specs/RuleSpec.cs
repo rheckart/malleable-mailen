@@ -35,5 +35,5 @@ public sealed class RuleConditionSpec
 public sealed class RuleActionSpec
 {
     public string Type { get; set; } = string.Empty;
-    public Dictionary<string, object?> Params { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, object?> Params { get; set; } = [with(StringComparer.Ordinal)];
 }

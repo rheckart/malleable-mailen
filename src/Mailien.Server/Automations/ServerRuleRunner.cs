@@ -26,28 +26,20 @@ public sealed record ServerEvaluationResult(
     IReadOnlyList<string> SkippedRuleIds,
     double ElapsedMs);
 
-public sealed class ServerRuleRunner
+public sealed class ServerRuleRunner(
+    RoslynScriptCompiler? compiler = null,
+    int maxTicks = ServerRuleRunner.DefaultMaxTicks,
+    TimeSpan? timeout = null,
+    long maxAllocatedBytes = ServerRuleRunner.DefaultMaxAllocatedBytes)
 {
     public const int DefaultMaxTicks = ScriptBudget.DefaultMaxTicks;
     public const long DefaultMaxAllocatedBytes = ScriptBudget.DefaultMaxAllocatedBytes;
     public static readonly TimeSpan DefaultTimeout = ScriptBudget.DefaultTimeout;
 
-    private readonly RoslynScriptCompiler _compiler;
-    private readonly int _maxTicks;
-    private readonly TimeSpan _timeout;
-    private readonly long _maxAllocatedBytes;
-
-    public ServerRuleRunner(
-        RoslynScriptCompiler? compiler = null,
-        int maxTicks = DefaultMaxTicks,
-        TimeSpan? timeout = null,
-        long maxAllocatedBytes = DefaultMaxAllocatedBytes)
-    {
-        _compiler = compiler ?? new RoslynScriptCompiler();
-        _maxTicks = maxTicks;
-        _timeout = timeout ?? DefaultTimeout;
-        _maxAllocatedBytes = maxAllocatedBytes;
-    }
+    readonly RoslynScriptCompiler compiler = compiler ?? new RoslynScriptCompiler();
+    readonly int maxTicks = maxTicks;
+    readonly TimeSpan timeout = timeout ?? DefaultTimeout;
+    readonly long maxAllocatedBytes = maxAllocatedBytes;
 
     public static bool IsServerTarget(string? runOn) =>
         string.Equals(runOn, "server", StringComparison.OrdinalIgnoreCase) ||
@@ -81,7 +73,7 @@ public sealed class ServerRuleRunner
                 CompiledScript<IMailienCompiledRule>? compiled = null;
                 if (!string.IsNullOrWhiteSpace(rule.Script))
                 {
-                    var res = _compiler.CompileRule(rule.Script);
+                    var res = this.compiler.CompileRule(rule.Script);
                     if (!res.Success)
                     {
                         runtimeErrors.AddRange(res.Diagnostics.Select(d => d with { Message = $"[rule:{rule.Id}] {d.Message}" }));
@@ -100,7 +92,7 @@ public sealed class ServerRuleRunner
                 CompiledScript<IMailienCompiledExtractor>? compiled = null;
                 if (!string.IsNullOrWhiteSpace(lens.ExtractorScript))
                 {
-                    var res = _compiler.CompileExtractor(lens.ExtractorScript);
+                    var res = this.compiler.CompileExtractor(lens.ExtractorScript);
                     if (!res.Success)
                     {
                         runtimeErrors.AddRange(res.Diagnostics.Select(d => d with { Message = $"[lens:{lens.Id}] {d.Message}" }));
@@ -121,7 +113,7 @@ public sealed class ServerRuleRunner
 
                 foreach (var (rule, compiled) in compiledRules)
                 {
-                    var matched = true;
+                    bool matched = true;
                     if (rule.When is not null)
                     {
                         matched = DeclarativeRuleEvaluator.EvaluateCondition(
@@ -144,7 +136,7 @@ public sealed class ServerRuleRunner
 
                         try
                         {
-                            var budget = new ScriptBudget(_maxTicks, _timeout, _maxAllocatedBytes);
+                            var budget = new ScriptBudget(this.maxTicks, this.timeout, this.maxAllocatedBytes);
                             matched = compiled.Instance.Execute(ctx, budget);
                             if (ctx.Actions.HasActions)
                                 scriptActions = ctx.Actions.Actions;
@@ -199,7 +191,7 @@ public sealed class ServerRuleRunner
                         };
                         try
                         {
-                            var budget = new ScriptBudget(_maxTicks, _timeout, _maxAllocatedBytes);
+                            var budget = new ScriptBudget(this.maxTicks, this.timeout, this.maxAllocatedBytes);
                             foreach (var kv in compiled.Instance.Execute(ctx, budget))
                                 extracted[kv.Key] = kv.Value;
                         }

@@ -5,7 +5,7 @@ using Mailien.Domain;
 
 namespace Mailien.Mcp;
 
-internal static class JsonRpcHelpers
+static class JsonRpcHelpers
 {
     public const string DefaultProtocolVersion = "2025-03-26";
 
@@ -61,7 +61,7 @@ internal static class JsonRpcHelpers
         if (enumValues.Length > 0)
         {
             var arr = new JsonArray();
-            foreach (var v in enumValues)
+            foreach (string v in enumValues)
                 arr.Add(v);
             o["enum"] = arr;
         }
@@ -117,7 +117,7 @@ internal static class JsonRpcHelpers
         if (required.Length > 0)
         {
             var reqArr = new JsonArray();
-            foreach (var r in required)
+            foreach (string r in required)
                 reqArr.Add(r);
             schema["required"] = reqArr;
         }
@@ -141,9 +141,7 @@ internal static class JsonRpcHelpers
     {
         if (!args.TryGetPropertyValue(key, out var node) || node is null)
             return fallback;
-        if (node is JsonValue val && val.TryGetValue<string>(out var s))
-            return s;
-        return fallback;
+        return node is JsonValue val && val.TryGetValue<string>(out string? s) ? s : fallback;
     }
 
     public static bool GetBool(JsonObject args, string key, bool fallback = false)
@@ -152,9 +150,9 @@ internal static class JsonRpcHelpers
             return fallback;
         if (node is JsonValue val)
         {
-            if (val.TryGetValue<bool>(out var b))
+            if (val.TryGetValue<bool>(out bool b))
                 return b;
-            if (val.TryGetValue<string>(out var s) && bool.TryParse(s, out var parsed))
+            if (val.TryGetValue<string>(out string? s) && bool.TryParse(s, out bool parsed))
                 return parsed;
         }
         return fallback;
@@ -166,13 +164,13 @@ internal static class JsonRpcHelpers
             return fallback;
         if (node is JsonValue val)
         {
-            if (val.TryGetValue<int>(out var i))
+            if (val.TryGetValue<int>(out int i))
                 return i;
-            if (val.TryGetValue<long>(out var l))
+            if (val.TryGetValue<long>(out long l))
                 return (int)Math.Clamp(l, int.MinValue, int.MaxValue);
-            if (val.TryGetValue<double>(out var d))
+            if (val.TryGetValue<double>(out double d))
                 return (int)Math.Clamp(d, int.MinValue, int.MaxValue);
-            if (val.TryGetValue<string>(out var s) && int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+            if (val.TryGetValue<string>(out string? s) && int.TryParse(s, NumberStyles.Integer, CultureInfo.InvariantCulture, out int parsed))
                 return parsed;
         }
         return fallback;
@@ -184,9 +182,9 @@ internal static class JsonRpcHelpers
         if (!args.TryGetPropertyValue(key, out var node) || node is null)
             return result;
 
-        if (node is JsonValue val && val.TryGetValue<string>(out var single))
+        if (node is JsonValue val && val.TryGetValue<string>(out string? single))
         {
-            var trimmed = single.Trim();
+            string trimmed = single.Trim();
             if (!string.IsNullOrEmpty(trimmed))
                 result.Add(trimmed);
             return result;
@@ -196,9 +194,9 @@ internal static class JsonRpcHelpers
         {
             foreach (var item in arr)
             {
-                if (item is JsonValue iv && iv.TryGetValue<string>(out var s))
+                if (item is JsonValue iv && iv.TryGetValue<string>(out string? s))
                 {
-                    var trimmed = s.Trim();
+                    string trimmed = s.Trim();
                     if (!string.IsNullOrEmpty(trimmed) && !result.Contains(trimmed, StringComparer.Ordinal))
                         result.Add(trimmed);
                 }
@@ -210,7 +208,7 @@ internal static class JsonRpcHelpers
     public static List<string> CollectThreadIds(JsonObject args)
     {
         var ids = GetStringList(args, "thread_ids");
-        var single = GetString(args, "thread_id").Trim();
+        string single = GetString(args, "thread_id").Trim();
         if (!string.IsNullOrEmpty(single) && !ids.Contains(single, StringComparer.Ordinal))
             ids.Insert(0, single);
         return ids;
@@ -222,7 +220,7 @@ internal static class JsonRpcHelpers
         if (!args.TryGetPropertyValue(key, out var node) || node is null)
             return list;
 
-        if (node is JsonValue val && val.TryGetValue<string>(out var raw))
+        if (node is JsonValue val && val.TryGetValue<string>(out string? raw))
         {
             list.AddRange(ParseAddressListString(raw));
             return list;
@@ -232,14 +230,14 @@ internal static class JsonRpcHelpers
         {
             foreach (var item in arr)
             {
-                if (item is JsonValue iv && iv.TryGetValue<string>(out var s))
+                if (item is JsonValue iv && iv.TryGetValue<string>(out string? s))
                 {
                     list.AddRange(ParseAddressListString(s));
                 }
                 else if (item is JsonObject obj)
                 {
-                    var email = GetString(obj, "email").Trim();
-                    var name = GetString(obj, "name").Trim();
+                    string email = GetString(obj, "email").Trim();
+                    string name = GetString(obj, "name").Trim();
                     if (!string.IsNullOrEmpty(email))
                         list.Add(new EmailAddress(name, email));
                 }
@@ -255,18 +253,18 @@ internal static class JsonRpcHelpers
             return list;
 
         var parts = SplitOutsideQuotes(raw, ',');
-        foreach (var part in parts)
+        foreach (string part in parts)
         {
-            var trimmed = part.Trim();
+            string trimmed = part.Trim();
             if (string.IsNullOrEmpty(trimmed))
                 continue;
 
-            var lt = trimmed.IndexOf('<');
-            var gt = trimmed.LastIndexOf('>');
+            int lt = trimmed.IndexOf('<');
+            int gt = trimmed.LastIndexOf('>');
             if (lt >= 0 && gt > lt)
             {
-                var name = trimmed[..lt].Trim().Trim('"');
-                var email = trimmed[(lt + 1)..gt].Trim();
+                string name = trimmed[..lt].Trim().Trim('"');
+                string email = trimmed[(lt + 1)..gt].Trim();
                 if (!string.IsNullOrEmpty(email))
                     list.Add(new EmailAddress(name, email));
             }
@@ -278,16 +276,18 @@ internal static class JsonRpcHelpers
         return list;
     }
 
-    private static List<string> SplitOutsideQuotes(string input, char delimiter)
+    static List<string> SplitOutsideQuotes(string input, char delimiter)
     {
         var result = new List<string>();
-        var start = 0;
-        var inQuotes = false;
+        int start = 0;
+        bool inQuotes = false;
         for (int i = 0; i < input.Length; i++)
         {
-            var ch = input[i];
+            char ch = input[i];
             if (ch == '"' && (i == 0 || input[i - 1] != '\\'))
+            {
                 inQuotes = !inQuotes;
+            }
             else if (ch == delimiter && !inQuotes)
             {
                 result.Add(input[start..i]);
@@ -300,7 +300,7 @@ internal static class JsonRpcHelpers
 
     public static DateTimeOffset? ParseIsoDate(string raw, bool endOfDayIfDateOnly)
     {
-        var s = raw.Trim();
+        string s = raw.Trim();
         if (string.IsNullOrEmpty(s))
             return null;
 
@@ -312,15 +312,14 @@ internal static class JsonRpcHelpers
             return new DateTimeOffset(dt, TimeSpan.Zero);
         }
 
-        if (DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dto))
-            return dto;
-
-        return null;
+        return DateTimeOffset.TryParse(s, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var dto)
+            ? dto
+            : null;
     }
 
     public static DateTimeOffset? CombineDateAndTime(string dateRaw, string timeRaw, bool allDay, DateTimeOffset? fallback = null)
     {
-        var d = dateRaw.Trim();
+        string d = dateRaw.Trim();
         if (string.IsNullOrEmpty(d))
             return fallback;
 
@@ -330,18 +329,15 @@ internal static class JsonRpcHelpers
         if (allDay || string.IsNullOrWhiteSpace(timeRaw))
             return new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc), TimeSpan.Zero);
 
-        if (TimeOnly.TryParseExact(timeRaw.Trim(), ["HH:mm", "H:mm", "HH:mm:ss"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var time))
-            return new DateTimeOffset(date.ToDateTime(time, DateTimeKind.Utc), TimeSpan.Zero);
-
-        return new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc), TimeSpan.Zero);
+        return TimeOnly.TryParseExact(timeRaw.Trim(), ["HH:mm", "H:mm", "HH:mm:ss"], CultureInfo.InvariantCulture, DateTimeStyles.None, out var time)
+            ? new DateTimeOffset(date.ToDateTime(time, DateTimeKind.Utc), TimeSpan.Zero)
+            : new DateTimeOffset(date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc), TimeSpan.Zero);
     }
 
     public static string ExtractDomain(string email)
     {
-        var at = email.LastIndexOf('@');
-        if (at < 0 || at >= email.Length - 1)
-            return string.Empty;
-        return email[(at + 1)..].Trim().TrimEnd('>').ToLowerInvariant();
+        int at = email.LastIndexOf('@');
+        return at < 0 || at >= email.Length - 1 ? string.Empty : email[(at + 1)..].Trim().TrimEnd('>').ToLowerInvariant();
     }
 
     public static string Truncate(string text, int maxChars, out bool truncated)
@@ -357,8 +353,8 @@ internal static class JsonRpcHelpers
 
     public static string QuotePlainReply(MessageRecord msg)
     {
-        var lines = msg.BodyText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
-        var quoted = string.Join('\n', lines.Select(l => "> " + l));
+        string[] lines = msg.BodyText.Replace("\r\n", "\n").Replace('\r', '\n').Split('\n');
+        string quoted = string.Join('\n', lines.Select(l => "> " + l));
         return $"\n\nOn {msg.Date:R}, {msg.From.Formatted} wrote:\n{quoted}";
     }
 
@@ -380,7 +376,7 @@ internal static class JsonRpcHelpers
     public static JsonArray StringListToJson(IEnumerable<string> list)
     {
         var arr = new JsonArray();
-        foreach (var s in list)
+        foreach (string s in list)
             arr.Add(s);
         return arr;
     }
@@ -449,8 +445,8 @@ internal static class JsonRpcHelpers
             ["local_scam_score"] = msg.LocalScamScore
         };
 
-        var fmt = format.Trim().ToLowerInvariant();
-        var body = Truncate(msg.BodyText, maxBodyChars, out var truncated);
+        string fmt = format.Trim().ToLowerInvariant();
+        string body = Truncate(msg.BodyText, maxBodyChars, out bool truncated);
         if (fmt == "html")
         {
             o["body_html"] = $"<pre>{System.Net.WebUtility.HtmlEncode(body)}</pre>";
@@ -594,7 +590,7 @@ internal static class JsonRpcHelpers
 
     public static JsonObject AnnotationToJson(AnnotationRecord a)
     {
-        JsonNode? parsed = null;
+        JsonNode? parsed;
         try
         {
             parsed = JsonNode.Parse(a.JsonPayload);

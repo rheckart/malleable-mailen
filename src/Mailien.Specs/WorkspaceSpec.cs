@@ -10,7 +10,7 @@ public sealed class WorkspaceSpec
     public List<RuleSpec> Rules { get; set; } = [];
     public List<LensSpec> Lenses { get; set; } = [];
     public List<McpExportSpec> McpExports { get; set; } = [];
-    public Dictionary<string, List<ContextMenuItemSpec>> ContextMenus { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, List<ContextMenuItemSpec>> ContextMenus { get; set; } = [with(StringComparer.Ordinal)];
     public List<string> DeclaredCapabilities { get; set; } = [];
 }
 
@@ -30,5 +30,5 @@ public sealed class ThemeSpec
     public string? Accent { get; set; }
     public string Density { get; set; } = "comfortable";
     public double FontScale { get; set; } = 1.0;
-    public Dictionary<string, string> Tokens { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, string> Tokens { get; set; } = [with(StringComparer.Ordinal)];
 }

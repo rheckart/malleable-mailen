@@ -6,23 +6,18 @@ namespace Mailien.Scripting;
 
 public sealed record ScriptDiagnostic(string Code, string Message, int Line = 0, int Column = 0);
 
-internal sealed class SandboxSyntaxWalker : CSharpSyntaxWalker
+sealed class SandboxSyntaxWalker(int lineOffset = 0) : CSharpSyntaxWalker
 {
-    private readonly List<ScriptDiagnostic> _diagnostics = [];
-    private readonly int _lineOffset;
+    readonly List<ScriptDiagnostic> diagnostics = [];
+    readonly int lineOffset = lineOffset;
 
-    public IReadOnlyList<ScriptDiagnostic> Diagnostics => _diagnostics;
+    public IReadOnlyList<ScriptDiagnostic> Diagnostics => diagnostics;
 
-    public SandboxSyntaxWalker(int lineOffset = 0)
-    {
-        _lineOffset = lineOffset;
-    }
-
-    private void Reject(SyntaxNode node, string message)
+    void Reject(SyntaxNode node, string message)
     {
         var span = node.GetLocation().GetLineSpan().StartLinePosition;
-        var line = Math.Max(1, span.Line + 1 - _lineOffset);
-        _diagnostics.Add(new("MLNSEC001", message, line, span.Character + 1));
+        int line = Math.Max(1, span.Line + 1 - this.lineOffset);
+        diagnostics.Add(new("MLNSEC001", message, line, span.Character + 1));
     }
 
     public override void VisitUnsafeStatement(UnsafeStatementSyntax node)

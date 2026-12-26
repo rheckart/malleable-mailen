@@ -102,7 +102,7 @@ public sealed class CalendarViewHelperTests
         Assert.False(grouped.ContainsKey(new DateOnly(2026, 12, 26)));
         Assert.Equal("ad1", grouped[new DateOnly(2026, 12, 25)][0].Id); // all-day sorted first
 
-        var hours = CalendarViewHelper.ComputeWorkdayHours([early], defaultStartHour: 8, defaultEndHour: 18);
+        int[] hours = CalendarViewHelper.ComputeWorkdayHours([early], defaultStartHour: 8, defaultEndHour: 18);
         Assert.Equal(6, hours[0]);
         Assert.Equal(18, hours[^1]);
     }

@@ -42,5 +42,5 @@ public sealed class CardActionSpec
 {
     public string Label { get; set; } = string.Empty;
     public string Action { get; set; } = string.Empty;
-    public Dictionary<string, object?> Params { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, object?> Params { get; set; } = [with(StringComparer.Ordinal)];
 }

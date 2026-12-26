@@ -22,7 +22,7 @@ public static class SqliteQueryCompiler
         if (parsed.ForceNoMatch)
             where.Add("1 = 0");
 
-        foreach (var scope in parsed.Scopes)
+        foreach (string scope in parsed.Scopes)
         {
             if (scope == "all")
                 continue;
@@ -40,19 +40,19 @@ public static class SqliteQueryCompiler
         if (parsed.Starred is { } starred)
             where.Add(starred ? "t.is_starred = 1" : "t.is_starred = 0");
 
-        foreach (var from in parsed.FromTerms)
+        foreach (string from in parsed.FromTerms)
         {
-            var pat = builder.Add($"%{LocalDbStore.EscapeLikePattern(from.ToLowerInvariant())}%");
+            string pat = builder.Add($"%{LocalDbStore.EscapeLikePattern(from.ToLowerInvariant())}%");
             where.Add($"EXISTS (SELECT 1 FROM messages mf WHERE mf.thread_id = t.id AND (lower(mf.from_email) LIKE {pat} ESCAPE '\\' OR lower(mf.from_name) LIKE {pat} ESCAPE '\\'))");
         }
 
-        foreach (var subj in parsed.SubjectTerms)
+        foreach (string subj in parsed.SubjectTerms)
         {
-            var pat = builder.Add($"%{LocalDbStore.EscapeLikePattern(subj.ToLowerInvariant())}%");
+            string pat = builder.Add($"%{LocalDbStore.EscapeLikePattern(subj.ToLowerInvariant())}%");
             where.Add($"lower(t.subject) LIKE {pat} ESCAPE '\\'");
         }
 
-        foreach (var label in parsed.Labels)
+        foreach (string label in parsed.Labels)
             where.Add($"EXISTS (SELECT 1 FROM json_each(t.labels_json) AS je WHERE lower(je.value) = lower({builder.Add(label)}))");
 
         if (parsed.HasAttachment)
@@ -60,26 +60,26 @@ public static class SqliteQueryCompiler
 
         if (parsed.HasUnsubscribe is { } hasUnsub)
         {
-            var unsubExpr = "EXISTS (SELECT 1 FROM messages mu WHERE mu.thread_id = t.id AND mu.has_list_unsubscribe = 1)";
+            string unsubExpr = "EXISTS (SELECT 1 FROM messages mu WHERE mu.thread_id = t.id AND mu.has_list_unsubscribe = 1)";
             where.Add(hasUnsub ? unsubExpr : $"NOT {unsubExpr}");
         }
 
         if (parsed.HasUserLabels is { } hasUserLabels)
         {
-            var userLabelExpr = BuildUserLabelExistsSql("t.labels_json");
+            string userLabelExpr = BuildUserLabelExistsSql("t.labels_json");
             where.Add(hasUserLabels ? userLabelExpr : $"NOT {userLabelExpr}");
         }
 
         if (parsed.SenderInContacts is { } inContacts)
         {
-            var contactExpr = "EXISTS (SELECT 1 FROM messages mc INNER JOIN contacts c ON EXISTS (SELECT 1 FROM json_each(c.emails_json) AS ce WHERE lower(ce.value) = lower(mc.from_email)) WHERE mc.thread_id = t.id)";
+            string contactExpr = "EXISTS (SELECT 1 FROM messages mc INNER JOIN contacts c ON EXISTS (SELECT 1 FROM json_each(c.emails_json) AS ce WHERE lower(ce.value) = lower(mc.from_email)) WHERE mc.thread_id = t.id)";
             where.Add(inContacts ? contactExpr : $"NOT {contactExpr}");
         }
 
         foreach (var age in parsed.DomainAgeDays)
         {
-            var opSql = OpToSql(age.Op);
-            var pVal = builder.Add(age.Value);
+            string opSql = OpToSql(age.Op);
+            string pVal = builder.Add(age.Value);
             where.Add($"""
                 EXISTS (
                     SELECT 1 FROM messages md
@@ -93,8 +93,8 @@ public static class SqliteQueryCompiler
 
         foreach (var score in parsed.ScamScores)
         {
-            var opSql = OpToSql(score.Op);
-            var pVal = builder.Add(score.Value);
+            string opSql = OpToSql(score.Op);
+            string pVal = builder.Add(score.Value);
             where.Add($"""
                 EXISTS (
                     SELECT 1 FROM messages ms
@@ -104,10 +104,10 @@ public static class SqliteQueryCompiler
                 """);
         }
 
-        foreach (var ns in parsed.HasAnnotationNamespaces)
+        foreach (string ns in parsed.HasAnnotationNamespaces)
         {
             AssertSafeIdentifier(ns, nameof(parsed.HasAnnotationNamespaces));
-            var pNs = builder.Add(ns);
+            string pNs = builder.Add(ns);
             where.Add($"""
                 EXISTS (
                     SELECT 1 FROM annotations a
@@ -124,9 +124,9 @@ public static class SqliteQueryCompiler
         {
             AssertSafeIdentifier(pred.Namespace, nameof(pred.Namespace));
             AssertSafeIdentifier(pred.Field, nameof(pred.Field));
-            var pNs = builder.Add(pred.Namespace);
-            var pPath = builder.Add($"$.{pred.Field}");
-            var expr = BuildAnnotationFieldCondition("a", pPath, pred, builder);
+            string pNs = builder.Add(pred.Namespace);
+            string pPath = builder.Add($"$.{pred.Field}");
+            string expr = BuildAnnotationFieldCondition("a", pPath, pred, builder);
             where.Add($"""
                 EXISTS (
                     SELECT 1 FROM annotations a
@@ -142,12 +142,12 @@ public static class SqliteQueryCompiler
 
         if (parsed.FreeTextTerms.Count > 0)
         {
-            var fts = LocalDbStore.BuildFtsPrefixQuery(string.Join(' ', parsed.FreeTextTerms));
+            string fts = LocalDbStore.BuildFtsPrefixQuery(string.Join(' ', parsed.FreeTextTerms));
             if (fts.Length > 0)
                 where.Add($"t.id IN (SELECT thread_id FROM messages_fts WHERE messages_fts MATCH {builder.Add(fts)})");
         }
 
-        var orderBy = parsed.Sort switch
+        string orderBy = parsed.Sort switch
         {
             QuerySortOrder.DateAsc => "t.last_message_at ASC, t.id ASC",
             _ => "t.last_message_at DESC, t.id ASC"
@@ -159,9 +159,9 @@ public static class SqliteQueryCompiler
             FROM threads t
             """);
         if (where.Count > 0)
-            sb.Append(" WHERE ").Append(string.Join(" AND ", where));
+            _ = sb.Append(" WHERE ").Append(string.Join(" AND ", where));
 
-        sb.Append($" ORDER BY {orderBy} LIMIT {builder.Add(Math.Max(0, limit))} OFFSET {builder.Add(Math.Max(0, offset))};");
+        _ = sb.Append(CultureInfo.InvariantCulture, $" ORDER BY {orderBy} LIMIT {builder.Add(Math.Max(0, limit))} OFFSET {builder.Add(Math.Max(0, offset))};");
         return new CompiledSqlQuery(sb.ToString(), builder.Parameters);
     }
 
@@ -177,7 +177,7 @@ public static class SqliteQueryCompiler
         if (parsed.ForceNoMatch)
             where.Add("1 = 0");
 
-        foreach (var scope in parsed.Scopes)
+        foreach (string scope in parsed.Scopes)
         {
             if (scope == "all")
                 continue;
@@ -195,19 +195,19 @@ public static class SqliteQueryCompiler
         if (parsed.Starred is { } starred)
             where.Add(starred ? "m.is_starred = 1" : "m.is_starred = 0");
 
-        foreach (var from in parsed.FromTerms)
+        foreach (string from in parsed.FromTerms)
         {
-            var pat = builder.Add($"%{LocalDbStore.EscapeLikePattern(from.ToLowerInvariant())}%");
+            string pat = builder.Add($"%{LocalDbStore.EscapeLikePattern(from.ToLowerInvariant())}%");
             where.Add($"(lower(m.from_email) LIKE {pat} ESCAPE '\\' OR lower(m.from_name) LIKE {pat} ESCAPE '\\')");
         }
 
-        foreach (var subj in parsed.SubjectTerms)
+        foreach (string subj in parsed.SubjectTerms)
         {
-            var pat = builder.Add($"%{LocalDbStore.EscapeLikePattern(subj.ToLowerInvariant())}%");
+            string pat = builder.Add($"%{LocalDbStore.EscapeLikePattern(subj.ToLowerInvariant())}%");
             where.Add($"lower(m.subject) LIKE {pat} ESCAPE '\\'");
         }
 
-        foreach (var label in parsed.Labels)
+        foreach (string label in parsed.Labels)
             where.Add($"EXISTS (SELECT 1 FROM json_each(m.labels_json) AS je WHERE lower(je.value) = lower({builder.Add(label)}))");
 
         if (parsed.HasAttachment)
@@ -218,20 +218,20 @@ public static class SqliteQueryCompiler
 
         if (parsed.HasUserLabels is { } hasUserLabels)
         {
-            var userLabelExpr = BuildUserLabelExistsSql("m.labels_json");
+            string userLabelExpr = BuildUserLabelExistsSql("m.labels_json");
             where.Add(hasUserLabels ? userLabelExpr : $"NOT {userLabelExpr}");
         }
 
         if (parsed.SenderInContacts is { } inContacts)
         {
-            var contactExpr = "EXISTS (SELECT 1 FROM contacts c INNER JOIN json_each(c.emails_json) AS ce WHERE lower(ce.value) = lower(m.from_email))";
+            string contactExpr = "EXISTS (SELECT 1 FROM contacts c INNER JOIN json_each(c.emails_json) AS ce WHERE lower(ce.value) = lower(m.from_email))";
             where.Add(inContacts ? contactExpr : $"NOT {contactExpr}");
         }
 
         foreach (var age in parsed.DomainAgeDays)
         {
-            var opSql = OpToSql(age.Op);
-            var pVal = builder.Add(age.Value);
+            string opSql = OpToSql(age.Op);
+            string pVal = builder.Add(age.Value);
             where.Add($"""
                 EXISTS (
                     SELECT 1 FROM domain_intel di
@@ -244,15 +244,15 @@ public static class SqliteQueryCompiler
 
         foreach (var score in parsed.ScamScores)
         {
-            var opSql = OpToSql(score.Op);
-            var pVal = builder.Add(score.Value);
+            string opSql = OpToSql(score.Op);
+            string pVal = builder.Add(score.Value);
             where.Add($"COALESCE((SELECT sa.local_score FROM scam_assessments sa WHERE sa.message_id = m.id), m.local_scam_score) {opSql} {pVal}");
         }
 
-        foreach (var ns in parsed.HasAnnotationNamespaces)
+        foreach (string ns in parsed.HasAnnotationNamespaces)
         {
             AssertSafeIdentifier(ns, nameof(parsed.HasAnnotationNamespaces));
-            var pNs = builder.Add(ns);
+            string pNs = builder.Add(ns);
             where.Add($"""
                 EXISTS (
                     SELECT 1 FROM annotations a
@@ -266,9 +266,9 @@ public static class SqliteQueryCompiler
         {
             AssertSafeIdentifier(pred.Namespace, nameof(pred.Namespace));
             AssertSafeIdentifier(pred.Field, nameof(pred.Field));
-            var pNs = builder.Add(pred.Namespace);
-            var pPath = builder.Add($"$.{pred.Field}");
-            var expr = BuildAnnotationFieldCondition("a", pPath, pred, builder);
+            string pNs = builder.Add(pred.Namespace);
+            string pPath = builder.Add($"$.{pred.Field}");
+            string expr = BuildAnnotationFieldCondition("a", pPath, pred, builder);
             where.Add($"""
                 EXISTS (
                     SELECT 1 FROM annotations a
@@ -281,12 +281,12 @@ public static class SqliteQueryCompiler
 
         if (parsed.FreeTextTerms.Count > 0)
         {
-            var fts = LocalDbStore.BuildFtsPrefixQuery(string.Join(' ', parsed.FreeTextTerms));
+            string fts = LocalDbStore.BuildFtsPrefixQuery(string.Join(' ', parsed.FreeTextTerms));
             if (fts.Length > 0)
                 where.Add($"m.id IN (SELECT message_id FROM messages_fts WHERE messages_fts MATCH {builder.Add(fts)})");
         }
 
-        var orderBy = parsed.Sort switch
+        string orderBy = parsed.Sort switch
         {
             QuerySortOrder.DateAsc => "m.date_ms ASC, m.id ASC",
             _ => "m.date_ms DESC, m.id ASC"
@@ -300,9 +300,9 @@ public static class SqliteQueryCompiler
             FROM messages m
             """);
         if (where.Count > 0)
-            sb.Append(" WHERE ").Append(string.Join(" AND ", where));
+            _ = sb.Append(" WHERE ").Append(string.Join(" AND ", where));
 
-        sb.Append($" ORDER BY {orderBy} LIMIT {builder.Add(Math.Max(0, limit))} OFFSET {builder.Add(Math.Max(0, offset))};");
+        _ = sb.Append(CultureInfo.InvariantCulture, $" ORDER BY {orderBy} LIMIT {builder.Add(Math.Max(0, limit))} OFFSET {builder.Add(Math.Max(0, offset))};");
         return new CompiledSqlQuery(sb.ToString(), builder.Parameters);
     }
 
@@ -321,32 +321,32 @@ public static class SqliteQueryCompiler
             foreach (var pred in parsed.AnnotationFields)
             {
                 AssertSafeIdentifier(pred.Field, nameof(pred.Field));
-                var pPath = builder.Add($"$.{pred.Field}");
+                string pPath = builder.Add($"$.{pred.Field}");
                 where.Add(BuildAnnotationFieldCondition("a", pPath, pred, builder));
             }
 
-            foreach (var term in parsed.FreeTextTerms)
+            foreach (string term in parsed.FreeTextTerms)
             {
-                var colon = term.IndexOf(':');
+                int colon = term.IndexOf(':');
                 if (colon > 0 && colon < term.Length - 1)
                 {
-                    var field = term[..colon];
+                    string field = term[..colon];
                     if (MailienQueryParser.IsSafeIdentifier(field))
                     {
                         var (op, val) = MailienQueryParser.ParseComparisonOperator(term[(colon + 1)..]);
                         var pred = new AnnotationFieldPredicate(@namespace, field, op, val);
-                        var pPath = builder.Add($"$.{field}");
+                        string pPath = builder.Add($"$.{field}");
                         where.Add(BuildAnnotationFieldCondition("a", pPath, pred, builder));
                         continue;
                     }
                 }
 
-                var pat = builder.Add($"%{LocalDbStore.EscapeLikePattern(term.ToLowerInvariant())}%");
+                string pat = builder.Add($"%{LocalDbStore.EscapeLikePattern(term.ToLowerInvariant())}%");
                 where.Add($"lower(a.json_payload) LIKE {pat} ESCAPE '\\'");
             }
         }
 
-        var sql = $"""
+        string sql = $"""
             SELECT a.entity_type, a.entity_id, a.namespace, a.json_payload, a.updated_at
             FROM annotations a
             WHERE {string.Join(" AND ", where)}
@@ -356,19 +356,19 @@ public static class SqliteQueryCompiler
         return new CompiledSqlQuery(sql, builder.Parameters);
     }
 
-    private static string BuildAnnotationFieldCondition(
+    static string BuildAnnotationFieldCondition(
         string alias,
         string pathParam,
         AnnotationFieldPredicate pred,
         ParamBuilder builder)
     {
-        var opSql = OpToSql(pred.Op);
+        string opSql = OpToSql(pred.Op);
         if (pred.Op is CompareOp.Lt or CompareOp.Lte or CompareOp.Gt or CompareOp.Gte)
         {
-            if (double.TryParse(pred.RawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out var num) &&
+            if (double.TryParse(pred.RawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double num) &&
                 double.IsFinite(num))
             {
-                var pNum = builder.Add(num);
+                string pNum = builder.Add(num);
                 return $"(json_type({alias}.json_payload, {pathParam}) IN ('integer', 'real') AND CAST(json_extract({alias}.json_payload, {pathParam}) AS REAL) {opSql} {pNum})";
             }
             return "1 = 0";
@@ -377,27 +377,27 @@ public static class SqliteQueryCompiler
         if (string.Equals(pred.RawValue, "true", StringComparison.OrdinalIgnoreCase) ||
             string.Equals(pred.RawValue, "false", StringComparison.OrdinalIgnoreCase))
         {
-            var pBool = builder.Add(pred.RawValue.ToLowerInvariant());
+            string pBool = builder.Add(pred.RawValue.ToLowerInvariant());
             return pred.Op == CompareOp.Eq
                 ? $"json_type({alias}.json_payload, {pathParam}) = {pBool}"
                 : $"(json_type({alias}.json_payload, {pathParam}) IS NOT NULL AND json_type({alias}.json_payload, {pathParam}) != {pBool})";
         }
 
-        if (double.TryParse(pred.RawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out var eqNum) &&
+        if (double.TryParse(pred.RawValue, NumberStyles.Float, CultureInfo.InvariantCulture, out double eqNum) &&
             double.IsFinite(eqNum))
         {
-            var pNum = builder.Add(eqNum);
+            string pNum = builder.Add(eqNum);
             return $"(json_type({alias}.json_payload, {pathParam}) IN ('integer', 'real') AND CAST(json_extract({alias}.json_payload, {pathParam}) AS REAL) {opSql} {pNum})";
         }
 
-        var pText = builder.Add(pred.RawValue);
+        string pText = builder.Add(pred.RawValue);
         return $"(json_type({alias}.json_payload, {pathParam}) IS NOT NULL AND lower(CAST(json_extract({alias}.json_payload, {pathParam}) AS TEXT)) {opSql} lower({pText}))";
     }
 
-    private static string BuildUserLabelExistsSql(string labelsJsonColumn) =>
+    static string BuildUserLabelExistsSql(string labelsJsonColumn) =>
         $"EXISTS (SELECT 1 FROM json_each({labelsJsonColumn}) AS je WHERE length(trim(je.value)) > 0 AND lower(trim(je.value)) NOT IN ('inbox','sent','draft','drafts','archive','trash','junk','spam','starred','important','unread','chat','snoozed','scheduled','all','notes','outbox','\\inbox','\\sent','\\draft','\\drafts','\\trash','\\junk','\\spam','\\starred','\\important','\\all','\\flagged') AND lower(trim(je.value)) NOT LIKE 'category\\_%' ESCAPE '\\' AND lower(trim(je.value)) NOT LIKE 'category:%')";
 
-    private static string OpToSql(CompareOp op) => op switch
+    static string OpToSql(CompareOp op) => op switch
     {
         CompareOp.Eq => "=",
         CompareOp.Neq => "!=",
@@ -408,19 +408,19 @@ public static class SqliteQueryCompiler
         _ => throw new ArgumentOutOfRangeException(nameof(op), op, "Unsupported comparison operator.")
     };
 
-    private static void AssertSafeIdentifier(string identifier, string paramName)
+    static void AssertSafeIdentifier(string identifier, string paramName)
     {
         if (!MailienQueryParser.IsSafeIdentifier(identifier))
             throw new ArgumentException($"Invalid identifier '{identifier}'. Only [a-zA-Z0-9_.-] without '..' is permitted.", paramName);
     }
 
-    private sealed class ParamBuilder
+    sealed class ParamBuilder
     {
         public List<(string Name, object Value)> Parameters { get; } = [];
 
         public string Add(object value)
         {
-            var name = $"@p{Parameters.Count}";
+            string name = $"@p{Parameters.Count}";
             Parameters.Add((name, value));
             return name;
         }

@@ -47,7 +47,7 @@
             </div>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Host.State.TogglePackPicker()">Packs</AwAUI.Shadcn.Button>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick='() => Host.State.OpenSettings("spec")'>Spec</AwAUI.Shadcn.Button>
-            <AwAUI.Shadcn.Button Variant="@(_syncErrorCount > 0 ? ButtonVariant.Destructive : ButtonVariant.Outline)" Size="ButtonSize.Sm" Disabled="@_syncing" @onclick="SyncAll">@SyncButtonLabel</AwAUI.Shadcn.Button>
+            <AwAUI.Shadcn.Button Variant="@(syncErrorCount > 0 ? ButtonVariant.Destructive : ButtonVariant.Outline)" Size="ButtonSize.Sm" Disabled="@syncing" @onclick="SyncAll">@SyncButtonLabel</AwAUI.Shadcn.Button>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Default" Size="ButtonSize.Sm" @onclick="() => Host.State.ToggleSculptor()">Sculpt</AwAUI.Shadcn.Button>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick="() => Host.State.ToggleCompose()">Compose</AwAUI.Shadcn.Button>
             <AwAUI.Shadcn.Button Variant="ButtonVariant.Outline" Size="ButtonSize.Sm" @onclick='() => Host.State.OpenSettings("ai")'>Settings</AwAUI.Shadcn.Button>
@@ -55,7 +55,7 @@
         </div>
     </div>
 
-    @if (_syncErrorCount > 0 && !_errorStripDismissed)
+    @if (syncErrorCount > 0 && !errorStripDismissed)
     {
         <div @key='"error-strip"' class="mln-aw-error-strip">
             <text class="mln-aw-error-strip-text">@ErrorStripMessage</text>
@@ -132,9 +132,9 @@
         <LensInspectorDialog @key='"lens-inspector-dialog"' />
     }
 
-    @if (_labelThread is not null)
+    @if (labelThread is not null)
     {
-        <LabelPromptDialog @key='"label-prompt-dialog"' Thread="@_labelThread" OnClose="CloseLabelPrompt" />
+        <LabelPromptDialog @key='"label-prompt-dialog"' Thread="@labelThread" OnClose="CloseLabelPrompt" />
     }
 
     <Toaster @key='"toaster"' Store="@Host.Toasts" Position="ToasterPosition.BottomRight" RichColors="true" CloseButton="true" />

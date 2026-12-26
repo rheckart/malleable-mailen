@@ -23,8 +23,8 @@ public static class Program
             return RunBackgroundModeAsync(options).GetAwaiter().GetResult();
 
         var services = new ServiceCollection();
-        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
-        services.AddStarlingEngine();
+        _ = services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        _ = services.AddStarlingEngine();
         DesktopCoreServices.RegisterCoreServices(services, options);
 
         var provider = services.BuildServiceProvider();
@@ -57,7 +57,7 @@ public static class Program
             _ = desktopBridge.TryConnectAsync();
 
             var host = new MailienAwAuiHost(provider, options);
-            var awArgs = DesktopLaunchOptions.FilterOutMailienFlags(args);
+            string[] awArgs = DesktopLaunchOptions.FilterOutMailienFlags(args);
             using var bgCts = new CancellationTokenSource();
 
             if (!options.Demo && syncEngine is not null)
@@ -76,7 +76,7 @@ public static class Program
                         {
                             if (!await timer.WaitForNextTickAsync(bgToken).ConfigureAwait(false))
                                 break;
-                            await bgSettings.SyncAllAccountsDetailedAsync(bgToken).ConfigureAwait(false);
+                            _ = await bgSettings.SyncAllAccountsDetailedAsync(bgToken).ConfigureAwait(false);
                             bgState.RaiseDataChanged();
                         }
                         catch (OperationCanceledException) when (bgToken.IsCancellationRequested)
@@ -91,7 +91,7 @@ public static class Program
                 }, bgToken);
             }
 
-            DesktopCoreServices.EnsureLinuxDisplayEnvironment();
+            _ = DesktopCoreServices.EnsureLinuxDisplayEnvironment();
 
             try
             {
@@ -122,10 +122,10 @@ public static class Program
         }
     }
 
-    private static async Task<int> RunBackgroundModeAsync(DesktopLaunchOptions options)
+    static async Task<int> RunBackgroundModeAsync(DesktopLaunchOptions options)
     {
         var services = new ServiceCollection();
-        services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
+        _ = services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
         DesktopCoreServices.RegisterCoreServices(services, options);
 
         await using var provider = services.BuildServiceProvider();
@@ -178,7 +178,7 @@ public static class Program
         return 0;
     }
 
-    private static async Task<int> RunMcpModeAsync(DesktopLaunchOptions options)
+    static async Task<int> RunMcpModeAsync(DesktopLaunchOptions options)
     {
         var services = new ServiceCollection();
         DesktopCoreServices.RegisterCoreServices(services, options);

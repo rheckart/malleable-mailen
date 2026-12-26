@@ -8,14 +8,14 @@ namespace Mailien.AI;
 
 public sealed class OpenAiCompatibleChatClient : IChatClient
 {
-    private const int MaxUpstreamBytes = 1 << 20;
+    const int MaxUpstreamBytes = 1 << 20;
 
-    private readonly HttpClient _httpClient;
-    private readonly string _apiKey;
-    private readonly string _model;
-    private readonly string _baseUrl;
-    private readonly bool _selfHosted;
-    private readonly ChatClientMetadata _metadata;
+    readonly HttpClient httpClient;
+    readonly string apiKey;
+    readonly string model;
+    readonly string baseUrl;
+    readonly bool selfHosted;
+    readonly ChatClientMetadata metadata;
 
     public OpenAiCompatibleChatClient(
         HttpClient httpClient,
@@ -24,14 +24,14 @@ public sealed class OpenAiCompatibleChatClient : IChatClient
         string baseUrl,
         bool selfHosted = false)
     {
-        _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _apiKey = apiKey?.Trim() ?? string.Empty;
-        _model = string.IsNullOrWhiteSpace(model) ? "google/gemini-2.5-flash" : model.Trim();
-        _baseUrl = (string.IsNullOrWhiteSpace(baseUrl)
+        this.httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+        this.apiKey = apiKey?.Trim() ?? string.Empty;
+        this.model = string.IsNullOrWhiteSpace(model) ? "google/gemini-2.5-flash" : model.Trim();
+        this.baseUrl = (string.IsNullOrWhiteSpace(baseUrl)
             ? "https://openrouter.ai/api/v1"
             : baseUrl.Trim()).TrimEnd('/');
-        _selfHosted = selfHosted;
-        _metadata = new ChatClientMetadata("openai-compatible", new Uri(_baseUrl), _model);
+        this.selfHosted = selfHosted;
+        metadata = new ChatClientMetadata("openai-compatible", new Uri(this.baseUrl), this.model);
     }
 
     public async Task<ChatResponse> GetResponseAsync(
@@ -39,9 +39,9 @@ public sealed class OpenAiCompatibleChatClient : IChatClient
         ChatOptions? options = null,
         CancellationToken cancellationToken = default)
     {
-        var model = string.IsNullOrWhiteSpace(options?.ModelId) ? _model : options.ModelId!;
-        var endpoint = $"{_baseUrl}/chat/completions";
-        var isOpenRouter = !_selfHosted || _baseUrl.Contains("openrouter.ai", StringComparison.OrdinalIgnoreCase);
+        string model = string.IsNullOrWhiteSpace(options?.ModelId) ? this.model : options.ModelId!;
+        string endpoint = $"{baseUrl}/chat/completions";
+        bool isOpenRouter = !selfHosted || baseUrl.Contains("openrouter.ai", StringComparison.OrdinalIgnoreCase);
 
         var formattedMessages = messages.Select(m => new Dictionary<string, string>
         {
@@ -68,17 +68,17 @@ public sealed class OpenAiCompatibleChatClient : IChatClient
         {
             Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
         };
-        if (!string.IsNullOrEmpty(_apiKey))
-            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+        if (!string.IsNullOrEmpty(apiKey))
+            req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
 
         if (isOpenRouter)
         {
-            req.Headers.TryAddWithoutValidation("HTTP-Referer", "https://mailien.caballus.tech");
-            req.Headers.TryAddWithoutValidation("X-Title", "Mailien");
+            _ = req.Headers.TryAddWithoutValidation("HTTP-Referer", "https://mailien.caballus.tech");
+            _ = req.Headers.TryAddWithoutValidation("X-Title", "Mailien");
         }
 
-        using var resp = await _httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
-        var body = await HttpReadHelper.ReadStringLimitedAsync(resp.Content, MaxUpstreamBytes, cancellationToken);
+        using var resp = await httpClient.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cancellationToken);
+        string body = await HttpReadHelper.ReadStringLimitedAsync(resp.Content, MaxUpstreamBytes, cancellationToken);
         if (!resp.IsSuccessStatusCode)
             throw new HttpRequestException($"OpenAI-compatible upstream returned HTTP {(int)resp.StatusCode}.");
 
@@ -87,7 +87,7 @@ public sealed class OpenAiCompatibleChatClient : IChatClient
         if (!root.TryGetProperty("choices", out var choices) || choices.GetArrayLength() == 0)
             throw new InvalidOperationException("OpenAI-compatible upstream returned empty choices.");
 
-        var outText = choices[0].GetProperty("message").GetProperty("content").GetString() ?? string.Empty;
+        string outText = choices[0].GetProperty("message").GetProperty("content").GetString() ?? string.Empty;
 
         long inTok = 0;
         long outTok = 0;
@@ -121,7 +121,7 @@ public sealed class OpenAiCompatibleChatClient : IChatClient
     }
 
     public object? GetService(Type serviceType, object? serviceKey = null) =>
-        serviceKey is null && serviceType == typeof(ChatClientMetadata) ? _metadata : null;
+        serviceKey is null && serviceType == typeof(ChatClientMetadata) ? metadata : null;
 
     public void Dispose() { }
 }

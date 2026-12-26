@@ -23,21 +23,21 @@ public static partial class MailienQueryParser
         if (string.IsNullOrWhiteSpace(rawQuery))
             return parsed;
 
-        foreach (var token in Tokenize(rawQuery))
+        foreach (string token in Tokenize(rawQuery))
         {
             if (token.Length == 0)
                 continue;
 
-            var colonIdx = token.IndexOf(':');
+            int colonIdx = token.IndexOf(':');
             if (colonIdx <= 0)
             {
                 parsed.FreeTextTerms.Add(token);
                 continue;
             }
 
-            var rawKey = token[..colonIdx];
-            var key = rawKey.ToLowerInvariant();
-            var value = Unquote(token[(colonIdx + 1)..]);
+            string rawKey = token[..colonIdx];
+            string key = rawKey.ToLowerInvariant();
+            string value = Unquote(token[(colonIdx + 1)..]);
 
             if (key == "in")
             {
@@ -48,14 +48,14 @@ public static partial class MailienQueryParser
 
             if (key == "unread")
             {
-                if (TryParseBool(value, out var b)) parsed.Unread = b;
+                if (TryParseBool(value, out bool b)) parsed.Unread = b;
                 else parsed.ForceNoMatch = true;
                 continue;
             }
 
             if (key == "starred")
             {
-                if (TryParseBool(value, out var b)) parsed.Starred = b;
+                if (TryParseBool(value, out bool b)) parsed.Starred = b;
                 else parsed.ForceNoMatch = true;
                 continue;
             }
@@ -81,10 +81,10 @@ public static partial class MailienQueryParser
                 continue;
             }
 
-            if (key == "has" || key == "-has")
+            if (key is "has" or "-has")
             {
-                var negated = key == "-has";
-                var lowerVal = value.ToLowerInvariant();
+                bool negated = key == "-has";
+                string lowerVal = value.ToLowerInvariant();
                 if (lowerVal is "attachment" or "attachments")
                 {
                     if (!negated)
@@ -96,7 +96,7 @@ public static partial class MailienQueryParser
                 }
                 else if (lowerVal.StartsWith("unsubscribe:", StringComparison.Ordinal))
                 {
-                    if (TryParseBool(lowerVal["unsubscribe:".Length..], out var b))
+                    if (TryParseBool(lowerVal["unsubscribe:".Length..], out bool b))
                         parsed.HasUnsubscribe = negated ? !b : b;
                     else
                         parsed.ForceNoMatch = true;
@@ -108,15 +108,15 @@ public static partial class MailienQueryParser
                 else if (lowerVal.StartsWith("userlabels:", StringComparison.Ordinal) ||
                          lowerVal.StartsWith("user_labels:", StringComparison.Ordinal))
                 {
-                    var boolPart = lowerVal.Substring(lowerVal.IndexOf(':') + 1);
-                    if (TryParseBool(boolPart, out var b))
+                    string boolPart = lowerVal[(lowerVal.IndexOf(':') + 1)..];
+                    if (TryParseBool(boolPart, out bool b))
                         parsed.HasUserLabels = negated ? !b : b;
                     else
                         parsed.ForceNoMatch = true;
                 }
                 else if (!negated && lowerVal.StartsWith("annotation.", StringComparison.Ordinal))
                 {
-                    var ns = value["annotation.".Length..];
+                    string ns = value["annotation.".Length..];
                     if (IsSafeIdentifier(ns))
                         parsed.HasAnnotationNamespaces.Add(ns);
                     else
@@ -131,7 +131,7 @@ public static partial class MailienQueryParser
 
             if (key == "sender.in_contacts")
             {
-                if (TryParseBool(value, out var b)) parsed.SenderInContacts = b;
+                if (TryParseBool(value, out bool b)) parsed.SenderInContacts = b;
                 else parsed.ForceNoMatch = true;
                 continue;
             }
@@ -156,7 +156,7 @@ public static partial class MailienQueryParser
 
             if (key == "sort")
             {
-                var lowerVal = value.ToLowerInvariant();
+                string lowerVal = value.ToLowerInvariant();
                 if (lowerVal == "date_asc")
                     parsed.Sort = QuerySortOrder.DateAsc;
                 else if (lowerVal == "date_desc")
@@ -168,16 +168,16 @@ public static partial class MailienQueryParser
 
             if (rawKey.StartsWith("annotation.", StringComparison.OrdinalIgnoreCase))
             {
-                var rest = rawKey["annotation.".Length..];
-                var lastDot = rest.LastIndexOf('.');
+                string rest = rawKey["annotation.".Length..];
+                int lastDot = rest.LastIndexOf('.');
                 if (lastDot <= 0 || lastDot >= rest.Length - 1)
                 {
                     parsed.ForceNoMatch = true;
                     continue;
                 }
 
-                var ns = rest[..lastDot];
-                var field = rest[(lastDot + 1)..];
+                string ns = rest[..lastDot];
+                string field = rest[(lastDot + 1)..];
                 if (!IsSafeIdentifier(ns) || !IsSafeIdentifier(field))
                 {
                     parsed.ForceNoMatch = true;
@@ -213,10 +213,10 @@ public static partial class MailienQueryParser
         return (CompareOp.Eq, raw);
     }
 
-    private static bool TryParseNumericComparison(string raw, out NumericComparison result)
+    static bool TryParseNumericComparison(string raw, out NumericComparison result)
     {
         var (op, numText) = ParseComparisonOperator(raw.Trim());
-        if (double.TryParse(numText, NumberStyles.Float, CultureInfo.InvariantCulture, out var num) &&
+        if (double.TryParse(numText, NumberStyles.Float, CultureInfo.InvariantCulture, out double num) &&
             double.IsFinite(num))
         {
             result = new NumericComparison(op, num);
@@ -226,7 +226,7 @@ public static partial class MailienQueryParser
         return false;
     }
 
-    private static bool TryParseBool(string raw, out bool value)
+    static bool TryParseBool(string raw, out bool value)
     {
         if (string.Equals(raw, "true", StringComparison.OrdinalIgnoreCase) || raw == "1")
         {
@@ -242,28 +242,28 @@ public static partial class MailienQueryParser
         return false;
     }
 
-    private static List<string> Tokenize(string input)
+    static List<string> Tokenize(string input)
     {
         var tokens = new List<string>();
         var current = new StringBuilder();
-        var inQuotes = false;
+        bool inQuotes = false;
 
-        for (var i = 0; i < input.Length; i++)
+        for (int i = 0; i < input.Length; i++)
         {
-            var ch = input[i];
+            char ch = input[i];
             if (ch == '\0')
                 continue;
 
             if (ch == '"')
             {
                 inQuotes = !inQuotes;
-                current.Append(ch);
+                _ = current.Append(ch);
                 continue;
             }
 
             if (ch == '\\' && inQuotes && i + 1 < input.Length && input[i + 1] == '"')
             {
-                current.Append('"');
+                _ = current.Append('"');
                 i++;
                 continue;
             }
@@ -273,12 +273,12 @@ public static partial class MailienQueryParser
                 if (current.Length > 0)
                 {
                     tokens.Add(current.ToString());
-                    current.Clear();
+                    _ = current.Clear();
                 }
                 continue;
             }
 
-            current.Append(ch);
+            _ = current.Append(ch);
         }
 
         if (current.Length > 0)
@@ -287,10 +287,6 @@ public static partial class MailienQueryParser
         return tokens;
     }
 
-    private static string Unquote(string value)
-    {
-        if (value.Length >= 2 && value[0] == '"' && value[^1] == '"')
-            return value[1..^1];
-        return value;
-    }
+    static string Unquote(string value) =>
+        value.Length >= 2 && value[0] == '"' && value[^1] == '"' ? value[1..^1] : value;
 }

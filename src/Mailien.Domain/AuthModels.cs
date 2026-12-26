@@ -15,15 +15,9 @@ public enum StoreErrorKind
     Forbidden
 }
 
-public sealed class StoreException : Exception
+public sealed class StoreException(StoreErrorKind kind, string message, Exception? innerException = null) : Exception(message, innerException)
 {
-    public StoreErrorKind Kind { get; }
-
-    public StoreException(StoreErrorKind kind, string message, Exception? innerException = null)
-        : base(message, innerException)
-    {
-        Kind = kind;
-    }
+    public StoreErrorKind Kind { get; } = kind;
 }
 
 public sealed record UserRecord(

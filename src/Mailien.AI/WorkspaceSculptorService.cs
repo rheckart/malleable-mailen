@@ -27,18 +27,12 @@ public sealed record SculptResult(
     long InputTokens,
     long OutputTokens);
 
-public sealed class WorkspaceSculptorService
+public sealed class WorkspaceSculptorService(IChatClient chatClient, RoslynScriptCompiler? compiler = null)
 {
     public const int DefaultMaxAttempts = 3;
 
-    private readonly IChatClient _chatClient;
-    private readonly RoslynScriptCompiler _compiler;
-
-    public WorkspaceSculptorService(IChatClient chatClient, RoslynScriptCompiler? compiler = null)
-    {
-        _chatClient = chatClient ?? throw new ArgumentNullException(nameof(chatClient));
-        _compiler = compiler ?? new RoslynScriptCompiler();
-    }
+    readonly IChatClient chatClient = chatClient ?? throw new ArgumentNullException(nameof(chatClient));
+    readonly RoslynScriptCompiler compiler = compiler ?? new RoslynScriptCompiler();
 
     public static string BuildSystemPrompt() => $$"""
         You are the Mailien Workspace Sculptor. You edit declarative Mailien WorkspaceSpec YAML files (specVersion: 1).
@@ -85,7 +79,7 @@ public sealed class WorkspaceSculptorService
 
         for (int attempt = 1; attempt <= maxAttempts; attempt++)
         {
-            var response = await _chatClient.GetResponseAsync(
+            var response = await this.chatClient.GetResponseAsync(
                 messages,
                 new ChatOptions { Temperature = 0.1f },
                 cancellationToken);
@@ -94,7 +88,7 @@ public sealed class WorkspaceSculptorService
             totalIn += response.Usage?.InputTokenCount ?? 0;
             totalOut += response.Usage?.OutputTokenCount ?? 0;
 
-            var rawText = response.Text ?? string.Empty;
+            string rawText = response.Text ?? string.Empty;
             messages.Add(new ChatMessage(ChatRole.Assistant, rawText));
 
             string specYaml;
@@ -131,7 +125,7 @@ public sealed class WorkspaceSculptorService
             }
 
             var validation = WorkspaceSpecValidator.Validate(spec);
-            var security = _compiler.AnalyzeWorkspaceSpec(spec);
+            var security = this.compiler.AnalyzeWorkspaceSpec(spec);
 
             var combinedErrors = new List<SculptDiagnostic>();
             combinedErrors.AddRange(validation.Errors.Select(e => new SculptDiagnostic(e.Code, $"{e.Path}: {e.Message}")));
@@ -139,7 +133,7 @@ public sealed class WorkspaceSculptorService
 
             if (combinedErrors.Count == 0)
             {
-                var canonicalYaml = WorkspaceSpecCodec.SerializeYaml(spec);
+                string canonicalYaml = WorkspaceSpecCodec.SerializeYaml(spec);
                 var warnings = validation.Warnings.Select(w => $"{w.Code} ({w.Path}): {w.Message}").ToList();
                 return new SculptResult(
                     Success: true,
@@ -174,57 +168,57 @@ public sealed class WorkspaceSculptorService
             OutputTokens: totalOut);
     }
 
-    private static string BuildInitialUserMessage(SculptRequest request)
+    static string BuildInitialUserMessage(SculptRequest request)
     {
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine("Current spec YAML:");
-        sb.AppendLine(string.IsNullOrWhiteSpace(request.CurrentSpecYaml) ? "(empty)" : request.CurrentSpecYaml);
+        _ = sb.AppendLine("Current spec YAML:");
+        _ = sb.AppendLine(string.IsNullOrWhiteSpace(request.CurrentSpecYaml) ? "(empty)" : request.CurrentSpecYaml);
         if (!string.IsNullOrWhiteSpace(request.ActivePerspectiveId))
         {
-            sb.AppendLine();
-            sb.Append("Currently active perspective id: ").AppendLine(request.ActivePerspectiveId);
+            _ = sb.AppendLine();
+            _ = sb.Append("Currently active perspective id: ").AppendLine(request.ActivePerspectiveId);
         }
         if (request.AvailableLabels is { Count: > 0 })
         {
-            sb.AppendLine();
-            sb.Append("User's existing mailbox labels: ").AppendLine(string.Join(", ", request.AvailableLabels));
+            _ = sb.AppendLine();
+            _ = sb.Append("User's existing mailbox labels: ").AppendLine(string.Join(", ", request.AvailableLabels));
         }
-        sb.AppendLine();
-        sb.Append("User request: ").AppendLine(request.Prompt);
+        _ = sb.AppendLine();
+        _ = sb.Append("User request: ").AppendLine(request.Prompt);
 
         if (request.RoslynDiagnosticsHint is { Count: > 0 })
         {
-            sb.AppendLine();
-            sb.AppendLine("Previous diagnostics to fix:");
-            foreach (var h in request.RoslynDiagnosticsHint)
-                sb.Append("- ").AppendLine(h);
+            _ = sb.AppendLine();
+            _ = sb.AppendLine("Previous diagnostics to fix:");
+            foreach (string h in request.RoslynDiagnosticsHint)
+                _ = sb.Append("- ").AppendLine(h);
         }
         return sb.ToString();
     }
 
-    private static string FormatRepairPrompt(IReadOnlyList<SculptDiagnostic> diagnostics)
+    static string FormatRepairPrompt(IReadOnlyList<SculptDiagnostic> diagnostics)
     {
         var sb = new System.Text.StringBuilder();
-        sb.AppendLine("The proposed spec failed validation or Roslyn sandbox security checks. Fix ALL issues below and return the complete updated JSON {\"spec_yaml\": ..., \"diff_summary\": ...}:");
+        _ = sb.AppendLine("The proposed spec failed validation or Roslyn sandbox security checks. Fix ALL issues below and return the complete updated JSON {\"spec_yaml\": ..., \"diff_summary\": ...}:");
         foreach (var d in diagnostics)
-            sb.Append("- ").Append(d.Code).Append(": ").AppendLine(d.Message);
+            _ = sb.Append("- ").Append(d.Code).Append(": ").AppendLine(d.Message);
         return sb.ToString();
     }
 
-    private static (string SpecYaml, string DiffSummary) ParseSculptPayload(string rawText)
+    static (string SpecYaml, string DiffSummary) ParseSculptPayload(string rawText)
     {
-        var cleaned = JsonExtractionHelper.ExtractJsonObject(rawText);
+        string cleaned = JsonExtractionHelper.ExtractJsonObject(rawText);
         using var doc = JsonDocument.Parse(cleaned);
         var root = doc.RootElement;
 
         if (!root.TryGetProperty("spec_yaml", out var yamlProp) || yamlProp.ValueKind != JsonValueKind.String)
             throw new FormatException("Missing string property 'spec_yaml'.");
 
-        var specYaml = yamlProp.GetString();
+        string? specYaml = yamlProp.GetString();
         if (string.IsNullOrWhiteSpace(specYaml))
             throw new FormatException("'spec_yaml' is empty.");
 
-        var diffSummary = root.TryGetProperty("diff_summary", out var diffProp) && diffProp.ValueKind == JsonValueKind.String
+        string diffSummary = root.TryGetProperty("diff_summary", out var diffProp) && diffProp.ValueKind == JsonValueKind.String
             ? diffProp.GetString()?.Trim() ?? string.Empty
             : string.Empty;
 

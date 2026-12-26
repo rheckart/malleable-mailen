@@ -6,7 +6,7 @@ using Mailien.Domain.Contracts;
 
 namespace Mailien.Providers;
 
-internal static class GoogleOAuthHttpHelper
+static class GoogleOAuthHttpHelper
 {
     public static async Task<HttpResponseMessage> SendWithAuthRetryAsync(
         HttpClient http,
@@ -22,7 +22,7 @@ internal static class GoogleOAuthHttpHelper
         if (resp.StatusCode != HttpStatusCode.Unauthorized)
             return resp;
 
-        var refreshedToken = await TryRefreshAccessTokenAsync(http, secrets, account, ct).ConfigureAwait(false);
+        string? refreshedToken = await TryRefreshAccessTokenAsync(http, secrets, account, ct).ConfigureAwait(false);
         if (string.IsNullOrEmpty(refreshedToken))
             return resp;
 
@@ -32,7 +32,7 @@ internal static class GoogleOAuthHttpHelper
         return await SendHttpAsync(http, retryReq, providerName, ct).ConfigureAwait(false);
     }
 
-    private static async Task<HttpResponseMessage> SendHttpAsync(
+    static async Task<HttpResponseMessage> SendHttpAsync(
         HttpClient http,
         HttpRequestMessage req,
         string providerName,
@@ -52,25 +52,25 @@ internal static class GoogleOAuthHttpHelper
         }
     }
 
-    private static async Task ApplyBearerAsync(
+    static async Task ApplyBearerAsync(
         HttpRequestMessage req,
         ISecretStore secrets,
         AccountRecord account,
         CancellationToken ct)
     {
-        var token = await AccountSecretKeys.GetFirstSecretAsync(
+        string? token = await AccountSecretKeys.GetFirstSecretAsync(
             secrets, ct, AccountSecretKeys.OAuthAccessTokenKeys(account.Id)).ConfigureAwait(false);
         if (!string.IsNullOrEmpty(token))
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
     }
 
-    private static async Task<string?> TryRefreshAccessTokenAsync(
+    static async Task<string?> TryRefreshAccessTokenAsync(
         HttpClient http,
         ISecretStore secrets,
         AccountRecord account,
         CancellationToken ct)
     {
-        var refreshToken = await AccountSecretKeys.GetFirstSecretAsync(
+        string? refreshToken = await AccountSecretKeys.GetFirstSecretAsync(
             secrets, ct, AccountSecretKeys.OAuthRefreshTokenKeys(account.Id)).ConfigureAwait(false);
         if (string.IsNullOrEmpty(refreshToken))
             return null;
@@ -102,10 +102,10 @@ internal static class GoogleOAuthHttpHelper
         if (!refreshed.Ok || string.IsNullOrWhiteSpace(refreshed.AccessToken))
             return null;
 
-        var newAccessToken = refreshed.AccessToken.Trim();
+        string newAccessToken = refreshed.AccessToken.Trim();
         await secrets.SetAsync(AccountSecretKeys.OAuthAccessToken(account.Id), newAccessToken, ct).ConfigureAwait(false);
 
-        var desktopKey = AccountSecretKeys.DesktopOAuthAccessToken(account.Id);
+        string desktopKey = AccountSecretKeys.DesktopOAuthAccessToken(account.Id);
         if (await secrets.GetAsync(desktopKey, ct).ConfigureAwait(false) is not null)
             await secrets.SetAsync(desktopKey, newAccessToken, ct).ConfigureAwait(false);
 

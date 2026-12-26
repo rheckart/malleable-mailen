@@ -18,7 +18,7 @@ public static class WorkspaceSpecComposer
         if (overlaySpecs is null || overlaySpecs.Count == 0)
             return composed;
 
-        var baseSlug = baseSpec.Metadata.Slug?.Trim();
+        string? baseSlug = baseSpec.Metadata.Slug?.Trim();
         var seenRuleIds = new HashSet<string>(
             composed.Rules.Select(r => r.Id).Where(id => !string.IsNullOrWhiteSpace(id)),
             StringComparer.OrdinalIgnoreCase);
@@ -37,7 +37,7 @@ public static class WorkspaceSpecComposer
             if (rawOverlay is null)
                 continue;
 
-            var overlaySlug = rawOverlay.Metadata.Slug?.Trim();
+            string? overlaySlug = rawOverlay.Metadata.Slug?.Trim();
             if (!string.IsNullOrWhiteSpace(baseSlug) &&
                 !string.IsNullOrWhiteSpace(overlaySlug) &&
                 string.Equals(baseSlug, overlaySlug, StringComparison.OrdinalIgnoreCase))
@@ -65,7 +65,7 @@ public static class WorkspaceSpecComposer
                     composed.McpExports.Add(export);
             }
 
-            foreach (var cap in overlay.DeclaredCapabilities)
+            foreach (string cap in overlay.DeclaredCapabilities)
             {
                 if (!string.IsNullOrWhiteSpace(cap) && seenCapabilities.Add(cap))
                     composed.DeclaredCapabilities.Add(cap);

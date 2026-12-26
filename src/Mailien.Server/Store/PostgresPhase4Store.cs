@@ -4,29 +4,23 @@ using NpgsqlTypes;
 
 namespace Mailien.Server.Store;
 
-public sealed class PostgresPhase4Store : IPhase4Store
+public sealed class PostgresPhase4Store(NpgsqlDataSource dataSource) : IPhase4Store
 {
-    private readonly NpgsqlDataSource _dataSource;
-
-    public PostgresPhase4Store(NpgsqlDataSource dataSource)
-    {
-        _dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
-    }
+    readonly NpgsqlDataSource dataSource = dataSource ?? throw new ArgumentNullException(nameof(dataSource));
 
     public async Task<ServerAutomationRecord?> GetServerAutomationAsync(Guid userId, CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand("""
             SELECT user_id, spec_yaml, enabled, updated_at
             FROM server_automations
             WHERE user_id = $1
             """, conn);
-        cmd.Parameters.AddWithValue(userId);
+        _ = cmd.Parameters.AddWithValue(userId);
         await using var r = await cmd.ExecuteReaderAsync(ct);
-        if (!await r.ReadAsync(ct))
-            return null;
-
-        return new ServerAutomationRecord(
+        return !await r.ReadAsync(ct)
+            ? null
+            : new ServerAutomationRecord(
             r.GetGuid(0),
             r.GetString(1),
             r.GetBoolean(2),
@@ -40,7 +34,7 @@ public sealed class PostgresPhase4Store : IPhase4Store
         DateTimeOffset now,
         CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand("""
             INSERT INTO server_automations (user_id, spec_yaml, enabled, updated_at)
             VALUES ($1, $2, $3, $4)
@@ -50,13 +44,13 @@ public sealed class PostgresPhase4Store : IPhase4Store
                 updated_at = EXCLUDED.updated_at
             RETURNING user_id, spec_yaml, enabled, updated_at
             """, conn);
-        cmd.Parameters.AddWithValue(userId);
-        cmd.Parameters.AddWithValue(specYaml);
-        cmd.Parameters.AddWithValue(enabled);
-        cmd.Parameters.AddWithValue(now.UtcDateTime);
+        _ = cmd.Parameters.AddWithValue(userId);
+        _ = cmd.Parameters.AddWithValue(specYaml);
+        _ = cmd.Parameters.AddWithValue(enabled);
+        _ = cmd.Parameters.AddWithValue(now.UtcDateTime);
 
         await using var r = await cmd.ExecuteReaderAsync(ct);
-        await r.ReadAsync(ct);
+        _ = await r.ReadAsync(ct);
         return new ServerAutomationRecord(
             r.GetGuid(0),
             r.GetString(1),
@@ -66,7 +60,7 @@ public sealed class PostgresPhase4Store : IPhase4Store
 
     public async Task<IReadOnlyList<ServerAutomationRecord>> ListEnabledServerAutomationsAsync(CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand("""
             SELECT user_id, spec_yaml, enabled, updated_at
             FROM server_automations
@@ -95,20 +89,20 @@ public sealed class PostgresPhase4Store : IPhase4Store
         DateTimeOffset now,
         CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand("""
             INSERT INTO scheduled_jobs (user_id, kind, status, run_at, payload_json, created_at, updated_at)
             VALUES ($1, $2, 'pending', $3, $4, $5, $5)
             RETURNING id, user_id, kind, status, run_at, payload_json::text, last_error, created_at, updated_at
             """, conn);
-        cmd.Parameters.AddWithValue(userId);
-        cmd.Parameters.AddWithValue(kind);
-        cmd.Parameters.AddWithValue(runAt.UtcDateTime);
-        cmd.Parameters.Add(new NpgsqlParameter { Value = payloadJson, NpgsqlDbType = NpgsqlDbType.Jsonb });
-        cmd.Parameters.AddWithValue(now.UtcDateTime);
+        _ = cmd.Parameters.AddWithValue(userId);
+        _ = cmd.Parameters.AddWithValue(kind);
+        _ = cmd.Parameters.AddWithValue(runAt.UtcDateTime);
+        _ = cmd.Parameters.Add(new NpgsqlParameter { Value = payloadJson, NpgsqlDbType = NpgsqlDbType.Jsonb });
+        _ = cmd.Parameters.AddWithValue(now.UtcDateTime);
 
         await using var r = await cmd.ExecuteReaderAsync(ct);
-        await r.ReadAsync(ct);
+        _ = await r.ReadAsync(ct);
         return ReadJob(r);
     }
 
@@ -117,9 +111,9 @@ public sealed class PostgresPhase4Store : IPhase4Store
         string? status = null,
         CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
-        var hasStatus = !string.IsNullOrWhiteSpace(status);
-        var sql = hasStatus
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
+        bool hasStatus = !string.IsNullOrWhiteSpace(status);
+        string sql = hasStatus
             ? """
               SELECT id, user_id, kind, status, run_at, payload_json::text, last_error, created_at, updated_at
               FROM scheduled_jobs
@@ -134,9 +128,9 @@ public sealed class PostgresPhase4Store : IPhase4Store
               """;
 
         await using var cmd = new NpgsqlCommand(sql, conn);
-        cmd.Parameters.AddWithValue(userId);
+        _ = cmd.Parameters.AddWithValue(userId);
         if (hasStatus)
-            cmd.Parameters.AddWithValue(status!.Trim().ToLowerInvariant());
+            _ = cmd.Parameters.AddWithValue(status!.Trim().ToLowerInvariant());
 
         var list = new List<ScheduledJobRecord>();
         await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -147,13 +141,13 @@ public sealed class PostgresPhase4Store : IPhase4Store
 
     public async Task<ScheduledJobRecord?> GetJobByIdAsync(Guid jobId, CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand("""
             SELECT id, user_id, kind, status, run_at, payload_json::text, last_error, created_at, updated_at
             FROM scheduled_jobs
             WHERE id = $1
             """, conn);
-        cmd.Parameters.AddWithValue(jobId);
+        _ = cmd.Parameters.AddWithValue(jobId);
 
         await using var r = await cmd.ExecuteReaderAsync(ct);
         return await r.ReadAsync(ct) ? ReadJob(r) : null;
@@ -161,14 +155,14 @@ public sealed class PostgresPhase4Store : IPhase4Store
 
     public async Task DeleteJobAsync(Guid jobId, Guid requesterUserId, CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
 
         Guid? owner = null;
         await using (var chk = new NpgsqlCommand("SELECT user_id FROM scheduled_jobs WHERE id = $1 FOR UPDATE", conn, tx))
         {
-            chk.Parameters.AddWithValue(jobId);
-            var obj = await chk.ExecuteScalarAsync(ct);
+            _ = chk.Parameters.AddWithValue(jobId);
+            object? obj = await chk.ExecuteScalarAsync(ct);
             if (obj is Guid g)
                 owner = g;
         }
@@ -180,8 +174,8 @@ public sealed class PostgresPhase4Store : IPhase4Store
 
         await using (var del = new NpgsqlCommand("DELETE FROM scheduled_jobs WHERE id = $1", conn, tx))
         {
-            del.Parameters.AddWithValue(jobId);
-            await del.ExecuteNonQueryAsync(ct);
+            _ = del.Parameters.AddWithValue(jobId);
+            _ = await del.ExecuteNonQueryAsync(ct);
         }
 
         await tx.CommitAsync(ct);
@@ -195,7 +189,7 @@ public sealed class PostgresPhase4Store : IPhase4Store
         if (maxCount <= 0)
             return [];
 
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand("""
             WITH due AS (
                 SELECT id
@@ -211,8 +205,8 @@ public sealed class PostgresPhase4Store : IPhase4Store
             WHERE j.id = due.id
             RETURNING j.id, j.user_id, j.kind, j.status, j.run_at, j.payload_json::text, j.last_error, j.created_at, j.updated_at
             """, conn);
-        cmd.Parameters.AddWithValue(now.UtcDateTime);
-        cmd.Parameters.AddWithValue(maxCount);
+        _ = cmd.Parameters.AddWithValue(now.UtcDateTime);
+        _ = cmd.Parameters.AddWithValue(maxCount);
 
         var list = new List<ScheduledJobRecord>();
         await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -223,30 +217,30 @@ public sealed class PostgresPhase4Store : IPhase4Store
 
     public async Task CompleteJobAsync(Guid jobId, DateTimeOffset now, CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand("""
             UPDATE scheduled_jobs
             SET status = 'completed', last_error = NULL, updated_at = $2
             WHERE id = $1
             """, conn);
-        cmd.Parameters.AddWithValue(jobId);
-        cmd.Parameters.AddWithValue(now.UtcDateTime);
-        await cmd.ExecuteNonQueryAsync(ct);
+        _ = cmd.Parameters.AddWithValue(jobId);
+        _ = cmd.Parameters.AddWithValue(now.UtcDateTime);
+        _ = await cmd.ExecuteNonQueryAsync(ct);
     }
 
     public async Task FailJobAsync(Guid jobId, string error, DateTimeOffset now, CancellationToken ct = default)
     {
-        var truncated = error.Length > 512 ? error[..512] : error;
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        string truncated = error.Length > 512 ? error[..512] : error;
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand("""
             UPDATE scheduled_jobs
             SET status = 'failed', last_error = $2, updated_at = $3
             WHERE id = $1
             """, conn);
-        cmd.Parameters.AddWithValue(jobId);
-        cmd.Parameters.AddWithValue(truncated);
-        cmd.Parameters.AddWithValue(now.UtcDateTime);
-        await cmd.ExecuteNonQueryAsync(ct);
+        _ = cmd.Parameters.AddWithValue(jobId);
+        _ = cmd.Parameters.AddWithValue(truncated);
+        _ = cmd.Parameters.AddWithValue(now.UtcDateTime);
+        _ = await cmd.ExecuteNonQueryAsync(ct);
     }
 
     public async Task<bool> TryCreateCronDigestJobIfAbsentAsync(
@@ -257,7 +251,7 @@ public sealed class PostgresPhase4Store : IPhase4Store
         DateTimeOffset now,
         CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
 
         await using (var chk = new NpgsqlCommand("""
@@ -271,9 +265,9 @@ public sealed class PostgresPhase4Store : IPhase4Store
             LIMIT 1
             """, conn, tx))
         {
-            chk.Parameters.AddWithValue(userId);
-            chk.Parameters.AddWithValue(runAt.UtcDateTime);
-            chk.Parameters.AddWithValue(ruleId);
+            _ = chk.Parameters.AddWithValue(userId);
+            _ = chk.Parameters.AddWithValue(runAt.UtcDateTime);
+            _ = chk.Parameters.AddWithValue(ruleId);
             if (await chk.ExecuteScalarAsync(ct) is not null)
             {
                 await tx.CommitAsync(ct);
@@ -286,11 +280,11 @@ public sealed class PostgresPhase4Store : IPhase4Store
             VALUES ($1, 'cron_digest', 'pending', $2, $3, $4, $4)
             """, conn, tx))
         {
-            ins.Parameters.AddWithValue(userId);
-            ins.Parameters.AddWithValue(runAt.UtcDateTime);
-            ins.Parameters.Add(new NpgsqlParameter { Value = payloadJson, NpgsqlDbType = NpgsqlDbType.Jsonb });
-            ins.Parameters.AddWithValue(now.UtcDateTime);
-            await ins.ExecuteNonQueryAsync(ct);
+            _ = ins.Parameters.AddWithValue(userId);
+            _ = ins.Parameters.AddWithValue(runAt.UtcDateTime);
+            _ = ins.Parameters.Add(new NpgsqlParameter { Value = payloadJson, NpgsqlDbType = NpgsqlDbType.Jsonb });
+            _ = ins.Parameters.AddWithValue(now.UtcDateTime);
+            _ = await ins.ExecuteNonQueryAsync(ct);
         }
 
         await tx.CommitAsync(ct);
@@ -308,23 +302,23 @@ public sealed class PostgresPhase4Store : IPhase4Store
         DateTimeOffset now,
         CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand("""
             INSERT INTO mcp_tokens (user_id, name, token_hash, scopes, allow_send, allow_permanent_delete, expires_at, created_at)
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
             RETURNING id, user_id, name, token_hash, scopes, allow_send, allow_permanent_delete, expires_at, revoked_at, created_at
             """, conn);
-        cmd.Parameters.AddWithValue(userId);
-        cmd.Parameters.AddWithValue(name);
-        cmd.Parameters.AddWithValue(tokenHash);
-        cmd.Parameters.Add(new NpgsqlParameter { Value = scopes.ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text });
-        cmd.Parameters.AddWithValue(allowSend);
-        cmd.Parameters.AddWithValue(allowPermanentDelete);
-        cmd.Parameters.AddWithValue((object?)expiresAt?.UtcDateTime ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(now.UtcDateTime);
+        _ = cmd.Parameters.AddWithValue(userId);
+        _ = cmd.Parameters.AddWithValue(name);
+        _ = cmd.Parameters.AddWithValue(tokenHash);
+        _ = cmd.Parameters.Add(new NpgsqlParameter { Value = scopes.ToArray(), NpgsqlDbType = NpgsqlDbType.Array | NpgsqlDbType.Text });
+        _ = cmd.Parameters.AddWithValue(allowSend);
+        _ = cmd.Parameters.AddWithValue(allowPermanentDelete);
+        _ = cmd.Parameters.AddWithValue((object?)expiresAt?.UtcDateTime ?? DBNull.Value);
+        _ = cmd.Parameters.AddWithValue(now.UtcDateTime);
 
         await using var r = await cmd.ExecuteReaderAsync(ct);
-        await r.ReadAsync(ct);
+        _ = await r.ReadAsync(ct);
         return ReadToken(r);
     }
 
@@ -333,7 +327,7 @@ public sealed class PostgresPhase4Store : IPhase4Store
         DateTimeOffset now,
         CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand("""
             SELECT id, user_id, name, token_hash, scopes, allow_send, allow_permanent_delete, expires_at, revoked_at, created_at
             FROM mcp_tokens
@@ -341,8 +335,8 @@ public sealed class PostgresPhase4Store : IPhase4Store
               AND revoked_at IS NULL
               AND (expires_at IS NULL OR expires_at > $2)
             """, conn);
-        cmd.Parameters.AddWithValue(tokenHash);
-        cmd.Parameters.AddWithValue(now.UtcDateTime);
+        _ = cmd.Parameters.AddWithValue(tokenHash);
+        _ = cmd.Parameters.AddWithValue(now.UtcDateTime);
 
         await using var r = await cmd.ExecuteReaderAsync(ct);
         return await r.ReadAsync(ct) ? ReadToken(r) : null;
@@ -350,14 +344,14 @@ public sealed class PostgresPhase4Store : IPhase4Store
 
     public async Task<IReadOnlyList<McpTokenRecord>> ListMcpTokensAsync(Guid userId, CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand("""
             SELECT id, user_id, name, token_hash, scopes, allow_send, allow_permanent_delete, expires_at, revoked_at, created_at
             FROM mcp_tokens
             WHERE user_id = $1
             ORDER BY created_at DESC
             """, conn);
-        cmd.Parameters.AddWithValue(userId);
+        _ = cmd.Parameters.AddWithValue(userId);
 
         var list = new List<McpTokenRecord>();
         await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -372,14 +366,14 @@ public sealed class PostgresPhase4Store : IPhase4Store
         DateTimeOffset now,
         CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var tx = await conn.BeginTransactionAsync(ct);
 
         Guid? owner = null;
         await using (var chk = new NpgsqlCommand("SELECT user_id FROM mcp_tokens WHERE id = $1 FOR UPDATE", conn, tx))
         {
-            chk.Parameters.AddWithValue(tokenId);
-            var obj = await chk.ExecuteScalarAsync(ct);
+            _ = chk.Parameters.AddWithValue(tokenId);
+            object? obj = await chk.ExecuteScalarAsync(ct);
             if (obj is Guid g)
                 owner = g;
         }
@@ -395,9 +389,9 @@ public sealed class PostgresPhase4Store : IPhase4Store
             WHERE id = $1
             """, conn, tx))
         {
-            upd.Parameters.AddWithValue(tokenId);
-            upd.Parameters.AddWithValue(now.UtcDateTime);
-            await upd.ExecuteNonQueryAsync(ct);
+            _ = upd.Parameters.AddWithValue(tokenId);
+            _ = upd.Parameters.AddWithValue(now.UtcDateTime);
+            _ = await upd.ExecuteNonQueryAsync(ct);
         }
 
         await tx.CommitAsync(ct);
@@ -411,20 +405,20 @@ public sealed class PostgresPhase4Store : IPhase4Store
         DateTimeOffset executedAt,
         CancellationToken ct = default)
     {
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand("""
             INSERT INTO mcp_audit_log (user_id, token_id, tool_name, ok, executed_at)
             VALUES ($1, $2, $3, $4, $5)
             RETURNING id, user_id, token_id, tool_name, ok, executed_at
             """, conn);
-        cmd.Parameters.AddWithValue(userId);
-        cmd.Parameters.AddWithValue((object?)tokenId ?? DBNull.Value);
-        cmd.Parameters.AddWithValue(toolName);
-        cmd.Parameters.AddWithValue(ok);
-        cmd.Parameters.AddWithValue(executedAt.UtcDateTime);
+        _ = cmd.Parameters.AddWithValue(userId);
+        _ = cmd.Parameters.AddWithValue((object?)tokenId ?? DBNull.Value);
+        _ = cmd.Parameters.AddWithValue(toolName);
+        _ = cmd.Parameters.AddWithValue(ok);
+        _ = cmd.Parameters.AddWithValue(executedAt.UtcDateTime);
 
         await using var r = await cmd.ExecuteReaderAsync(ct);
-        await r.ReadAsync(ct);
+        _ = await r.ReadAsync(ct);
         return ReadAudit(r);
     }
 
@@ -433,8 +427,8 @@ public sealed class PostgresPhase4Store : IPhase4Store
         int limit = 100,
         CancellationToken ct = default)
     {
-        var take = Math.Clamp(limit, 1, 500);
-        await using var conn = await _dataSource.OpenConnectionAsync(ct);
+        int take = Math.Clamp(limit, 1, 500);
+        await using var conn = await this.dataSource.OpenConnectionAsync(ct);
         await using var cmd = new NpgsqlCommand("""
             SELECT id, user_id, token_id, tool_name, ok, executed_at
             FROM mcp_audit_log
@@ -442,8 +436,8 @@ public sealed class PostgresPhase4Store : IPhase4Store
             ORDER BY executed_at DESC, id DESC
             LIMIT $2
             """, conn);
-        cmd.Parameters.AddWithValue(userId);
-        cmd.Parameters.AddWithValue(take);
+        _ = cmd.Parameters.AddWithValue(userId);
+        _ = cmd.Parameters.AddWithValue(take);
 
         var list = new List<McpAuditEntry>();
         await using var r = await cmd.ExecuteReaderAsync(ct);
@@ -452,7 +446,7 @@ public sealed class PostgresPhase4Store : IPhase4Store
         return list;
     }
 
-    private static ScheduledJobRecord ReadJob(NpgsqlDataReader r) => new(
+    static ScheduledJobRecord ReadJob(NpgsqlDataReader r) => new(
         r.GetGuid(0),
         r.GetGuid(1),
         r.GetString(2),
@@ -463,7 +457,7 @@ public sealed class PostgresPhase4Store : IPhase4Store
         r.GetFieldValue<DateTimeOffset>(7),
         r.GetFieldValue<DateTimeOffset>(8));
 
-    private static McpTokenRecord ReadToken(NpgsqlDataReader r) => new(
+    static McpTokenRecord ReadToken(NpgsqlDataReader r) => new(
         r.GetGuid(0),
         r.GetGuid(1),
         r.GetString(2),
@@ -475,7 +469,7 @@ public sealed class PostgresPhase4Store : IPhase4Store
         r.IsDBNull(8) ? null : r.GetFieldValue<DateTimeOffset>(8),
         r.GetFieldValue<DateTimeOffset>(9));
 
-    private static McpAuditEntry ReadAudit(NpgsqlDataReader r) => new(
+    static McpAuditEntry ReadAudit(NpgsqlDataReader r) => new(
         r.GetInt64(0),
         r.GetGuid(1),
         r.IsDBNull(2) ? null : r.GetGuid(2),

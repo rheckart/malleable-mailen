@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Net;
 using System.Text;
 using System.Text.Json;
@@ -7,22 +8,15 @@ using Mailien.Domain.Contracts;
 
 namespace Mailien.Providers;
 
-public sealed class GoogleCalendarProvider : ICalendarProvider
+public sealed class GoogleCalendarProvider(HttpClient httpClient, ISecretStore secrets, string baseUrl = GoogleCalendarProvider.DefaultBaseUrl) : ICalendarProvider
 {
     public const string DefaultBaseUrl = "https://www.googleapis.com/calendar/v3";
 
-    private readonly HttpClient _http;
-    private readonly ISecretStore _secrets;
-    private readonly string _baseUrl;
+    readonly HttpClient http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
+    readonly ISecretStore secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
+    readonly string baseUrl = baseUrl.TrimEnd('/');
 
     public string ProviderKind => "google_calendar";
-
-    public GoogleCalendarProvider(HttpClient httpClient, ISecretStore secrets, string baseUrl = DefaultBaseUrl)
-    {
-        _http = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
-        _secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
-        _baseUrl = baseUrl.TrimEnd('/');
-    }
 
     public static Dictionary<string, string> ParseCursorMap(string? cursor)
     {
@@ -30,7 +24,7 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
         if (string.IsNullOrWhiteSpace(cursor))
             return map;
 
-        var trimmed = cursor.Trim();
+        string trimmed = cursor.Trim();
         if (!trimmed.StartsWith('{'))
             return map; // Legacy opaque single-calendar token: force clean full sync.
 
@@ -45,14 +39,14 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
 
             foreach (var prop in tokensEl.EnumerateObject())
             {
-                var token = prop.Value.GetString();
+                string? token = prop.Value.GetString();
                 if (!string.IsNullOrWhiteSpace(prop.Name) && !string.IsNullOrWhiteSpace(token))
                     map[prop.Name] = token;
             }
         }
         catch (JsonException)
         {
-            return new Dictionary<string, string>(StringComparer.Ordinal);
+            return [with(StringComparer.Ordinal)];
         }
 
         return map;
@@ -82,11 +76,11 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
         var calendars = await FetchCalendarListAsync(account, ct).ConfigureAwait(false);
         var events = new List<CalendarEventRecord>();
         var deletedIds = new List<string>();
-        var anyFullSync = savedTokens.Count == 0;
+        bool anyFullSync = savedTokens.Count == 0;
 
         foreach (var cal in calendars)
         {
-            savedTokens.TryGetValue(cal.Id, out var calSyncToken);
+            _ = savedTokens.TryGetValue(cal.Id, out string? calSyncToken);
             if (string.IsNullOrWhiteSpace(calSyncToken))
                 anyFullSync = true;
 
@@ -101,18 +95,18 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
                 updatedTokens[cal.Id] = nextToken;
         }
 
-        var nextCursor = updatedTokens.Count > 0 ? SerializeCursorMap(updatedTokens) : null;
+        string? nextCursor = updatedTokens.Count > 0 ? SerializeCursorMap(updatedTokens) : null;
         return new CalendarSyncResult(account.Id, nextCursor, calendars, events, deletedIds, FullSync: anyFullSync);
     }
 
-    private async Task<List<CalendarRecord>> FetchCalendarListAsync(AccountRecord account, CancellationToken ct)
+    async Task<List<CalendarRecord>> FetchCalendarListAsync(AccountRecord account, CancellationToken ct)
     {
         var calendars = new List<CalendarRecord>();
         string? pageToken = null;
 
         do
         {
-            var url = $"{_baseUrl}/users/me/calendarList";
+            string url = $"{this.baseUrl}/users/me/calendarList";
             if (!string.IsNullOrWhiteSpace(pageToken))
                 url += $"?pageToken={Uri.EscapeDataString(pageToken)}";
 
@@ -121,19 +115,19 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
             {
                 foreach (var item in calItems.EnumerateArray())
                 {
-                    var id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? string.Empty : string.Empty;
+                    string id = item.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? string.Empty : string.Empty;
                     if (string.IsNullOrWhiteSpace(id))
                         continue;
 
-                    var name = item.TryGetProperty("summaryOverride", out var so) && !string.IsNullOrWhiteSpace(so.GetString())
+                    string name = item.TryGetProperty("summaryOverride", out var so) && !string.IsNullOrWhiteSpace(so.GetString())
                         ? so.GetString()!
                         : item.TryGetProperty("summary", out var s) && !string.IsNullOrWhiteSpace(s.GetString())
                             ? s.GetString()!
                             : id;
-                    var color = item.TryGetProperty("backgroundColor", out var c) ? c.GetString() : null;
-                    var primary = item.TryGetProperty("primary", out var p) && p.ValueKind == JsonValueKind.True;
-                    var accessRole = item.TryGetProperty("accessRole", out var ar) ? ar.GetString() ?? "owner" : "owner";
-                    var isVisible = !item.TryGetProperty("selected", out var sel) || sel.ValueKind != JsonValueKind.False;
+                    string? color = item.TryGetProperty("backgroundColor", out var c) ? c.GetString() : null;
+                    bool primary = item.TryGetProperty("primary", out var p) && p.ValueKind == JsonValueKind.True;
+                    string accessRole = item.TryGetProperty("accessRole", out var ar) ? ar.GetString() ?? "owner" : "owner";
+                    bool isVisible = !item.TryGetProperty("selected", out var sel) || sel.ValueKind != JsonValueKind.False;
                     calendars.Add(new CalendarRecord(id, account.Id, name, color, primary, accessRole is "reader" or "freeBusyReader", isVisible));
                 }
             }
@@ -145,38 +139,36 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
         return calendars;
     }
 
-    private async Task<(List<CalendarEventRecord> Events, List<string> DeletedIds, string? NextSyncToken, bool DidFullSync)>
+    async Task<(List<CalendarEventRecord> Events, List<string> DeletedIds, string? NextSyncToken, bool DidFullSync)>
         FetchCalendarEventsAsync(AccountRecord account, string calendarId, string? syncToken, CancellationToken ct)
     {
-        var activeToken = string.IsNullOrWhiteSpace(syncToken) ? null : syncToken;
-        var didFullSync = activeToken is null;
+        string? activeToken = string.IsNullOrWhiteSpace(syncToken) ? null : syncToken;
+        bool didFullSync = activeToken is null;
 
-        for (var attempt = 0; attempt < 2; attempt++)
+    loop_attempt: for (int attempt = 0; attempt < 2; attempt++)
         {
             var events = new List<CalendarEventRecord>();
             var deletedIds = new List<string>();
             string? pageToken = null;
             string? nextSyncToken = activeToken;
-            var retryFullSync = false;
 
             do
             {
-                var url = $"{_baseUrl}/calendars/{Uri.EscapeDataString(calendarId)}/events?singleEvents=false&maxResults=250";
+                string url = $"{this.baseUrl}/calendars/{Uri.EscapeDataString(calendarId)}/events?singleEvents=false&maxResults=250";
                 if (!string.IsNullOrWhiteSpace(activeToken))
                     url += $"&syncToken={Uri.EscapeDataString(activeToken)}";
                 if (!string.IsNullOrWhiteSpace(pageToken))
                     url += $"&pageToken={Uri.EscapeDataString(pageToken)}";
 
                 using var resp = await GoogleOAuthHttpHelper.SendWithAuthRetryAsync(
-                    _http, _secrets, account, () => new HttpRequestMessage(HttpMethod.Get, url), "Google Calendar", ct).ConfigureAwait(false);
-                var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    http, this.secrets, account, () => new HttpRequestMessage(HttpMethod.Get, url), "Google Calendar", ct).ConfigureAwait(false);
+                string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
 
                 if (resp.StatusCode == HttpStatusCode.Gone && !string.IsNullOrWhiteSpace(activeToken) && attempt == 0)
                 {
                     activeToken = null;
                     didFullSync = true;
-                    retryFullSync = true;
-                    break;
+                    continue loop_attempt;
                 }
 
                 if (!resp.IsSuccessStatusCode)
@@ -187,10 +179,10 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
                 {
                     foreach (var ev in evItems.EnumerateArray())
                     {
-                        var id = ev.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? string.Empty : string.Empty;
+                        string id = ev.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? string.Empty : string.Empty;
                         if (string.IsNullOrWhiteSpace(id))
                             continue;
-                        var status = ev.TryGetProperty("status", out var st) ? st.GetString() : "confirmed";
+                        string? status = ev.TryGetProperty("status", out var st) ? st.GetString() : "confirmed";
                         if (string.Equals(status, "cancelled", StringComparison.OrdinalIgnoreCase))
                         {
                             deletedIds.Add(CalendarEventIdScope.Scope(calendarId, id));
@@ -207,9 +199,6 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
             }
             while (!string.IsNullOrWhiteSpace(pageToken));
 
-            if (retryFullSync)
-                continue;
-
             return (events, deletedIds, nextSyncToken, didFullSync);
         }
 
@@ -219,17 +208,17 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
     public async Task<CalendarEventRecord> UpsertEventAsync(AccountRecord account, CalendarEventRecord calendarEvent, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(calendarEvent);
-        var remoteId = CalendarEventIdScope.ExtractRemoteId(calendarEvent.CalendarId, calendarEvent.Id);
+        string remoteId = CalendarEventIdScope.ExtractRemoteId(calendarEvent.CalendarId, calendarEvent.Id);
         var body = new JsonObject
         {
             ["id"] = remoteId,
             ["summary"] = calendarEvent.Title,
             ["start"] = calendarEvent.IsAllDay
-                ? new JsonObject { ["date"] = calendarEvent.Start.ToString("yyyy-MM-dd") }
-                : new JsonObject { ["dateTime"] = calendarEvent.Start.ToString("O") },
+                ? new JsonObject { ["date"] = calendarEvent.Start.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) }
+                : new JsonObject { ["dateTime"] = calendarEvent.Start.ToString("O", CultureInfo.InvariantCulture) },
             ["end"] = calendarEvent.IsAllDay
-                ? new JsonObject { ["date"] = calendarEvent.End.ToString("yyyy-MM-dd") }
-                : new JsonObject { ["dateTime"] = calendarEvent.End.ToString("O") }
+                ? new JsonObject { ["date"] = calendarEvent.End.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture) }
+                : new JsonObject { ["dateTime"] = calendarEvent.End.ToString("O", CultureInfo.InvariantCulture) }
         };
         if (!string.IsNullOrWhiteSpace(calendarEvent.Location))
             body["location"] = calendarEvent.Location;
@@ -237,7 +226,7 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
             body["description"] = calendarEvent.Description;
         if (!string.IsNullOrWhiteSpace(calendarEvent.RRule))
         {
-            var rrule = calendarEvent.RRule.Trim();
+            string rrule = calendarEvent.RRule.Trim();
             if (!rrule.StartsWith("RRULE:", StringComparison.OrdinalIgnoreCase))
                 rrule = "RRULE:" + rrule;
             body["recurrence"] = new JsonArray(rrule);
@@ -245,16 +234,16 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
         if (calendarEvent.AttendeeEmails.Count > 0)
         {
             var attendees = new JsonArray();
-            foreach (var email in calendarEvent.AttendeeEmails)
+            foreach (string email in calendarEvent.AttendeeEmails)
                 attendees.Add(new JsonObject { ["email"] = email });
             body["attendees"] = attendees;
         }
 
-        var payloadJson = body.ToJsonString();
-        var url = $"{_baseUrl}/calendars/{Uri.EscapeDataString(calendarEvent.CalendarId)}/events/{Uri.EscapeDataString(remoteId)}";
+        string payloadJson = body.ToJsonString();
+        string url = $"{this.baseUrl}/calendars/{Uri.EscapeDataString(calendarEvent.CalendarId)}/events/{Uri.EscapeDataString(remoteId)}";
         using var resp = await GoogleOAuthHttpHelper.SendWithAuthRetryAsync(
-            _http,
-            _secrets,
+            http,
+            this.secrets,
             account,
             () => new HttpRequestMessage(HttpMethod.Put, url)
             {
@@ -262,7 +251,7 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
             },
             "Google Calendar",
             ct).ConfigureAwait(false);
-        var json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        string json = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
         if (!resp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, json, "Google Calendar");
 
@@ -272,31 +261,31 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
 
     public async Task DeleteEventAsync(AccountRecord account, string calendarId, string eventId, CancellationToken ct = default)
     {
-        var remoteId = CalendarEventIdScope.ExtractRemoteId(calendarId, eventId);
-        var url = $"{_baseUrl}/calendars/{Uri.EscapeDataString(calendarId)}/events/{Uri.EscapeDataString(remoteId)}";
+        string remoteId = CalendarEventIdScope.ExtractRemoteId(calendarId, eventId);
+        string url = $"{this.baseUrl}/calendars/{Uri.EscapeDataString(calendarId)}/events/{Uri.EscapeDataString(remoteId)}";
         using var resp = await GoogleOAuthHttpHelper.SendWithAuthRetryAsync(
-            _http, _secrets, account, () => new HttpRequestMessage(HttpMethod.Delete, url), "Google Calendar", ct).ConfigureAwait(false);
+            http, this.secrets, account, () => new HttpRequestMessage(HttpMethod.Delete, url), "Google Calendar", ct).ConfigureAwait(false);
         if (resp.StatusCode != HttpStatusCode.NotFound && !resp.IsSuccessStatusCode)
             throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false), "Google Calendar");
     }
 
-    private async Task<JsonDocument> GetJsonAsync(AccountRecord account, string url, CancellationToken ct)
+    async Task<JsonDocument> GetJsonAsync(AccountRecord account, string url, CancellationToken ct)
     {
         using var resp = await GoogleOAuthHttpHelper.SendWithAuthRetryAsync(
-            _http, _secrets, account, () => new HttpRequestMessage(HttpMethod.Get, url), "Google Calendar", ct).ConfigureAwait(false);
-        var body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
-        if (!resp.IsSuccessStatusCode)
-            throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Google Calendar");
-        return JsonDocument.Parse(body);
+            http, this.secrets, account, () => new HttpRequestMessage(HttpMethod.Get, url), "Google Calendar", ct).ConfigureAwait(false);
+        string body = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+        return !resp.IsSuccessStatusCode
+            ? throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, body, "Google Calendar")
+            : JsonDocument.Parse(body);
     }
 
-    private static CalendarEventRecord ParseGoogleEvent(JsonElement ev, string calendarId)
+    static CalendarEventRecord ParseGoogleEvent(JsonElement ev, string calendarId)
     {
-        var rawId = ev.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? string.Empty : string.Empty;
-        var id = CalendarEventIdScope.Scope(calendarId, rawId);
-        var title = ev.TryGetProperty("summary", out var s) ? s.GetString() ?? string.Empty : string.Empty;
-        var location = ev.TryGetProperty("location", out var locEl) ? locEl.GetString() : null;
-        var description = ev.TryGetProperty("description", out var descEl) ? descEl.GetString() : null;
+        string rawId = ev.TryGetProperty("id", out var idEl) ? idEl.GetString() ?? string.Empty : string.Empty;
+        string id = CalendarEventIdScope.Scope(calendarId, rawId);
+        string title = ev.TryGetProperty("summary", out var s) ? s.GetString() ?? string.Empty : string.Empty;
+        string? location = ev.TryGetProperty("location", out var locEl) ? locEl.GetString() : null;
+        string? description = ev.TryGetProperty("description", out var descEl) ? descEl.GetString() : null;
 
         var (start, allDay) = ev.TryGetProperty("start", out var startEl)
             ? ParseGoogleTime(startEl)
@@ -310,7 +299,7 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
         {
             foreach (var r in recArr.EnumerateArray())
             {
-                var line = r.GetString()?.Trim();
+                string? line = r.GetString()?.Trim();
                 if (!string.IsNullOrEmpty(line) && line.StartsWith("RRULE:", StringComparison.OrdinalIgnoreCase))
                 {
                     rrule = line[6..].Trim();
@@ -331,7 +320,7 @@ public sealed class GoogleCalendarProvider : ICalendarProvider
         return new CalendarEventRecord(id, calendarId, title, start, end, attendees, allDay, location, description, rrule);
     }
 
-    private static (DateTimeOffset Time, bool IsAllDay) ParseGoogleTime(JsonElement obj)
+    static (DateTimeOffset Time, bool IsAllDay) ParseGoogleTime(JsonElement obj)
     {
         if (obj.TryGetProperty("dateTime", out var dt) && DateTimeOffset.TryParse(dt.GetString(), out var parsed))
             return (parsed, false);

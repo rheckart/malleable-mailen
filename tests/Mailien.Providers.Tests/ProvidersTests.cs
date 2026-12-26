@@ -10,7 +10,7 @@ namespace Mailien.Providers.Tests;
 
 public sealed class ProvidersTests
 {
-    private static AccountRecord MakeAccount(string id, string provider, string email = "maya@example.com", string? serverUrl = null) =>
+    static AccountRecord MakeAccount(string id, string provider, string email = "maya@example.com", string? serverUrl = null) =>
         new(id, email, "Maya", provider, serverUrl, email, true, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
 
     [Fact]
@@ -57,7 +57,7 @@ public sealed class ProvidersTests
         {
             if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath == "/jmap/session")
             {
-                return MockHttpMessageHandler.JsonResponse("""
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                 {
                   "apiUrl": "https://api.fastmail.com/jmap/api/",
                   "downloadUrl": "https://api.fastmail.com/jmap/download/{accountId}/{blobId}/{name}?type={type}",
@@ -74,8 +74,8 @@ public sealed class ProvidersTests
             var responses = new JsonArray();
             foreach (var c in calls.EnumerateArray())
             {
-                var name = c[0].GetString()!;
-                var callId = c[2].GetString()!;
+                string name = c[0].GetString()!;
+                string callId = c[2].GetString()!;
                 if (name == "Mailbox/get")
                 {
                     responses.Add(new JsonArray(name, JsonNode.Parse("""
@@ -135,19 +135,19 @@ public sealed class ProvidersTests
 
         var sync = await provider.SyncAsync(acc, null);
         Assert.Equal("s42", sync.NextCursor);
-        Assert.Single(sync.Messages);
-        Assert.Single(sync.Threads);
+        _ = Assert.Single(sync.Messages);
+        _ = Assert.Single(sync.Threads);
         Assert.True(sync.Messages[0].HasListUnsubscribe);
         Assert.Contains("example.org", sync.Messages[0].LinkHosts);
 
-        var sentId = await provider.SendMessageAsync(acc, new SendMessageRequest(
+        string sentId = await provider.SendMessageAsync(acc, new SendMessageRequest(
             acc.Id, "id1", new EmailAddress("Maya", acc.Email),
             [new EmailAddress("Bob", "bob@example.org")], [], [],
             "Test subject", "Hi Bob"));
         Assert.Equal("sent_e2", sentId);
 
         await provider.ApplyMutationAsync(acc, new MailMutationRequest(acc.Id, MailMutationKind.Archive, ["e1"]));
-        var archiveCall = handler.Requests.Last().Body;
+        string archiveCall = handler.Requests.Last().Body;
         Assert.Contains("mailboxIds/mb_inbox", archiveCall);
         Assert.DoesNotContain("mb_archive", archiveCall); // Labels-mode: kept in Work label!
     }
@@ -157,7 +157,7 @@ public sealed class ProvidersTests
     {
         const string stream = ": keepalive\n\nevent: state\nid: 99\nretry: 5000\ndata: {\"@type\":\"StateChange\",\ndata: \"changed\":{\"u1\":{\"Email\":\"s9\"}}}\n\n";
         var events = JmapSseParser.ParseStream(stream);
-        Assert.Single(events);
+        _ = Assert.Single(events);
         Assert.Equal("state", events[0].EventType);
         Assert.Equal("99", events[0].Id);
         Assert.Equal(5000, events[0].RetryMs);
@@ -176,21 +176,22 @@ public sealed class ProvidersTests
         Assert.Contains("code_challenge_method=S256", url.Query);
         Assert.Contains($"code_challenge={Uri.EscapeDataString(pkce.CodeChallenge)}", url.Query);
 
-        var (cid, csec) = GmailOAuthPkceHelper.ParseClientJson("""{"installed":{"client_id":"abc","client_secret":"xyz"}}""");
+        var (cid, csec) = GmailOAuthPkceHelper.ParseClientJson(/*lang=json,strict*/ """{"installed":{"client_id":"abc","client_secret":"xyz"}}""");
         Assert.Equal("abc", cid);
         Assert.Equal("xyz", csec);
 
         var secrets = new InMemorySecretStore();
         await secrets.SetAsync("gm1:oauth_access_token", "gm-token");
-        var bodyB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("Hello from Gmail https://mailien.dev")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        string bodyB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("Hello from Gmail https://mailien.dev")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var handler = new MockHttpMessageHandler((req, _) =>
         {
-            var path = req.RequestUri!.AbsolutePath;
-            if (path.EndsWith("/labels"))
-                return MockHttpMessageHandler.JsonResponse("""{"labels":[{"id":"INBOX","name":"INBOX","messagesTotal":1,"messagesUnread":1}]}""");
-            if (path.EndsWith("/messages") && req.Method == HttpMethod.Get)
-                return MockHttpMessageHandler.JsonResponse("""{"messages":[{"id":"m1","threadId":"th1"}],"historyId":"100"}""");
-            if (path.EndsWith("/messages/m1"))
+            string path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/labels", StringComparison.Ordinal))
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"labels":[{"id":"INBOX","name":"INBOX","messagesTotal":1,"messagesUnread":1}]}""");
+            if (path.EndsWith("/messages", StringComparison.Ordinal) && req.Method == HttpMethod.Get)
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"messages":[{"id":"m1","threadId":"th1"}],"historyId":"100"}""");
+            if (path.EndsWith("/messages/m1", StringComparison.Ordinal))
+            {
                 return MockHttpMessageHandler.JsonResponse($$"""
                 {
                   "id":"m1","threadId":"th1","snippet":"Hello from Gmail","internalDate":"1734700000000",
@@ -206,11 +207,13 @@ public sealed class ProvidersTests
                   }
                 }
                 """);
-            if (path.EndsWith("/messages/send"))
-                return MockHttpMessageHandler.JsonResponse("""{"id":"sent_gm_1"}""");
-            if (path.EndsWith("/messages/m1/modify"))
-                return MockHttpMessageHandler.JsonResponse("""{"id":"m1"}""");
-            return MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
+            }
+
+            if (path.EndsWith("/messages/send", StringComparison.Ordinal))
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"id":"sent_gm_1"}""");
+            return path.EndsWith("/messages/m1/modify", StringComparison.Ordinal)
+                ? MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"id":"m1"}""")
+                : MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
         });
 
         using var http = new HttpClient(handler);
@@ -219,12 +222,12 @@ public sealed class ProvidersTests
 
         var sync = await provider.SyncAsync(acc, null);
         Assert.Equal("100", sync.NextCursor);
-        Assert.Single(sync.Messages);
+        _ = Assert.Single(sync.Messages);
         Assert.False(sync.Messages[0].IsRead);
         Assert.True(sync.Messages[0].IsStarred);
         Assert.Contains("mailien.dev", sync.Messages[0].LinkHosts);
 
-        var sentId = await provider.SendMessageAsync(acc, new SendMessageRequest(
+        string sentId = await provider.SendMessageAsync(acc, new SendMessageRequest(
             acc.Id, null, new EmailAddress("Maya", acc.Email),
             [new EmailAddress("Bob", "bob@example.org")], [], [],
             "Subj", "Body"));
@@ -237,15 +240,15 @@ public sealed class ProvidersTests
     [Fact]
     public void LinuxSecretServiceStore_TryParseLegacyAccountKey_ParsesCanonicalAndDesktopKeys()
     {
-        Assert.True(LinuxSecretServiceStore.TryParseLegacyAccountKey("acct-1:jmap_token", out var id1, out var k1));
+        Assert.True(LinuxSecretServiceStore.TryParseLegacyAccountKey("acct-1:jmap_token", out string? id1, out string? k1));
         Assert.Equal("acct-1", id1);
         Assert.Equal("jmap_token", k1);
 
-        Assert.True(LinuxSecretServiceStore.TryParseLegacyAccountKey("account_secret:acct-2:oauth_access_token", out var id2, out var k2));
+        Assert.True(LinuxSecretServiceStore.TryParseLegacyAccountKey("account_secret:acct-2:oauth_access_token", out string? id2, out string? k2));
         Assert.Equal("acct-2", id2);
         Assert.Equal("oauth_access_token", k2);
 
-        Assert.True(LinuxSecretServiceStore.TryParseLegacyAccountKey("ns:acct-3:gmail_oauth_client", out var id3, out var k3));
+        Assert.True(LinuxSecretServiceStore.TryParseLegacyAccountKey("ns:acct-3:gmail_oauth_client", out string? id3, out string? k3));
         Assert.Equal("ns:acct-3", id3);
         Assert.Equal("gmail_oauth_client", k3);
 
@@ -262,7 +265,7 @@ public sealed class ProvidersTests
         await secrets.SetAsync("gm-legacy:gmail_access_token", "legacy-access");
         await secrets.SetAsync("gm-legacy:gmail_refresh_token", "legacy-refresh");
         await secrets.SetAsync("gm-legacy:gmail_app_password", "legacy-app-pw");
-        await secrets.SetAsync("gm-legacy:gmail_oauth_client", """{"installed":{"client_id":"legacy-cid","client_secret":"legacy-csec"}}""");
+        await secrets.SetAsync("gm-legacy:gmail_oauth_client", /*lang=json,strict*/ """{"installed":{"client_id":"legacy-cid","client_secret":"legacy-csec"}}""");
 
         Assert.Contains("gm-legacy:gmail_access_token", AccountSecretKeys.OAuthAccessTokenKeys("gm-legacy"));
         Assert.Contains("gm-legacy:gmail_refresh_token", AccountSecretKeys.OAuthRefreshTokenKeys("gm-legacy"));
@@ -289,7 +292,7 @@ public sealed class ProvidersTests
         var secrets = new InMemorySecretStore();
         await secrets.SetAsync("gm-leg:gmail_access_token", "expired-token");
         await secrets.SetAsync("gm-leg:gmail_refresh_token", "legacy-refresh-tok");
-        await secrets.SetAsync("gm-leg:gmail_oauth_client", """{"installed":{"client_id":"cid-leg","client_secret":"csec-leg"}}""");
+        await secrets.SetAsync("gm-leg:gmail_oauth_client", /*lang=json,strict*/ """{"installed":{"client_id":"cid-leg","client_secret":"csec-leg"}}""");
 
         var handler = new MockHttpMessageHandler((req, body) =>
         {
@@ -298,20 +301,19 @@ public sealed class ProvidersTests
                 Assert.Contains("refresh_token=legacy-refresh-tok", body);
                 Assert.Contains("client_id=cid-leg", body);
                 Assert.Contains("client_secret=csec-leg", body);
-                return MockHttpMessageHandler.JsonResponse("""{"access_token":"fresh-token","expires_in":3600}""");
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"access_token":"fresh-token","expires_in":3600}""");
             }
 
-            if (req.RequestUri.AbsolutePath.EndsWith("/labels"))
+            if (req.RequestUri.AbsolutePath.EndsWith("/labels", StringComparison.Ordinal))
             {
-                if (req.Headers.Authorization?.Parameter != "fresh-token")
-                    return MockHttpMessageHandler.JsonResponse("""{"error":{"message":"invalid credentials"}}""", HttpStatusCode.Unauthorized);
-                return MockHttpMessageHandler.JsonResponse("""{"labels":[{"id":"INBOX","name":"INBOX","messagesTotal":0,"messagesUnread":0}]}""");
+                return req.Headers.Authorization?.Parameter != "fresh-token"
+                    ? MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"error":{"message":"invalid credentials"}}""", HttpStatusCode.Unauthorized)
+                    : MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"labels":[{"id":"INBOX","name":"INBOX","messagesTotal":0,"messagesUnread":0}]}""");
             }
 
-            if (req.RequestUri.AbsolutePath.EndsWith("/messages"))
-                return MockHttpMessageHandler.JsonResponse("""{"messages":[],"historyId":"200"}""");
-
-            return MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
+            return req.RequestUri.AbsolutePath.EndsWith("/messages", StringComparison.Ordinal)
+                ? MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"messages":[],"historyId":"200"}""")
+                : MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
         });
 
         using var http = new HttpClient(handler);
@@ -348,7 +350,7 @@ public sealed class ProvidersTests
         Assert.Equal("With attachment", mime.Subject);
         Assert.Equal("orig@example.org", mime.InReplyTo);
         Assert.Equal("reply@example.org", mime.ReplyTo.Mailboxes.Single().Address);
-        Assert.Single(mime.Attachments);
+        _ = Assert.Single(mime.Attachments);
         Assert.Contains(mime.BodyParts.OfType<MimeKit.MimePart>(), p => p.ContentId == "logo1@mailien");
     }
 
@@ -358,14 +360,14 @@ public sealed class ProvidersTests
         var secrets = new InMemorySecretStore();
         await secrets.SetAsync("fm2:jmap_token", "fm-tok");
 
-        var uploadedCount = 0;
+        int uploadedCount = 0;
         string? lastSendBody = null;
 
         var handler = new MockHttpMessageHandler((req, body) =>
         {
             if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath == "/jmap/session")
             {
-                return MockHttpMessageHandler.JsonResponse("""
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                 {
                   "apiUrl": "https://api.fastmail.com/jmap/api/",
                   "uploadUrl": "https://api.fastmail.com/jmap/upload/{accountId}/",
@@ -386,8 +388,8 @@ public sealed class ProvidersTests
             var responses = new JsonArray();
             foreach (var c in calls.EnumerateArray())
             {
-                var name = c[0].GetString()!;
-                var callId = c[2].GetString()!;
+                string name = c[0].GetString()!;
+                string callId = c[2].GetString()!;
                 if (name == "Identity/get")
                 {
                     responses.Add(new JsonArray(name, JsonNode.Parse("""
@@ -426,7 +428,7 @@ public sealed class ProvidersTests
         var alias = Assert.Single(identities, i => !i.IsDefault);
         Assert.Contains("Cheers<br />Alias", alias.Signature, StringComparison.Ordinal);
 
-        var sentId = await provider.SendMessageAsync(acc, new SendMessageRequest(
+        string sentId = await provider.SendMessageAsync(acc, new SendMessageRequest(
             AccountId: acc.Id,
             IdentityId: null,
             From: new EmailAddress("Alias", "alias@example.com"),
@@ -464,9 +466,9 @@ public sealed class ProvidersTests
 
         var handler = new MockHttpMessageHandler((req, body) =>
         {
-            if (req.RequestUri!.AbsolutePath.EndsWith("/settings/sendAs"))
+            if (req.RequestUri!.AbsolutePath.EndsWith("/settings/sendAs", StringComparison.Ordinal))
             {
-                return MockHttpMessageHandler.JsonResponse("""
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                 { "sendAs": [
                     { "sendAsEmail": "maya@gmail.example", "displayName": "Maya", "isPrimary": true, "isDefault": true, "signature": "<p>Maya</p>" },
                     { "sendAsEmail": "team@example.org", "displayName": "Team", "replyToAddress": "reply@example.org", "verificationStatus": "accepted", "signature": "<p>Team</p>" },
@@ -474,10 +476,10 @@ public sealed class ProvidersTests
                 ]}
                 """);
             }
-            if (req.RequestUri.AbsolutePath.EndsWith("/messages/send"))
+            if (req.RequestUri.AbsolutePath.EndsWith("/messages/send", StringComparison.Ordinal))
             {
                 sendPayload = body;
-                return MockHttpMessageHandler.JsonResponse("""{ "id": "gm_sent_2" }""");
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{ "id": "gm_sent_2" }""");
             }
             return MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
         });
@@ -491,7 +493,7 @@ public sealed class ProvidersTests
         Assert.Contains(identities, i => i.Email == "maya@gmail.example" && i.IsDefault);
         Assert.Contains(identities, i => i.Email == "team@example.org" && i.ReplyTo == "reply@example.org");
 
-        var sentId = await provider.SendMessageAsync(acc, new SendMessageRequest(
+        string sentId = await provider.SendMessageAsync(acc, new SendMessageRequest(
             AccountId: acc.Id,
             IdentityId: null,
             From: new EmailAddress("Team", "team@example.org"),
@@ -529,9 +531,9 @@ public sealed class ProvidersTests
             Attendees: [new IcalAttendee("maya@example.org", "Maya", "NEEDS-ACTION", Rsvp: true)],
             Method: "REQUEST");
 
-        var ics = IcalCodec.SerializeEvent(ev);
+        string ics = IcalCodec.SerializeEvent(ev);
         var parsed = IcalCodec.ParseEvents(ics, "cal-1");
-        Assert.Single(parsed);
+        _ = Assert.Single(parsed);
         Assert.Equal(ev.Title, parsed[0].Title);
         Assert.Equal(ev.Description, parsed[0].Description);
         Assert.Equal("boss@example.org", parsed[0].OrganizerEmail);
@@ -549,16 +551,16 @@ public sealed class ProvidersTests
             ev with { Start = new DateTimeOffset(2026, 1, 31, 9, 0, 0, TimeSpan.Zero), End = new DateTimeOffset(2026, 1, 31, 10, 0, 0, TimeSpan.Zero), RRule = "FREQ=MONTHLY;BYMONTHDAY=-1;COUNT=3", ExDates = [] },
             new DateTimeOffset(2026, 1, 1, 0, 0, 0, TimeSpan.Zero),
             new DateTimeOffset(2026, 5, 1, 0, 0, 0, TimeSpan.Zero));
-        Assert.Equal([31, 28, 31], monthly.Select(e => e.Start.Day).ToArray());
+        Assert.Equal([31, 28, 31], [.. monthly.Select(e => e.Start.Day)]);
 
         // Yearly expansion
         var yearly = IcalCodec.ExpandRecurrence(
             ev with { RRule = "FREQ=YEARLY;BYMONTH=1;BYMONTHDAY=5;COUNT=2", ExDates = [] },
             start, start.AddYears(3));
-        Assert.Equal([2026, 2027], yearly.Select(e => e.Start.Year).ToArray());
+        Assert.Equal([2026, 2027], [.. yearly.Select(e => e.Start.Year)]);
 
         // RSVP reply
-        var replyIcs = IcalCodec.BuildRsvpReply(parsed[0], "maya@example.org", "Maya", "ACCEPTED");
+        string replyIcs = IcalCodec.BuildRsvpReply(parsed[0], "maya@example.org", "Maya", "ACCEPTED");
         Assert.Contains("METHOD:REPLY", replyIcs);
         Assert.Contains("PARTSTAT=ACCEPTED", replyIcs);
         Assert.Contains("UID:ev-1", replyIcs);
@@ -580,7 +582,7 @@ public sealed class ProvidersTests
             Birthday: "1990-05-14",
             Groups: ["Work", "Design"]);
 
-        var v3 = VCardCodec.Serialize(card, "3.0");
+        string v3 = VCardCodec.Serialize(card, "3.0");
         Assert.Contains("VERSION:3.0", v3);
         var p3 = Assert.Single(VCardCodec.Parse(v3));
         Assert.Equal("Clara Vance", p3.DisplayName);
@@ -588,7 +590,7 @@ public sealed class ProvidersTests
         Assert.True(p3.Emails![0].IsPrimary);
         Assert.Equal(["Work", "Design"], p3.Groups);
 
-        var v4 = VCardCodec.Serialize(card, "4.0");
+        string v4 = VCardCodec.Serialize(card, "4.0");
         Assert.Contains("VERSION:4.0", v4);
         Assert.Contains("PREF=1", v4);
         var p4 = Assert.Single(VCardCodec.Parse(v4));
@@ -607,7 +609,7 @@ public sealed class ProvidersTests
     {
         var secrets = new InMemorySecretStore();
         await secrets.SetAsync("dav1:password", "pw");
-        var calXml = """
+        string calXml = """
             <d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
               <d:response><d:href>/cal/personal/</d:href><d:propstat><d:prop>
                 <d:displayname>Personal</d:displayname>
@@ -616,7 +618,7 @@ public sealed class ProvidersTests
               </d:prop></d:propstat></d:response>
             </d:multistatus>
             """;
-        var calRpt = """
+        string calRpt = """
             <d:multistatus xmlns:d="DAV:" xmlns:c="urn:ietf:params:xml:ns:caldav">
               <d:response><d:propstat><d:prop><c:calendar-data>BEGIN:VCALENDAR
             VERSION:2.0
@@ -629,7 +631,7 @@ public sealed class ProvidersTests
             END:VCALENDAR</c:calendar-data></d:prop></d:propstat></d:response>
             </d:multistatus>
             """;
-        var cardXml = """
+        string cardXml = """
             <d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">
               <d:response><d:href>/ab/main/</d:href><d:propstat><d:prop>
                 <d:displayname>Main</d:displayname>
@@ -637,7 +639,7 @@ public sealed class ProvidersTests
               </d:prop></d:propstat></d:response>
             </d:multistatus>
             """;
-        var cardRpt = """
+        string cardRpt = """
             <d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav">
               <d:response><d:propstat><d:prop><card:address-data>BEGIN:VCARD
             VERSION:4.0
@@ -650,24 +652,22 @@ public sealed class ProvidersTests
 
         var handler = new MockHttpMessageHandler((req, _) =>
         {
-            if (req.Method.Method == "PROPFIND" && req.RequestUri!.AbsolutePath.StartsWith("/cal"))
+            if (req.Method.Method == "PROPFIND" && req.RequestUri!.AbsolutePath.StartsWith("/cal", StringComparison.Ordinal))
                 return MockHttpMessageHandler.XmlResponse(calXml);
-            if (req.Method.Method == "REPORT" && req.RequestUri!.AbsolutePath.StartsWith("/cal"))
+            if (req.Method.Method == "REPORT" && req.RequestUri!.AbsolutePath.StartsWith("/cal", StringComparison.Ordinal))
                 return MockHttpMessageHandler.XmlResponse(calRpt);
-            if (req.Method.Method == "PROPFIND")
-                return MockHttpMessageHandler.XmlResponse(cardXml);
-            return MockHttpMessageHandler.XmlResponse(cardRpt);
+            return req.Method.Method == "PROPFIND" ? MockHttpMessageHandler.XmlResponse(cardXml) : MockHttpMessageHandler.XmlResponse(cardRpt);
         });
         using var http = new HttpClient(handler);
 
         var calProv = new CalDavProvider(http, secrets);
         var calRes = await calProv.SyncCalendarsAsync(MakeAccount("dav1", "caldav", serverUrl: "https://dav.example.org/cal"), null);
-        Assert.Single(calRes.Calendars);
+        _ = Assert.Single(calRes.Calendars);
         Assert.Equal("DAV Sync Test", Assert.Single(calRes.Events).Title);
 
         var cardProv = new CardDavProvider(http, secrets);
         var cardRes = await cardProv.SyncContactsAsync(MakeAccount("dav1", "carddav", serverUrl: "https://dav.example.org/ab"), null);
-        Assert.Single(cardRes.AddressBooks);
+        _ = Assert.Single(cardRes.AddressBooks);
         Assert.Equal("Ada Lovelace", Assert.Single(cardRes.Contacts).DisplayName);
     }
 
@@ -709,7 +709,7 @@ public sealed class ProvidersTests
         await store.UpsertMessagesAsync([msg]);
         await store.UpsertThreadsAsync([thread]);
 
-        var attempts = 0;
+        int attempts = 0;
         var provider = new FakeMailProvider("fake_mail")
         {
             OnMutate = (_, req, _) =>
@@ -717,13 +717,11 @@ public sealed class ProvidersTests
                 if (req.Kind == MailMutationKind.MarkRead)
                 {
                     attempts++;
-                    if (attempts == 1)
-                        throw new ProviderTransientException("503 temporary outage");
-                    return Task.CompletedTask;
+                    return attempts == 1 ? throw new ProviderTransientException("503 temporary outage") : Task.CompletedTask;
                 }
-                if (req.Kind == MailMutationKind.Archive)
-                    throw new ProviderRejectedException("403 forbidden by server policy");
-                return Task.CompletedTask;
+                return req.Kind == MailMutationKind.Archive
+                    ? throw new ProviderRejectedException("403 forbidden by server policy")
+                    : Task.CompletedTask;
             }
         };
 
@@ -768,13 +766,13 @@ public sealed class ProvidersTests
     {
         var secrets = new InMemorySecretStore();
         await secrets.SetAsync("gm_lbl:oauth_access_token", "gm-token");
-        var bodyB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("Invoice attached")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        string bodyB64 = Convert.ToBase64String(Encoding.UTF8.GetBytes("Invoice attached")).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         var handler = new MockHttpMessageHandler((req, _) =>
         {
-            var path = req.RequestUri!.AbsolutePath;
-            if (path.EndsWith("/labels"))
+            string path = req.RequestUri!.AbsolutePath;
+            if (path.EndsWith("/labels", StringComparison.Ordinal))
             {
-                return MockHttpMessageHandler.JsonResponse("""
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                 {
                   "labels": [
                     { "id": "INBOX", "name": "INBOX", "type": "system" },
@@ -785,11 +783,11 @@ public sealed class ProvidersTests
                 }
                 """);
             }
-            if (path.EndsWith("/messages") && req.Method == HttpMethod.Get)
-                return MockHttpMessageHandler.JsonResponse("""{"messages":[{"id":"m1","threadId":"th1"}],"historyId":"500"}""");
-            if (path.EndsWith("/history"))
-                return MockHttpMessageHandler.JsonResponse("""{"historyId":"501","history":[{"labelsAdded":[{"message":{"id":"m1"}}]}]}""");
-            if (path.EndsWith("/messages/m1"))
+            if (path.EndsWith("/messages", StringComparison.Ordinal) && req.Method == HttpMethod.Get)
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"messages":[{"id":"m1","threadId":"th1"}],"historyId":"500"}""");
+            if (path.EndsWith("/history", StringComparison.Ordinal))
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"historyId":"501","history":[{"labelsAdded":[{"message":{"id":"m1"}}]}]}""");
+            if (path.EndsWith("/messages/m1", StringComparison.Ordinal))
             {
                 return MockHttpMessageHandler.JsonResponse($$"""
                 {
@@ -802,9 +800,9 @@ public sealed class ProvidersTests
                 }
                 """);
             }
-            if (path.EndsWith("/messages/m1/modify"))
-                return MockHttpMessageHandler.JsonResponse("""{"id":"m1"}""");
-            return MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
+            return path.EndsWith("/messages/m1/modify", StringComparison.Ordinal)
+                ? MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """{"id":"m1"}""")
+                : MockHttpMessageHandler.JsonResponse("{}", HttpStatusCode.NotFound);
         });
 
         using var http = new HttpClient(handler);
@@ -827,17 +825,17 @@ public sealed class ProvidersTests
         // Incremental history sync picks up labelsAdded
         var inc = await provider.SyncAsync(acc, "500");
         Assert.Equal("501", inc.NextCursor);
-        Assert.Single(inc.Messages);
+        _ = Assert.Single(inc.Messages);
 
         // AddLabel by human name resolves to Label_42 and preserves INBOX
         await provider.ApplyMutationAsync(acc, new MailMutationRequest(acc.Id, MailMutationKind.AddLabel, ["m1"], Label: "Finance/Receipts"));
-        var modifyBody = handler.Requests.Last().Body;
+        string modifyBody = handler.Requests.Last().Body;
         Assert.Contains("\"Label_42\"", modifyBody);
         Assert.DoesNotContain("Finance/Receipts", modifyBody);
         Assert.DoesNotContain("INBOX", modifyBody);
 
         // Non-existent label throws ProviderRejectedException instead of sending a bogus label ID
-        await Assert.ThrowsAsync<ProviderRejectedException>(() =>
+        _ = await Assert.ThrowsAsync<ProviderRejectedException>(() =>
             provider.ApplyMutationAsync(acc, new MailMutationRequest(acc.Id, MailMutationKind.AddLabel, ["m1"], Label: "NonExistent")));
     }
 
@@ -851,7 +849,7 @@ public sealed class ProvidersTests
         {
             if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath == "/jmap/session")
             {
-                return MockHttpMessageHandler.JsonResponse("""
+                return MockHttpMessageHandler.JsonResponse(/*lang=json,strict*/ """
                 {
                   "apiUrl": "https://api.fastmail.com/jmap/api/",
                   "primaryAccounts": { "urn:ietf:params:jmap:mail": "u123" },
@@ -865,8 +863,8 @@ public sealed class ProvidersTests
             var responses = new JsonArray();
             foreach (var c in calls.EnumerateArray())
             {
-                var name = c[0].GetString()!;
-                var callId = c[2].GetString()!;
+                string name = c[0].GetString()!;
+                string callId = c[2].GetString()!;
                 if (name == "Mailbox/get")
                 {
                     responses.Add(new JsonArray(name, JsonNode.Parse("""
@@ -922,12 +920,12 @@ public sealed class ProvidersTests
 
         // AddLabel by hierarchical path resolves to mb_receipts and keeps Inbox intact
         await provider.ApplyMutationAsync(acc, new MailMutationRequest(acc.Id, MailMutationKind.AddLabel, ["e1"], Label: "Finance/Receipts"));
-        var updateBody = handler.Requests.Last().Body;
+        string updateBody = handler.Requests.Last().Body;
         Assert.Contains("mailboxIds/mb_receipts", updateBody);
         Assert.DoesNotContain("mb_inbox", updateBody);
 
         // Non-existent label throws ProviderRejectedException
-        await Assert.ThrowsAsync<ProviderRejectedException>(() =>
+        _ = await Assert.ThrowsAsync<ProviderRejectedException>(() =>
             provider.ApplyMutationAsync(acc, new MailMutationRequest(acc.Id, MailMutationKind.AddLabel, ["e1"], Label: "Does/Not/Exist")));
     }
 
@@ -963,15 +961,79 @@ public sealed class ProvidersTests
         Assert.Equal("Post Op appointment", ev.Description);
         Assert.Equal(new DateTimeOffset(2026, 12, 31, 18, 0, 0, TimeSpan.Zero), ev.Start);
         Assert.Equal(new DateTimeOffset(2026, 12, 31, 19, 0, 0, TimeSpan.Zero), ev.End);
-        Assert.Single(ev.Attendees!);
+        _ = Assert.Single(ev.Attendees!);
         Assert.Equal("rob@example.org", ev.Attendees![0].Email);
         Assert.DoesNotContain(ev.Attendees!, a => a.Email == "alarm@example.org");
     }
 
-    private sealed class ManualTimeProvider(DateTimeOffset initial) : TimeProvider
+    [Fact]
+    public void IcalCodec_ByDayInMonth_IsoDuration_And_TimeZoneResolution()
     {
-        private DateTimeOffset _now = initial;
-        public override DateTimeOffset GetUtcNow() => _now;
-        public void Advance(TimeSpan by) => _now += by;
+        // Positive, negative, and unindexed BYDAY monthly expansion
+        var start = new DateTimeOffset(2026, 1, 1, 9, 0, 0, TimeSpan.Zero);
+        var byDayEv = new IcalEventData(
+            Uid: "byday-1",
+            CalendarId: "cal-1",
+            Title: "Monthly Sync",
+            Start: start,
+            End: start.AddHours(1),
+            RRule: "FREQ=MONTHLY;BYDAY=2MO,-1FR;COUNT=4");
+        var byDayDates = IcalCodec.ExpandRecurrence(byDayEv, start, start.AddMonths(3));
+        Assert.Equal([new DateOnly(2026, 1, 12), new DateOnly(2026, 1, 30), new DateOnly(2026, 2, 9), new DateOnly(2026, 2, 27)],
+            [.. byDayDates.Select(e => DateOnly.FromDateTime(e.Start.UtcDateTime))]);
+
+        var unindexed = IcalCodec.ExpandRecurrence(
+            byDayEv with { RRule = "FREQ=MONTHLY;BYDAY=MO;COUNT=4" },
+            start, start.AddMonths(2));
+        Assert.All(unindexed, e => Assert.Equal(DayOfWeek.Monday, e.Start.DayOfWeek));
+        Assert.Equal(4, unindexed.Count);
+
+        // ISO durations (weeks, days, hours/minutes/seconds, negative) and timezone IDs (UTC, IANA, unknown)
+        const string ics = """
+            BEGIN:VCALENDAR
+            VERSION:2.0
+            BEGIN:VEVENT
+            UID:dur-1
+            DTSTART;TZID=UTC:20260601T100000
+            DURATION:P1W2DT3H4M5S
+            SUMMARY:Long Event
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:dur-2
+            DTSTART;TZID=America/New_York:20260601T100000
+            DURATION:-PT30M
+            SUMMARY:Negative Duration
+            END:VEVENT
+            BEGIN:VEVENT
+            UID:dur-3
+            DTSTART;TZID=Not/A_Real_Zone:20260601T100000
+            DURATION:PT
+            SUMMARY:Invalid Duration And Zone
+            END:VEVENT
+            END:VCALENDAR
+            """;
+
+        var parsed = IcalCodec.ParseEvents(ics, "cal-1");
+        Assert.Equal(3, parsed.Count);
+
+        var e1 = parsed[0];
+        Assert.Equal(new DateTimeOffset(2026, 6, 1, 10, 0, 0, TimeSpan.Zero), e1.Start);
+        Assert.Equal(TimeSpan.FromDays(9) + new TimeSpan(3, 4, 5), e1.End - e1.Start);
+
+        // Negative duration clamped to fallback (+1h)
+        var e2 = parsed[1];
+        Assert.Equal(TimeSpan.FromHours(1), e2.End - e2.Start);
+        Assert.Equal(TimeSpan.FromHours(-4), e2.Start.Offset); // EDT in June
+
+        // Invalid duration falls back to +1h; unknown zone falls back cleanly
+        var e3 = parsed[2];
+        Assert.Equal(TimeSpan.FromHours(1), e3.End - e3.Start);
+    }
+
+    sealed class ManualTimeProvider(DateTimeOffset initial) : TimeProvider
+    {
+        DateTimeOffset now = initial;
+        public override DateTimeOffset GetUtcNow() => now;
+        public void Advance(TimeSpan by) => now += by;
     }
 }

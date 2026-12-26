@@ -4,7 +4,7 @@ namespace Mailien.UI.Services;
 
 public static class UiComponentRegistry
 {
-    private static readonly Dictionary<string, Type> ComponentMap =
+    static readonly Dictionary<string, Type> ComponentMap =
         new(StringComparer.Ordinal)
         {
             ["ScopeTree"] = typeof(ScopeTreeWidget),
@@ -37,7 +37,7 @@ public static class UiComponentRegistry
     public static Dictionary<string, object?> BuildParameters(IReadOnlyDictionary<string, object?>? props)
     {
         var safeProps = props is null
-            ? new Dictionary<string, object?>(StringComparer.Ordinal)
+            ? [with(StringComparer.Ordinal)]
             : new Dictionary<string, object?>(props, StringComparer.Ordinal);
 
         return new Dictionary<string, object?>(StringComparer.Ordinal)

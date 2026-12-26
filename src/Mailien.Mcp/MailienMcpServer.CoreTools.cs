@@ -8,19 +8,20 @@ namespace Mailien.Mcp;
 
 public sealed partial class MailienMcpServer
 {
-    private static readonly HashSet<string> CommonWebmailDomains = new(StringComparer.OrdinalIgnoreCase)
-    {
+    static readonly HashSet<string> CommonWebmailDomains =
+    [
+        with(StringComparer.OrdinalIgnoreCase),
         "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com",
         "icloud.com", "me.com", "yahoo.com", "fastmail.com", "proton.me", "protonmail.com"
-    };
+    ];
 
-    private async Task<(JsonObject, bool)> ToolListAccountsAsync(McpPolicy policy, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolListAccountsAsync(McpPolicy policy, CancellationToken ct)
     {
-        var accounts = await _options.LocalStore.GetAccountsAsync(ct).ConfigureAwait(false);
+        var accounts = await options.LocalStore.GetAccountsAsync(ct).ConfigureAwait(false);
         var arr = new JsonArray();
         foreach (var acc in accounts)
         {
-            var ids = await _options.LocalStore.GetIdentitiesAsync(acc.Id, ct).ConfigureAwait(false);
+            var ids = await options.LocalStore.GetIdentitiesAsync(acc.Id, ct).ConfigureAwait(false);
             arr.Add(AccountToJson(acc, ids));
         }
 
@@ -38,10 +39,10 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolListMailboxesAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolListMailboxesAsync(JsonObject args, CancellationToken ct)
     {
-        var filterAccountId = GetString(args, "account_id").Trim();
-        var accounts = await _options.LocalStore.GetAccountsAsync(ct).ConfigureAwait(false);
+        string filterAccountId = GetString(args, "account_id").Trim();
+        var accounts = await options.LocalStore.GetAccountsAsync(ct).ConfigureAwait(false);
         var arr = new JsonArray();
         var unifiedUnread = new JsonObject
         {
@@ -57,14 +58,14 @@ public sealed partial class MailienMcpServer
         {
             if (!string.IsNullOrEmpty(filterAccountId) && acc.Id != filterAccountId)
                 continue;
-            var mbs = await _options.LocalStore.GetMailboxesAsync(acc.Id, ct).ConfigureAwait(false);
+            var mbs = await options.LocalStore.GetMailboxesAsync(acc.Id, ct).ConfigureAwait(false);
             foreach (var mb in mbs)
             {
                 arr.Add(MailboxToJson(mb));
-                var role = mb.Role?.ToLowerInvariant();
+                string? role = mb.Role?.ToLowerInvariant();
                 if (role is not null && unifiedUnread.ContainsKey(role))
                 {
-                    var cur = unifiedUnread[role]?.GetValue<int>() ?? 0;
+                    int cur = unifiedUnread[role]?.GetValue<int>() ?? 0;
                     unifiedUnread[role] = cur + mb.UnreadCount;
                 }
             }
@@ -79,15 +80,15 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolSyncMailAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolSyncMailAsync(JsonObject args, CancellationToken ct)
     {
-        var accountId = GetString(args, "account_id").Trim();
-        var includeCalendar = GetBool(args, "include_calendar");
-        var includeContacts = GetBool(args, "include_contacts");
+        string accountId = GetString(args, "account_id").Trim();
+        bool includeCalendar = GetBool(args, "include_calendar");
+        bool includeContacts = GetBool(args, "include_contacts");
 
-        if (_options.DemoMode && _options.SyncEngine is null)
+        if (options.DemoMode && options.SyncEngine is null)
         {
-            var inbox = await _options.LocalStore.ListThreadsAsync(label: "inbox", limit: 1000, ct: ct).ConfigureAwait(false);
+            var inbox = await options.LocalStore.ListThreadsAsync(label: "inbox", limit: 1000, ct: ct).ConfigureAwait(false);
             return (new JsonObject
             {
                 ["ok"] = true,
@@ -97,34 +98,34 @@ public sealed partial class MailienMcpServer
             }, false);
         }
 
-        if (_options.SyncEngine is null)
+        if (options.SyncEngine is null)
             return (MakeToolErrorPayload("SyncEngine is unavailable."), true);
 
         if (!string.IsNullOrEmpty(accountId))
         {
-            var syncRes = await _options.SyncEngine.SyncAccountAsync(accountId, ct).ConfigureAwait(false);
-            if (includeCalendar && _options.CalendarProvider is not null)
+            var syncRes = await options.SyncEngine.SyncAccountAsync(accountId, ct).ConfigureAwait(false);
+            if (includeCalendar && options.CalendarProvider is not null)
             {
-                var acc = await _options.LocalStore.GetAccountAsync(accountId, ct).ConfigureAwait(false);
+                var acc = await options.LocalStore.GetAccountAsync(accountId, ct).ConfigureAwait(false);
                 if (acc is not null)
                 {
-                    var calRes = await _options.CalendarProvider.SyncCalendarsAsync(acc, null, ct).ConfigureAwait(false);
+                    var calRes = await options.CalendarProvider.SyncCalendarsAsync(acc, null, ct).ConfigureAwait(false);
                     foreach (var c in calRes.Calendars)
-                        await _options.LocalStore.UpsertCalendarAsync(c, ct).ConfigureAwait(false);
+                        await options.LocalStore.UpsertCalendarAsync(c, ct).ConfigureAwait(false);
                     if (calRes.Events.Count > 0)
-                        await _options.LocalStore.UpsertCalendarEventsAsync(calRes.Events, ct).ConfigureAwait(false);
+                        await options.LocalStore.UpsertCalendarEventsAsync(calRes.Events, ct).ConfigureAwait(false);
                 }
             }
-            if (includeContacts && _options.ContactsProvider is not null)
+            if (includeContacts && options.ContactsProvider is not null)
             {
-                var acc = await _options.LocalStore.GetAccountAsync(accountId, ct).ConfigureAwait(false);
+                var acc = await options.LocalStore.GetAccountAsync(accountId, ct).ConfigureAwait(false);
                 if (acc is not null)
                 {
-                    var conRes = await _options.ContactsProvider.SyncContactsAsync(acc, null, ct).ConfigureAwait(false);
+                    var conRes = await options.ContactsProvider.SyncContactsAsync(acc, null, ct).ConfigureAwait(false);
                     foreach (var ab in conRes.AddressBooks)
-                        await _options.LocalStore.UpsertAddressBookAsync(ab, ct).ConfigureAwait(false);
+                        await options.LocalStore.UpsertAddressBookAsync(ab, ct).ConfigureAwait(false);
                     if (conRes.Contacts.Count > 0)
-                        await _options.LocalStore.UpsertContactsAsync(conRes.Contacts, ct).ConfigureAwait(false);
+                        await options.LocalStore.UpsertContactsAsync(conRes.Contacts, ct).ConfigureAwait(false);
                 }
             }
 
@@ -139,7 +140,7 @@ public sealed partial class MailienMcpServer
             }, false);
         }
 
-        await _options.SyncEngine.SyncAllAccountsAsync(ct).ConfigureAwait(false);
+        await options.SyncEngine.SyncAllAccountsAsync(ct).ConfigureAwait(false);
         return (new JsonObject
         {
             ["ok"] = true,
@@ -148,67 +149,26 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolListThreadsAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolListThreadsAsync(JsonObject args, CancellationToken ct)
     {
-        var scope = GetString(args, "scope", "unified:inbox").Trim();
-        var accountId = GetString(args, "account_id").Trim();
-        var label = GetString(args, "label").Trim();
-        var filter = GetString(args, "filter", "all").Trim().ToLowerInvariant();
-        var query = GetString(args, "query").Trim();
-        var limit = Math.Clamp(GetInt(args, "limit", 25), 1, 200);
-        var offset = Math.Max(0, GetInt(args, "offset", 0));
+        var (accountId, label, filter) = ResolveListThreadsScope(args);
+        string query = GetString(args, "query").Trim();
+        int limit = Math.Clamp(GetInt(args, "limit", 25), 1, 200);
+        int offset = Math.Max(0, GetInt(args, "offset", 0));
 
-        if (scope.StartsWith("account:", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(accountId))
-            accountId = scope["account:".Length..].Trim();
-        else if (scope.StartsWith("mailbox:", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(label))
-            label = scope["mailbox:".Length..].Trim();
-        else if (string.IsNullOrEmpty(label))
-        {
-            var normalized = scope.ToLowerInvariant();
-            if (normalized is "unified:inbox" or "inbox") label = "inbox";
-            else if (normalized is "starred") filter = "starred";
-            else if (normalized is "sent" or "drafts" or "trash" or "archive" or "spam" or "junk") label = normalized;
-        }
-
-        IReadOnlyList<ThreadRecord> threads;
-        if (_options.QueryEngine is not null)
-        {
-            var parts = new List<string>();
-            if (!string.IsNullOrEmpty(label))
-                parts.Add(label.Equals("inbox", StringComparison.OrdinalIgnoreCase) ? "in:inbox" : $"label:{label}");
-            if (filter == "unread")
-                parts.Add("unread:true");
-            else if (filter == "starred")
-                parts.Add("starred:true");
-            if (!string.IsNullOrEmpty(query))
-                parts.Add(query);
-
-            var compiledQuery = string.Join(' ', parts);
-            threads = await _options.QueryEngine.QueryThreadsAsync(compiledQuery, Math.Min(limit + offset + 50, 500), 0, ct).ConfigureAwait(false);
-        }
-        else
-        {
-            threads = await _options.LocalStore.ListThreadsAsync(
+        var threads = options.QueryEngine is not null
+            ? await options.QueryEngine.QueryThreadsAsync(BuildListThreadsQuery(label, filter, query), Math.Min(limit + offset + 50, 500), 0, ct).ConfigureAwait(false)
+            : await options.LocalStore.ListThreadsAsync(
                 string.IsNullOrEmpty(accountId) ? null : accountId,
                 string.IsNullOrEmpty(label) ? null : label,
                 limit: 500,
                 offset: 0,
                 ct: ct).ConfigureAwait(false);
-        }
 
-        IEnumerable<ThreadRecord> filtered = threads;
-        if (!string.IsNullOrEmpty(accountId))
-            filtered = filtered.Where(t => t.AccountId == accountId);
-        if (filter == "unread")
-            filtered = filtered.Where(t => t.UnreadCount > 0);
-        else if (filter == "starred")
-            filtered = filtered.Where(t => t.IsStarred);
-        if (_options.QueryEngine is null && !string.IsNullOrEmpty(query))
-            filtered = filtered.Where(t =>
-                t.Subject.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-                t.Snippet.Contains(query, StringComparison.OrdinalIgnoreCase));
-
-        var slice = filtered.Skip(offset).Take(limit).ToList();
+        var slice = FilterThreads(threads, accountId, filter, options.QueryEngine is null ? query : string.Empty)
+            .Skip(offset)
+            .Take(limit)
+            .ToList();
         var arr = new JsonArray();
         foreach (var t in slice)
             arr.Add(ThreadToJson(t));
@@ -221,25 +181,92 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolSearchEmailsAsync(JsonObject args, CancellationToken ct)
+    static (string AccountId, string Label, string Filter) ResolveListThreadsScope(JsonObject args)
     {
-        var query = GetString(args, "query").Trim();
-        var accountId = GetString(args, "account_id").Trim();
-        var from = GetString(args, "from").Trim();
-        var to = GetString(args, "to").Trim();
-        var subject = GetString(args, "subject").Trim();
-        var label = GetString(args, "label").Trim();
-        var hasAttachments = GetBool(args, "has_attachments");
-        var unreadOnly = GetBool(args, "unread_only");
-        var starredOnly = GetBool(args, "starred_only");
-        var includeTrashSpam = GetBool(args, "include_trash_spam");
+        string scope = GetString(args, "scope", "unified:inbox").Trim();
+        string accountId = GetString(args, "account_id").Trim();
+        string label = GetString(args, "label").Trim();
+        string filter = GetString(args, "filter", "all").Trim().ToLowerInvariant();
+
+        if (scope.StartsWith("account:", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(accountId))
+        {
+            accountId = scope["account:".Length..].Trim();
+        }
+        else if (scope.StartsWith("mailbox:", StringComparison.OrdinalIgnoreCase) && string.IsNullOrEmpty(label))
+        {
+            label = scope["mailbox:".Length..].Trim();
+        }
+        else if (string.IsNullOrEmpty(label))
+        {
+            string normalized = scope.ToLowerInvariant();
+            if (normalized is "unified:inbox" or "inbox")
+                label = "inbox";
+            else if (normalized is "starred")
+                filter = "starred";
+            else if (normalized is "sent" or "drafts" or "trash" or "archive" or "spam" or "junk")
+                label = normalized;
+        }
+
+        return (accountId, label, filter);
+    }
+
+    static string BuildListThreadsQuery(string label, string filter, string query)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrEmpty(label))
+            parts.Add(label.Equals("inbox", StringComparison.OrdinalIgnoreCase) ? "in:inbox" : $"label:{label}");
+        if (filter == "unread")
+            parts.Add("unread:true");
+        else if (filter == "starred")
+            parts.Add("starred:true");
+        if (!string.IsNullOrEmpty(query))
+            parts.Add(query);
+
+        return string.Join(' ', parts);
+    }
+
+    static IEnumerable<ThreadRecord> FilterThreads(
+        IReadOnlyList<ThreadRecord> threads,
+        string accountId,
+        string filter,
+        string localQuery)
+    {
+        IEnumerable<ThreadRecord> filtered = threads;
+        if (!string.IsNullOrEmpty(accountId))
+            filtered = filtered.Where(t => t.AccountId == accountId);
+        if (filter == "unread")
+            filtered = filtered.Where(t => t.UnreadCount > 0);
+        else if (filter == "starred")
+            filtered = filtered.Where(t => t.IsStarred);
+        if (!string.IsNullOrEmpty(localQuery))
+        {
+            filtered = filtered.Where(t =>
+                t.Subject.Contains(localQuery, StringComparison.OrdinalIgnoreCase) ||
+                t.Snippet.Contains(localQuery, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return filtered;
+    }
+
+    async Task<(JsonObject, bool)> ToolSearchEmailsAsync(JsonObject args, CancellationToken ct)
+    {
+        string query = GetString(args, "query").Trim();
+        string accountId = GetString(args, "account_id").Trim();
+        string from = GetString(args, "from").Trim();
+        string to = GetString(args, "to").Trim();
+        string subject = GetString(args, "subject").Trim();
+        string label = GetString(args, "label").Trim();
+        bool hasAttachments = GetBool(args, "has_attachments");
+        bool unreadOnly = GetBool(args, "unread_only");
+        bool starredOnly = GetBool(args, "starred_only");
+        bool includeTrashSpam = GetBool(args, "include_trash_spam");
         var afterDate = ParseIsoDate(GetString(args, "after_date"), endOfDayIfDateOnly: false);
         var beforeDate = ParseIsoDate(GetString(args, "before_date"), endOfDayIfDateOnly: true);
-        var limit = Math.Clamp(GetInt(args, "limit", 25), 1, 200);
-        var offset = Math.Max(0, GetInt(args, "offset", 0));
+        int limit = Math.Clamp(GetInt(args, "limit", 25), 1, 200);
+        int offset = Math.Max(0, GetInt(args, "offset", 0));
 
         IReadOnlyList<ThreadRecord> threads;
-        if (_options.QueryEngine is not null)
+        if (options.QueryEngine is not null)
         {
             var parts = new List<string>();
             if (!string.IsNullOrEmpty(label)) parts.Add($"label:{label}");
@@ -250,11 +277,11 @@ public sealed partial class MailienMcpServer
             if (starredOnly) parts.Add("starred:true");
             if (!string.IsNullOrEmpty(query)) parts.Add(query);
 
-            threads = await _options.QueryEngine.QueryThreadsAsync(string.Join(' ', parts), 500, 0, ct).ConfigureAwait(false);
+            threads = await options.QueryEngine.QueryThreadsAsync(string.Join(' ', parts), 500, 0, ct).ConfigureAwait(false);
         }
         else
         {
-            threads = await _options.LocalStore.ListThreadsAsync(
+            threads = await options.LocalStore.ListThreadsAsync(
                 string.IsNullOrEmpty(accountId) ? null : accountId,
                 string.IsNullOrEmpty(label) ? null : label,
                 limit: 500,
@@ -271,7 +298,10 @@ public sealed partial class MailienMcpServer
                     l.Equals("trash", StringComparison.OrdinalIgnoreCase) ||
                     l.Equals("spam", StringComparison.OrdinalIgnoreCase) ||
                     l.Equals("junk", StringComparison.OrdinalIgnoreCase)))
+            {
                 continue;
+            }
+
             if (hasAttachments && !t.HasAttachments)
                 continue;
             if (unreadOnly && t.UnreadCount == 0)
@@ -285,23 +315,31 @@ public sealed partial class MailienMcpServer
             if (!string.IsNullOrEmpty(subject) && !t.Subject.Contains(subject, StringComparison.OrdinalIgnoreCase))
                 continue;
 
-            if (!string.IsNullOrEmpty(to) || !string.IsNullOrEmpty(from) || (_options.QueryEngine is null && !string.IsNullOrEmpty(query)))
+            if (!string.IsNullOrEmpty(to) || !string.IsNullOrEmpty(from) || (options.QueryEngine is null && !string.IsNullOrEmpty(query)))
             {
-                var msgs = await _options.LocalStore.GetMessagesByThreadAsync(t.Id, ct).ConfigureAwait(false);
+                var msgs = await options.LocalStore.GetMessagesByThreadAsync(t.Id, ct).ConfigureAwait(false);
                 if (!string.IsNullOrEmpty(from) && !msgs.Any(m =>
                         m.From.Email.Contains(from, StringComparison.OrdinalIgnoreCase) ||
                         m.From.Name.Contains(from, StringComparison.OrdinalIgnoreCase)))
+                {
                     continue;
+                }
+
                 if (!string.IsNullOrEmpty(to) && !msgs.Any(m =>
                         m.To.Any(r => r.Email.Contains(to, StringComparison.OrdinalIgnoreCase) || r.Name.Contains(to, StringComparison.OrdinalIgnoreCase))))
+                {
                     continue;
-                if (_options.QueryEngine is null && !string.IsNullOrEmpty(query) &&
+                }
+
+                if (options.QueryEngine is null && !string.IsNullOrEmpty(query) &&
                     !t.Subject.Contains(query, StringComparison.OrdinalIgnoreCase) &&
                     !t.Snippet.Contains(query, StringComparison.OrdinalIgnoreCase) &&
                     !msgs.Any(m =>
                         m.BodyText.Contains(query, StringComparison.OrdinalIgnoreCase) ||
                         m.From.Formatted.Contains(query, StringComparison.OrdinalIgnoreCase)))
+                {
                     continue;
+                }
             }
 
             results.Add(t);
@@ -321,21 +359,21 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolGetThreadAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolGetThreadAsync(JsonObject args, CancellationToken ct)
     {
-        var threadId = GetString(args, "thread_id").Trim();
+        string threadId = GetString(args, "thread_id").Trim();
         if (string.IsNullOrEmpty(threadId))
             return (MakeToolErrorPayload("Missing required 'thread_id' parameter."), true);
 
-        var format = GetString(args, "format", "text");
-        var maxBodyChars = GetInt(args, "max_body_chars", 50000);
-        var markAsRead = GetBool(args, "mark_as_read");
+        string format = GetString(args, "format", "text");
+        int maxBodyChars = GetInt(args, "max_body_chars", 50000);
+        bool markAsRead = GetBool(args, "mark_as_read");
 
-        var thread = await _options.LocalStore.GetThreadAsync(threadId, ct).ConfigureAwait(false);
+        var thread = await options.LocalStore.GetThreadAsync(threadId, ct).ConfigureAwait(false);
         if (thread is null)
             return (MakeToolErrorPayload($"Thread not found: {threadId}"), true);
 
-        var msgs = (await _options.LocalStore.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false))
+        var msgs = (await options.LocalStore.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false))
             .OrderBy(m => m.Date)
             .ToList();
 
@@ -345,10 +383,8 @@ public sealed partial class MailienMcpServer
             if (unreadIds.Count > 0)
             {
                 await ApplyThreadMutationInternalAsync(thread, MailMutationKind.MarkRead, null, ct).ConfigureAwait(false);
-                thread = await _options.LocalStore.GetThreadAsync(threadId, ct).ConfigureAwait(false) ?? thread;
-                msgs = (await _options.LocalStore.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false))
-                    .OrderBy(m => m.Date)
-                    .ToList();
+                thread = await options.LocalStore.GetThreadAsync(threadId, ct).ConfigureAwait(false) ?? thread;
+                msgs = [.. (await options.LocalStore.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false)).OrderBy(m => m.Date)];
             }
         }
 
@@ -364,16 +400,16 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolGetMessageAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolGetMessageAsync(JsonObject args, CancellationToken ct)
     {
-        var messageId = GetString(args, "message_id").Trim();
+        string messageId = GetString(args, "message_id").Trim();
         if (string.IsNullOrEmpty(messageId))
             return (MakeToolErrorPayload("Missing required 'message_id' parameter."), true);
 
-        var format = GetString(args, "format", "text");
-        var maxBodyChars = GetInt(args, "max_body_chars", 50000);
+        string format = GetString(args, "format", "text");
+        int maxBodyChars = GetInt(args, "max_body_chars", 50000);
 
-        var msg = await _options.LocalStore.GetMessageAsync(messageId, ct).ConfigureAwait(false);
+        var msg = await options.LocalStore.GetMessageAsync(messageId, ct).ConfigureAwait(false);
         if (msg is null)
             return (MakeToolErrorPayload($"Message not found: {messageId}"), true);
 
@@ -384,32 +420,32 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolDownloadAttachmentAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolDownloadAttachmentAsync(JsonObject args, CancellationToken ct)
     {
-        var attachmentId = GetString(args, "attachment_id").Trim();
+        string attachmentId = GetString(args, "attachment_id").Trim();
         if (string.IsNullOrEmpty(attachmentId))
             return (MakeToolErrorPayload("Missing required 'attachment_id' parameter."), true);
 
-        var messageId = GetString(args, "message_id").Trim();
-        var destPath = GetString(args, "dest_path").Trim();
-        var includeText = GetBool(args, "include_text");
+        string messageId = GetString(args, "message_id").Trim();
+        string destPath = GetString(args, "dest_path").Trim();
+        bool includeText = GetBool(args, "include_text");
 
         MessageRecord? foundMsg = null;
         AttachmentRecord? foundAtt = null;
 
         if (!string.IsNullOrEmpty(messageId))
         {
-            foundMsg = await _options.LocalStore.GetMessageAsync(messageId, ct).ConfigureAwait(false);
+            foundMsg = await options.LocalStore.GetMessageAsync(messageId, ct).ConfigureAwait(false);
             foundAtt = foundMsg?.Attachments.FirstOrDefault(a => a.Id == attachmentId);
         }
         else
         {
-            var threads = await _options.LocalStore.ListThreadsAsync(limit: 500, ct: ct).ConfigureAwait(false);
+            var threads = await options.LocalStore.ListThreadsAsync(limit: 500, ct: ct).ConfigureAwait(false);
             foreach (var t in threads)
             {
                 if (!t.HasAttachments)
                     continue;
-                var msgs = await _options.LocalStore.GetMessagesByThreadAsync(t.Id, ct).ConfigureAwait(false);
+                var msgs = await options.LocalStore.GetMessagesByThreadAsync(t.Id, ct).ConfigureAwait(false);
                 foreach (var m in msgs)
                 {
                     var att = m.Attachments.FirstOrDefault(a => a.Id == attachmentId);
@@ -428,7 +464,7 @@ public sealed partial class MailienMcpServer
         if (foundMsg is null || foundAtt is null)
             return (MakeToolErrorPayload($"Attachment not found: {attachmentId}"), true);
 
-        var account = await _options.LocalStore.GetAccountAsync(foundMsg.AccountId, ct).ConfigureAwait(false);
+        var account = await options.LocalStore.GetAccountAsync(foundMsg.AccountId, ct).ConfigureAwait(false);
         var provider = ResolveMailProvider(foundMsg.AccountId);
         byte[]? bytes = null;
         if (account is not null && provider is not null)
@@ -444,17 +480,17 @@ public sealed partial class MailienMcpServer
         }
         else
         {
-            var cacheDir = Path.GetFullPath(_options.AttachmentCacheDirectory ?? Path.Combine(Path.GetTempPath(), "mailien-attachments"));
-            Directory.CreateDirectory(cacheDir);
-            var safeFileName = Path.GetFileName(string.IsNullOrWhiteSpace(foundAtt.Filename) ? attachmentId : foundAtt.Filename);
+            string cacheDir = Path.GetFullPath(options.AttachmentCacheDirectory ?? Path.Combine(Path.GetTempPath(), "mailien-attachments"));
+            _ = Directory.CreateDirectory(cacheDir);
+            string safeFileName = Path.GetFileName(string.IsNullOrWhiteSpace(foundAtt.Filename) ? attachmentId : foundAtt.Filename);
             targetPath = Path.GetFullPath(Path.Combine(cacheDir, $"{attachmentId}_{safeFileName}"));
             if (!targetPath.StartsWith(cacheDir + Path.DirectorySeparatorChar, StringComparison.Ordinal))
                 return (MakeToolErrorPayload("Invalid attachment filename."), true);
         }
 
-        var parentDir = Path.GetDirectoryName(targetPath);
+        string? parentDir = Path.GetDirectoryName(targetPath);
         if (!string.IsNullOrEmpty(parentDir))
-            Directory.CreateDirectory(parentDir);
+            _ = Directory.CreateDirectory(parentDir);
 
         await File.WriteAllBytesAsync(targetPath, bytes, ct).ConfigureAwait(false);
 
@@ -480,9 +516,9 @@ public sealed partial class MailienMcpServer
         return (res, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolUpdateThreadAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolUpdateThreadAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
     {
-        var action = GetString(args, "action").Trim().ToLowerInvariant();
+        string action = GetString(args, "action").Trim().ToLowerInvariant();
         string[] validActions =
         [
             "archive", "trash", "untrash", "purge", "spam",
@@ -500,12 +536,12 @@ public sealed partial class MailienMcpServer
         if (threadIds.Count == 0)
             return (MakeToolErrorPayload("Provide 'thread_id' or 'thread_ids'."), true);
 
-        var label = GetString(args, "label").Trim();
-        var needsLabel = action is "add_label" or "remove_label";
+        string label = GetString(args, "label").Trim();
+        bool needsLabel = action is "add_label" or "remove_label";
         if (needsLabel && string.IsNullOrEmpty(label))
             return (MakeToolErrorPayload($"Action '{action}' requires a 'label' parameter."), true);
 
-        var mutationKind = action switch
+        string mutationKind = action switch
         {
             "archive" => MailMutationKind.Archive,
             "trash" => MailMutationKind.Trash,
@@ -521,7 +557,7 @@ public sealed partial class MailienMcpServer
             _ => action
         };
 
-        var effectiveLabel = action switch
+        string? effectiveLabel = action switch
         {
             "untrash" => "Inbox",
             "spam" => "Spam",
@@ -529,12 +565,12 @@ public sealed partial class MailienMcpServer
         };
 
         var results = new JsonArray();
-        var succeeded = 0;
-        var failed = 0;
+        int succeeded = 0;
+        int failed = 0;
 
-        foreach (var tid in threadIds)
+        foreach (string tid in threadIds)
         {
-            var thread = await _options.LocalStore.GetThreadAsync(tid, ct).ConfigureAwait(false);
+            var thread = await options.LocalStore.GetThreadAsync(tid, ct).ConfigureAwait(false);
             if (thread is null)
             {
                 failed++;
@@ -573,9 +609,9 @@ public sealed partial class MailienMcpServer
         }, failed > 0 && succeeded == 0);
     }
 
-    private async Task<(JsonObject, bool)> ToolDeleteThreadAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolDeleteThreadAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
     {
-        var permanent = GetBool(args, "permanent");
+        bool permanent = GetBool(args, "permanent");
         if (permanent)
         {
             // SECURITY INVARIANT: strictly enforce AllowPermanentDelete policy before any delete/confirm check.
@@ -591,121 +627,115 @@ public sealed partial class MailienMcpServer
         return await ToolUpdateThreadAsync(forwarded, policy, ct).ConfigureAwait(false);
     }
 
-    private async Task ApplyThreadMutationInternalAsync(
+    async Task ApplyThreadMutationInternalAsync(
         ThreadRecord thread,
         string mutationKind,
         string? label,
         CancellationToken ct)
     {
-        var msgs = await _options.LocalStore.GetMessagesByThreadAsync(thread.Id, ct).ConfigureAwait(false);
-        var msgIds = msgs.Select(m => m.Id).ToList();
-        var req = new MailMutationRequest(thread.AccountId, mutationKind, msgIds, Label: label, ThreadId: thread.Id);
-
-        if (_options.SyncEngine is not null)
-        {
-            await _options.SyncEngine.EnqueueMutationAsync(req, ct).ConfigureAwait(false);
-        }
-        else
-        {
-            var provider = ResolveMailProvider(thread.AccountId);
-            if (provider is not null)
-            {
-                var acc = await _options.LocalStore.GetAccountAsync(thread.AccountId, ct).ConfigureAwait(false);
-                if (acc is not null)
-                    await provider.ApplyMutationAsync(acc, req, ct).ConfigureAwait(false);
-            }
-        }
+        var msgs = await options.LocalStore.GetMessagesByThreadAsync(thread.Id, ct).ConfigureAwait(false);
+        var req = new MailMutationRequest(thread.AccountId, mutationKind, [.. msgs.Select(m => m.Id)], Label: label, ThreadId: thread.Id);
+        await DispatchMutationAsync(thread.AccountId, req, ct).ConfigureAwait(false);
 
         if (mutationKind == MailMutationKind.PermanentDelete)
         {
             foreach (var m in msgs)
-                await _options.LocalStore.DeleteMessageAsync(m.Id, ct).ConfigureAwait(false);
-            await _options.LocalStore.DeleteThreadAsync(thread.Id, ct).ConfigureAwait(false);
+                await options.LocalStore.DeleteMessageAsync(m.Id, ct).ConfigureAwait(false);
+            await options.LocalStore.DeleteThreadAsync(thread.Id, ct).ConfigureAwait(false);
             return;
         }
 
-        var updatedMsgs = new List<MessageRecord>(msgs.Count);
-        foreach (var m in msgs)
+        var updatedMsgs = msgs.Select(m => ApplyMessageMutation(m, mutationKind, label)).ToList();
+        if (updatedMsgs.Count > 0)
+            await options.LocalStore.UpsertMessagesAsync(updatedMsgs, ct).ConfigureAwait(false);
+
+        var updatedThread = BuildUpdatedThread(thread, updatedMsgs, mutationKind, label);
+        await options.LocalStore.UpsertThreadsAsync([updatedThread], ct).ConfigureAwait(false);
+    }
+
+    async Task DispatchMutationAsync(string accountId, MailMutationRequest req, CancellationToken ct)
+    {
+        if (options.SyncEngine is not null)
         {
-            var labels = new List<string>(m.Labels);
-            bool isRead = m.IsRead;
-            bool isStarred = m.IsStarred;
-
-            switch (mutationKind)
-            {
-                case MailMutationKind.MarkRead:
-                    isRead = true;
-                    break;
-                case MailMutationKind.MarkUnread:
-                    isRead = false;
-                    break;
-                case MailMutationKind.Star:
-                    isStarred = true;
-                    break;
-                case MailMutationKind.Unstar:
-                    isStarred = false;
-                    break;
-                case MailMutationKind.Archive:
-                    labels.RemoveAll(l => l.Equals("Inbox", StringComparison.OrdinalIgnoreCase));
-                    break;
-                case MailMutationKind.Trash:
-                    labels.RemoveAll(l => l.Equals("Inbox", StringComparison.OrdinalIgnoreCase));
-                    if (!labels.Any(l => l.Equals("Trash", StringComparison.OrdinalIgnoreCase)))
-                        labels.Add("Trash");
-                    break;
-                case MailMutationKind.AddLabel when !string.IsNullOrWhiteSpace(label):
-                    if (!labels.Any(l => l.Equals(label, StringComparison.OrdinalIgnoreCase)))
-                        labels.Add(label);
-                    break;
-                case MailMutationKind.RemoveLabel when !string.IsNullOrWhiteSpace(label):
-                    labels.RemoveAll(l => l.Equals(label, StringComparison.OrdinalIgnoreCase));
-                    break;
-            }
-
-            updatedMsgs.Add(m with { IsRead = isRead, IsStarred = isStarred, Labels = labels });
+            await options.SyncEngine.EnqueueMutationAsync(req, ct).ConfigureAwait(false);
+            return;
         }
 
-        if (updatedMsgs.Count > 0)
-            await _options.LocalStore.UpsertMessagesAsync(updatedMsgs, ct).ConfigureAwait(false);
+        var provider = ResolveMailProvider(accountId);
+        if (provider is null)
+            return;
 
-        var threadLabels = new List<string>(thread.Labels);
+        var acc = await options.LocalStore.GetAccountAsync(accountId, ct).ConfigureAwait(false);
+        if (acc is not null)
+            await provider.ApplyMutationAsync(acc, req, ct).ConfigureAwait(false);
+    }
+
+    static MessageRecord ApplyMessageMutation(MessageRecord msg, string mutationKind, string? label)
+    {
+        var labels = ApplyLabelMutation(msg.Labels, mutationKind, label);
+        bool isRead = mutationKind switch
+        {
+            MailMutationKind.MarkRead => true,
+            MailMutationKind.MarkUnread => false,
+            _ => msg.IsRead
+        };
+        bool isStarred = mutationKind switch
+        {
+            MailMutationKind.Star => true,
+            MailMutationKind.Unstar => false,
+            _ => msg.IsStarred
+        };
+        return msg with { IsRead = isRead, IsStarred = isStarred, Labels = labels };
+    }
+
+    static List<string> ApplyLabelMutation(IReadOnlyList<string> currentLabels, string mutationKind, string? label)
+    {
+        var labels = new List<string>(currentLabels);
         switch (mutationKind)
         {
             case MailMutationKind.Archive:
-                threadLabels.RemoveAll(l => l.Equals("Inbox", StringComparison.OrdinalIgnoreCase));
+                _ = labels.RemoveAll(l => l.Equals("Inbox", StringComparison.OrdinalIgnoreCase));
                 break;
             case MailMutationKind.Trash:
-                threadLabels.RemoveAll(l => l.Equals("Inbox", StringComparison.OrdinalIgnoreCase));
-                if (!threadLabels.Any(l => l.Equals("Trash", StringComparison.OrdinalIgnoreCase)))
-                    threadLabels.Add("Trash");
+                _ = labels.RemoveAll(l => l.Equals("Inbox", StringComparison.OrdinalIgnoreCase));
+                AddLabelIfMissing(labels, "Trash");
                 break;
             case MailMutationKind.AddLabel when !string.IsNullOrWhiteSpace(label):
-                if (!threadLabels.Any(l => l.Equals(label, StringComparison.OrdinalIgnoreCase)))
-                    threadLabels.Add(label);
+                AddLabelIfMissing(labels, label);
                 break;
             case MailMutationKind.RemoveLabel when !string.IsNullOrWhiteSpace(label):
-                threadLabels.RemoveAll(l => l.Equals(label, StringComparison.OrdinalIgnoreCase));
+                _ = labels.RemoveAll(l => l.Equals(label, StringComparison.OrdinalIgnoreCase));
+                break;
+            default:
                 break;
         }
-
-        var updatedThread = thread with
-        {
-            UnreadCount = mutationKind == MailMutationKind.MarkRead
-                ? 0
-                : mutationKind == MailMutationKind.MarkUnread
-                    ? Math.Max(1, msgs.Count)
-                    : updatedMsgs.Count > 0 ? updatedMsgs.Count(m => !m.IsRead) : thread.UnreadCount,
-            IsStarred = mutationKind == MailMutationKind.Star
-                ? true
-                : mutationKind == MailMutationKind.Unstar
-                    ? false
-                    : updatedMsgs.Count > 0 ? updatedMsgs.Any(m => m.IsStarred) : thread.IsStarred,
-            Labels = threadLabels
-        };
-        await _options.LocalStore.UpsertThreadsAsync([updatedThread], ct).ConfigureAwait(false);
+        return labels;
     }
 
-    private async Task<(JsonObject, bool)> ToolSendEmailAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
+    static void AddLabelIfMissing(List<string> labels, string label)
+    {
+        if (!labels.Any(l => l.Equals(label, StringComparison.OrdinalIgnoreCase)))
+            labels.Add(label);
+    }
+
+    static ThreadRecord BuildUpdatedThread(
+        ThreadRecord thread,
+        List<MessageRecord> updatedMsgs,
+        string mutationKind,
+        string? label) => thread with
+        {
+            UnreadCount = mutationKind switch
+            {
+                MailMutationKind.MarkRead => 0,
+                MailMutationKind.MarkUnread => Math.Max(1, updatedMsgs.Count),
+                _ => updatedMsgs.Count > 0 ? updatedMsgs.Count(m => !m.IsRead) : thread.UnreadCount
+            },
+            IsStarred = mutationKind == MailMutationKind.Star
+                || (mutationKind != MailMutationKind.Unstar && (updatedMsgs.Count > 0 ? updatedMsgs.Any(m => m.IsStarred) : thread.IsStarred)),
+            Labels = ApplyLabelMutation(thread.Labels, mutationKind, label)
+        };
+
+    async Task<(JsonObject, bool)> ToolSendEmailAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
     {
         // SECURITY INVARIANT: strictly enforce AllowSend policy.
         if (!policy.AllowSend)
@@ -725,9 +755,9 @@ public sealed partial class MailienMcpServer
         if (account is null || identity is null)
             return (MakeToolErrorPayload(idErr ?? "No sending identity available."), true);
 
-        var subject = GetString(args, "subject");
-        var bodyText = GetString(args, "body_text");
-        var bodyHtml = GetString(args, "body_html");
+        string subject = GetString(args, "subject");
+        string bodyText = GetString(args, "body_text");
+        string bodyHtml = GetString(args, "body_html");
         if (GetBool(args, "include_signature") && !string.IsNullOrWhiteSpace(identity.Signature))
             bodyText = $"{bodyText}\n\n-- \n{identity.Signature}";
 
@@ -758,9 +788,9 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolReplyToMessageAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolReplyToMessageAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
     {
-        var asDraft = GetBool(args, "as_draft");
+        bool asDraft = GetBool(args, "as_draft");
         // SECURITY INVARIANT: strictly enforce AllowSend whenever sending (not saving as draft).
         if (!asDraft && !policy.AllowSend)
             return (MakeToolErrorPayload("Sending email is disabled by MCP policy (AllowSend=false). Pass as_draft=true to save a reply draft instead."), true);
@@ -797,16 +827,18 @@ public sealed partial class MailienMcpServer
         }
 
         var bcc = ParseRecipients(args, "bcc");
-        var subject = GetString(args, "subject").Trim();
+        string subject = GetString(args, "subject").Trim();
         if (string.IsNullOrEmpty(subject))
+        {
             subject = orig.Subject.StartsWith("Re:", StringComparison.OrdinalIgnoreCase)
                 ? orig.Subject
                 : $"Re: {orig.Subject}";
+        }
 
-        var bodyText = GetString(args, "body_text");
+        string bodyText = GetString(args, "body_text");
         if (GetBool(args, "quote_original", fallback: true))
             bodyText += QuotePlainReply(orig);
-        var bodyHtml = GetString(args, "body_html");
+        string bodyHtml = GetString(args, "body_html");
 
         if (asDraft)
         {
@@ -824,7 +856,7 @@ public sealed partial class MailienMcpServer
                 BodyHtml: string.IsNullOrWhiteSpace(bodyHtml) ? null : bodyHtml,
                 Attachments: [],
                 UpdatedAt: DateTimeOffset.UtcNow);
-            await _options.LocalStore.UpsertDraftAsync(draft, ct).ConfigureAwait(false);
+            await options.LocalStore.UpsertDraftAsync(draft, ct).ConfigureAwait(false);
             return (new JsonObject
             {
                 ["ok"] = true,
@@ -860,9 +892,9 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolForwardMessageAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolForwardMessageAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
     {
-        var asDraft = GetBool(args, "as_draft");
+        bool asDraft = GetBool(args, "as_draft");
         // SECURITY INVARIANT: strictly enforce AllowSend whenever sending (not saving as draft).
         if (!asDraft && !policy.AllowSend)
             return (MakeToolErrorPayload("Sending email is disabled by MCP policy (AllowSend=false). Pass as_draft=true to save a forward draft instead."), true);
@@ -885,16 +917,18 @@ public sealed partial class MailienMcpServer
         if (account is null || identity is null)
             return (MakeToolErrorPayload(idErr ?? "No sending identity available."), true);
 
-        var subject = GetString(args, "subject").Trim();
+        string subject = GetString(args, "subject").Trim();
         if (string.IsNullOrEmpty(subject))
+        {
             subject = orig.Subject.StartsWith("Fwd:", StringComparison.OrdinalIgnoreCase)
                 ? orig.Subject
                 : $"Fwd: {orig.Subject}";
+        }
 
-        var intro = GetString(args, "body_text");
-        var bodyText = $"{intro}\n\n---------- Forwarded message ---------\n" +
+        string intro = GetString(args, "body_text");
+        string bodyText = $"{intro}\n\n---------- Forwarded message ---------\n" +
                        $"From: {orig.From.Formatted}\nDate: {orig.Date:R}\nSubject: {orig.Subject}\n\n{orig.BodyText}";
-        var bodyHtml = GetString(args, "body_html");
+        string bodyHtml = GetString(args, "body_html");
 
         if (asDraft)
         {
@@ -912,7 +946,7 @@ public sealed partial class MailienMcpServer
                 BodyHtml: string.IsNullOrWhiteSpace(bodyHtml) ? null : bodyHtml,
                 Attachments: [],
                 UpdatedAt: DateTimeOffset.UtcNow);
-            await _options.LocalStore.UpsertDraftAsync(draft, ct).ConfigureAwait(false);
+            await options.LocalStore.UpsertDraftAsync(draft, ct).ConfigureAwait(false);
             return (new JsonObject
             {
                 ["ok"] = true,
@@ -945,25 +979,25 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(MessageRecord? Message, string? Error)> ResolveTargetMessageAsync(JsonObject args, CancellationToken ct)
+    async Task<(MessageRecord? Message, string? Error)> ResolveTargetMessageAsync(JsonObject args, CancellationToken ct)
     {
-        var messageId = GetString(args, "message_id").Trim();
-        var threadId = GetString(args, "thread_id").Trim();
+        string messageId = GetString(args, "message_id").Trim();
+        string threadId = GetString(args, "thread_id").Trim();
         if (string.IsNullOrEmpty(messageId) && string.IsNullOrEmpty(threadId))
             return (null, "Provide either 'message_id' or 'thread_id'.");
 
         if (!string.IsNullOrEmpty(messageId))
         {
-            var msg = await _options.LocalStore.GetMessageAsync(messageId, ct).ConfigureAwait(false);
+            var msg = await options.LocalStore.GetMessageAsync(messageId, ct).ConfigureAwait(false);
             return msg is null ? (null, $"Message not found: {messageId}") : (msg, null);
         }
 
-        var msgs = await _options.LocalStore.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false);
+        var msgs = await options.LocalStore.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false);
         var latest = msgs.OrderByDescending(m => m.Date).FirstOrDefault();
         return latest is null ? (null, $"No messages found for thread: {threadId}") : (latest, null);
     }
 
-    private async Task<(string? SentId, string? Error)> SendMessageInternalAsync(
+    async Task<(string? SentId, string? Error)> SendMessageInternalAsync(
         AccountRecord account,
         SendMessageRequest req,
         CancellationToken ct)
@@ -971,20 +1005,20 @@ public sealed partial class MailienMcpServer
         var provider = ResolveMailProvider(account.Id);
         if (provider is not null)
         {
-            var sentId = await provider.SendMessageAsync(account, req, ct).ConfigureAwait(false);
+            string sentId = await provider.SendMessageAsync(account, req, ct).ConfigureAwait(false);
             return (sentId, null);
         }
 
-        if (_options.DemoMode)
+        if (options.DemoMode)
             return ($"demo-sent-{Guid.NewGuid():N}", null);
 
         return (null, "Mail provider is unavailable for sending.");
     }
 
-    private async Task<(JsonObject, bool)> ToolListDraftsAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolListDraftsAsync(JsonObject args, CancellationToken ct)
     {
-        var accountId = GetString(args, "account_id").Trim();
-        var drafts = await _options.LocalStore.ListDraftsAsync(
+        string accountId = GetString(args, "account_id").Trim();
+        var drafts = await options.LocalStore.ListDraftsAsync(
             string.IsNullOrEmpty(accountId) ? null : accountId, ct).ConfigureAwait(false);
         var arr = new JsonArray();
         foreach (var d in drafts)
@@ -998,12 +1032,12 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolSaveDraftAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolSaveDraftAsync(JsonObject args, CancellationToken ct)
     {
-        var draftId = GetString(args, "draft_id").Trim();
+        string draftId = GetString(args, "draft_id").Trim();
         var existing = string.IsNullOrEmpty(draftId)
             ? null
-            : await _options.LocalStore.GetDraftAsync(draftId, ct).ConfigureAwait(false);
+            : await options.LocalStore.GetDraftAsync(draftId, ct).ConfigureAwait(false);
 
         var (account, identity, idErr) = await ResolveIdentityAsync(
             string.IsNullOrWhiteSpace(GetString(args, "account_id")) ? (existing?.AccountId ?? string.Empty) : GetString(args, "account_id"),
@@ -1017,7 +1051,7 @@ public sealed partial class MailienMcpServer
         var cc = args.ContainsKey("cc") ? ParseRecipients(args, "cc") : (existing?.Cc.ToList() ?? []);
         var bcc = args.ContainsKey("bcc") ? ParseRecipients(args, "bcc") : (existing?.Bcc.ToList() ?? []);
 
-        var bodyHtml = args.ContainsKey("body_html") ? GetString(args, "body_html") : existing?.BodyHtml;
+        string? bodyHtml = args.ContainsKey("body_html") ? GetString(args, "body_html") : existing?.BodyHtml;
         var draft = new DraftRecord(
             Id: existing?.Id ?? (string.IsNullOrEmpty(draftId) ? Guid.NewGuid().ToString("N") : draftId),
             AccountId: account.Id,
@@ -1034,7 +1068,7 @@ public sealed partial class MailienMcpServer
             UpdatedAt: DateTimeOffset.UtcNow,
             ScheduledSendAt: existing?.ScheduledSendAt);
 
-        await _options.LocalStore.UpsertDraftAsync(draft, ct).ConfigureAwait(false);
+        await options.LocalStore.UpsertDraftAsync(draft, ct).ConfigureAwait(false);
         return (new JsonObject
         {
             ["ok"] = true,
@@ -1042,17 +1076,17 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolDeleteDraftAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolDeleteDraftAsync(JsonObject args, CancellationToken ct)
     {
-        var draftId = GetString(args, "draft_id").Trim();
+        string draftId = GetString(args, "draft_id").Trim();
         if (string.IsNullOrEmpty(draftId))
             return (MakeToolErrorPayload("Missing required 'draft_id' parameter."), true);
 
-        var existing = await _options.LocalStore.GetDraftAsync(draftId, ct).ConfigureAwait(false);
+        var existing = await options.LocalStore.GetDraftAsync(draftId, ct).ConfigureAwait(false);
         if (existing is null)
             return (MakeToolErrorPayload($"Draft not found: {draftId}"), true);
 
-        await _options.LocalStore.DeleteDraftAsync(draftId, ct).ConfigureAwait(false);
+        await options.LocalStore.DeleteDraftAsync(draftId, ct).ConfigureAwait(false);
         return (new JsonObject
         {
             ["ok"] = true,
@@ -1061,17 +1095,17 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolSendDraftAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolSendDraftAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
     {
         // SECURITY INVARIANT: strictly enforce AllowSend policy.
         if (!policy.AllowSend)
             return (MakeToolErrorPayload("Sending email is disabled by MCP policy (AllowSend=false)."), true);
 
-        var draftId = GetString(args, "draft_id").Trim();
+        string draftId = GetString(args, "draft_id").Trim();
         if (string.IsNullOrEmpty(draftId))
             return (MakeToolErrorPayload("Missing required 'draft_id' parameter."), true);
 
-        var draft = await _options.LocalStore.GetDraftAsync(draftId, ct).ConfigureAwait(false);
+        var draft = await options.LocalStore.GetDraftAsync(draftId, ct).ConfigureAwait(false);
         if (draft is null)
             return (MakeToolErrorPayload($"Draft not found: {draftId}"), true);
 
@@ -1097,7 +1131,7 @@ public sealed partial class MailienMcpServer
         if (sendErr is not null)
             return (MakeToolErrorPayload(sendErr), true);
 
-        await _options.LocalStore.DeleteDraftAsync(draft.Id, ct).ConfigureAwait(false);
+        await options.LocalStore.DeleteDraftAsync(draft.Id, ct).ConfigureAwait(false);
         return (new JsonObject
         {
             ["ok"] = true,
@@ -1107,10 +1141,10 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolListCalendarsAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolListCalendarsAsync(JsonObject args, CancellationToken ct)
     {
-        var accountId = GetString(args, "account_id").Trim();
-        var calendars = await _options.LocalStore.GetCalendarsAsync(
+        string accountId = GetString(args, "account_id").Trim();
+        var calendars = await options.LocalStore.GetCalendarsAsync(
             string.IsNullOrEmpty(accountId) ? null : accountId, ct).ConfigureAwait(false);
         var arr = new JsonArray();
         foreach (var c in calendars)
@@ -1124,23 +1158,23 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolListCalendarEventsAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolListCalendarEventsAsync(JsonObject args, CancellationToken ct)
     {
         var start = ParseIsoDate(GetString(args, "start_date"), endOfDayIfDateOnly: false)
             ?? new DateTimeOffset(DateTime.UtcNow.Date, TimeSpan.Zero);
         var end = ParseIsoDate(GetString(args, "end_date"), endOfDayIfDateOnly: true)
             ?? start.AddDays(7);
-        var calendarId = GetString(args, "calendar_id").Trim();
-        var onlyVisible = GetBool(args, "only_visible");
+        string calendarId = GetString(args, "calendar_id").Trim();
+        bool onlyVisible = GetBool(args, "only_visible");
 
         HashSet<string>? visibleIds = null;
         if (onlyVisible)
         {
-            var cals = await _options.LocalStore.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
+            var cals = await options.LocalStore.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
             visibleIds = cals.Where(c => c.IsVisible).Select(c => c.Id).ToHashSet(StringComparer.Ordinal);
         }
 
-        var events = await _options.LocalStore.GetCalendarEventsAsync(
+        var events = await options.LocalStore.GetCalendarEventsAsync(
             start, end, string.IsNullOrEmpty(calendarId) ? null : calendarId, ct).ConfigureAwait(false);
         var arr = new JsonArray();
         foreach (var ev in events)
@@ -1158,19 +1192,19 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolSaveCalendarEventAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolSaveCalendarEventAsync(JsonObject args, CancellationToken ct)
     {
-        var title = GetString(args, "title").Trim();
+        string title = GetString(args, "title").Trim();
         if (string.IsNullOrEmpty(title))
             return (MakeToolErrorPayload("Missing required 'title' parameter."), true);
 
-        var allDay = GetBool(args, "all_day");
+        bool allDay = GetBool(args, "all_day");
         var start = CombineDateAndTime(GetString(args, "start_date"), GetString(args, "start_time"), allDay);
         if (start is null)
             return (MakeToolErrorPayload("Valid 'start_date' is required."), true);
 
-        var endDateStr = GetString(args, "end_date");
-        var endTimeStr = GetString(args, "end_time");
+        string endDateStr = GetString(args, "end_date");
+        string endTimeStr = GetString(args, "end_time");
         var end = CombineDateAndTime(
             string.IsNullOrWhiteSpace(endDateStr) ? GetString(args, "start_date") : endDateStr,
             endTimeStr,
@@ -1179,18 +1213,18 @@ public sealed partial class MailienMcpServer
         if (end is null || (string.IsNullOrWhiteSpace(endDateStr) && string.IsNullOrWhiteSpace(endTimeStr)))
             end = allDay ? start.Value.AddDays(1) : start.Value.AddHours(1);
 
-        var calendarId = GetString(args, "calendar_id").Trim();
-        var calendars = await _options.LocalStore.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
+        string calendarId = GetString(args, "calendar_id").Trim();
+        var calendars = await options.LocalStore.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
         if (string.IsNullOrEmpty(calendarId))
         {
             var primary = calendars.FirstOrDefault(c => c.IsDefault && !c.IsReadOnly)
                 ?? calendars.FirstOrDefault(c => !c.IsReadOnly)
-                ?? calendars.FirstOrDefault();
+                ?? (calendars.Count > 0 ? calendars[0] : null);
             calendarId = primary?.Id ?? "default";
         }
 
         var attendees = ParseRecipients(args, "attendees").Select(a => a.Email).ToList();
-        var eventId = GetString(args, "event_id").Trim();
+        string eventId = GetString(args, "event_id").Trim();
         var ev = new CalendarEventRecord(
             Id: string.IsNullOrEmpty(eventId) ? Guid.NewGuid().ToString("N") : eventId,
             CalendarId: calendarId,
@@ -1201,14 +1235,14 @@ public sealed partial class MailienMcpServer
             IsAllDay: allDay);
 
         var cal = calendars.FirstOrDefault(c => c.Id == calendarId);
-        if (_options.CalendarProvider is not null && cal is not null)
+        if (options.CalendarProvider is not null && cal is not null)
         {
-            var acc = await _options.LocalStore.GetAccountAsync(cal.AccountId, ct).ConfigureAwait(false);
+            var acc = await options.LocalStore.GetAccountAsync(cal.AccountId, ct).ConfigureAwait(false);
             if (acc is not null)
-                ev = await _options.CalendarProvider.UpsertEventAsync(acc, ev, ct).ConfigureAwait(false);
+                ev = await options.CalendarProvider.UpsertEventAsync(acc, ev, ct).ConfigureAwait(false);
         }
 
-        await _options.LocalStore.UpsertCalendarEventsAsync([ev], ct).ConfigureAwait(false);
+        await options.LocalStore.UpsertCalendarEventsAsync([ev], ct).ConfigureAwait(false);
         return (new JsonObject
         {
             ["ok"] = true,
@@ -1216,26 +1250,26 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolDeleteCalendarEventAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolDeleteCalendarEventAsync(JsonObject args, CancellationToken ct)
     {
-        var eventId = GetString(args, "event_id").Trim();
+        string eventId = GetString(args, "event_id").Trim();
         if (string.IsNullOrEmpty(eventId))
             return (MakeToolErrorPayload("Missing required 'event_id' parameter."), true);
 
-        var calendarId = GetString(args, "calendar_id").Trim();
-        if (_options.CalendarProvider is not null && !string.IsNullOrEmpty(calendarId))
+        string calendarId = GetString(args, "calendar_id").Trim();
+        if (options.CalendarProvider is not null && !string.IsNullOrEmpty(calendarId))
         {
-            var cals = await _options.LocalStore.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
+            var cals = await options.LocalStore.GetCalendarsAsync(ct: ct).ConfigureAwait(false);
             var cal = cals.FirstOrDefault(c => c.Id == calendarId);
             if (cal is not null)
             {
-                var acc = await _options.LocalStore.GetAccountAsync(cal.AccountId, ct).ConfigureAwait(false);
+                var acc = await options.LocalStore.GetAccountAsync(cal.AccountId, ct).ConfigureAwait(false);
                 if (acc is not null)
-                    await _options.CalendarProvider.DeleteEventAsync(acc, calendarId, eventId, ct).ConfigureAwait(false);
+                    await options.CalendarProvider.DeleteEventAsync(acc, calendarId, eventId, ct).ConfigureAwait(false);
             }
         }
 
-        await _options.LocalStore.DeleteCalendarEventAsync(eventId, ct).ConfigureAwait(false);
+        await options.LocalStore.DeleteCalendarEventAsync(eventId, ct).ConfigureAwait(false);
         return (new JsonObject
         {
             ["ok"] = true,
@@ -1244,16 +1278,16 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolRsvpInviteAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolRsvpInviteAsync(JsonObject args, McpPolicy policy, CancellationToken ct)
     {
-        var messageId = GetString(args, "message_id").Trim();
-        var status = GetString(args, "status").Trim().ToUpperInvariant();
+        string messageId = GetString(args, "message_id").Trim();
+        string status = GetString(args, "status").Trim().ToUpperInvariant();
         if (string.IsNullOrEmpty(messageId))
             return (MakeToolErrorPayload("Missing required 'message_id' parameter."), true);
         if (status is not ("ACCEPTED" or "TENTATIVE" or "DECLINED"))
             return (MakeToolErrorPayload("Invalid status. Expected ACCEPTED, TENTATIVE, or DECLINED."), true);
 
-        var msg = await _options.LocalStore.GetMessageAsync(messageId, ct).ConfigureAwait(false);
+        var msg = await options.LocalStore.GetMessageAsync(messageId, ct).ConfigureAwait(false);
         if (msg is null)
             return (MakeToolErrorPayload($"Message not found: {messageId}"), true);
 
@@ -1267,9 +1301,9 @@ public sealed partial class MailienMcpServer
                 ["responded_at"] = DateTimeOffset.UtcNow.ToString("O")
             }.ToJsonString(),
             UpdatedAt: DateTimeOffset.UtcNow);
-        await _options.LocalStore.UpsertAnnotationAsync(annotation, ct).ConfigureAwait(false);
+        await options.LocalStore.UpsertAnnotationAsync(annotation, ct).ConfigureAwait(false);
 
-        var replySent = false;
+        bool replySent = false;
         if (policy.AllowSend)
         {
             var (account, identity, _) = await ResolveIdentityAsync(msg.AccountId, string.Empty, string.Empty, ct).ConfigureAwait(false);
@@ -1296,10 +1330,10 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolListAddressBooksAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolListAddressBooksAsync(JsonObject args, CancellationToken ct)
     {
-        var accountId = GetString(args, "account_id").Trim();
-        var books = await _options.LocalStore.GetAddressBooksAsync(
+        string accountId = GetString(args, "account_id").Trim();
+        var books = await options.LocalStore.GetAddressBooksAsync(
             string.IsNullOrEmpty(accountId) ? null : accountId, ct).ConfigureAwait(false);
         var arr = new JsonArray();
         foreach (var b in books)
@@ -1313,16 +1347,16 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolSearchContactsAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolSearchContactsAsync(JsonObject args, CancellationToken ct)
     {
-        var query = GetString(args, "query").Trim();
-        var addressBookId = GetString(args, "address_book_id").Trim();
-        var limit = Math.Clamp(GetInt(args, "limit", 50), 1, 200);
+        string query = GetString(args, "query").Trim();
+        string addressBookId = GetString(args, "address_book_id").Trim();
+        int limit = Math.Clamp(GetInt(args, "limit", 50), 1, 200);
 
         var contacts = string.IsNullOrEmpty(query)
-            ? await _options.LocalStore.GetContactsAsync(
+            ? await options.LocalStore.GetContactsAsync(
                 string.IsNullOrEmpty(addressBookId) ? null : addressBookId, limit, 0, ct).ConfigureAwait(false)
-            : await _options.LocalStore.SearchContactsAsync(query, limit, ct).ConfigureAwait(false);
+            : await options.LocalStore.SearchContactsAsync(query, limit, ct).ConfigureAwait(false);
 
         var arr = new JsonArray();
         foreach (var c in contacts)
@@ -1336,11 +1370,11 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolSaveContactAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolSaveContactAsync(JsonObject args, CancellationToken ct)
     {
-        var displayName = GetString(args, "display_name").Trim();
-        var email = GetString(args, "email").Trim();
-        var secondary = GetString(args, "secondary_email").Trim();
+        string displayName = GetString(args, "display_name").Trim();
+        string email = GetString(args, "email").Trim();
+        string secondary = GetString(args, "secondary_email").Trim();
         var groups = GetStringList(args, "groups");
 
         var emails = new List<string>();
@@ -1350,27 +1384,27 @@ public sealed partial class MailienMcpServer
         if (string.IsNullOrEmpty(displayName) && emails.Count == 0)
             return (MakeToolErrorPayload("Provide at least 'display_name' or 'email'."), true);
 
-        var contactId = GetString(args, "contact_id").Trim();
+        string contactId = GetString(args, "contact_id").Trim();
         var contact = new ContactRecord(
             Id: string.IsNullOrEmpty(contactId) ? Guid.NewGuid().ToString("N") : contactId,
             DisplayName: string.IsNullOrEmpty(displayName) ? emails[0] : displayName,
             Emails: emails,
             Groups: groups);
 
-        var addressBookId = GetString(args, "address_book_id").Trim();
-        if (_options.ContactsProvider is not null && !string.IsNullOrEmpty(addressBookId))
+        string addressBookId = GetString(args, "address_book_id").Trim();
+        if (options.ContactsProvider is not null && !string.IsNullOrEmpty(addressBookId))
         {
-            var books = await _options.LocalStore.GetAddressBooksAsync(ct: ct).ConfigureAwait(false);
+            var books = await options.LocalStore.GetAddressBooksAsync(ct: ct).ConfigureAwait(false);
             var ab = books.FirstOrDefault(b => b.Id == addressBookId);
             if (ab is not null)
             {
-                var acc = await _options.LocalStore.GetAccountAsync(ab.AccountId, ct).ConfigureAwait(false);
+                var acc = await options.LocalStore.GetAccountAsync(ab.AccountId, ct).ConfigureAwait(false);
                 if (acc is not null)
-                    contact = await _options.ContactsProvider.UpsertContactAsync(acc, addressBookId, contact, ct).ConfigureAwait(false);
+                    contact = await options.ContactsProvider.UpsertContactAsync(acc, addressBookId, contact, ct).ConfigureAwait(false);
             }
         }
 
-        await _options.LocalStore.UpsertContactsAsync([contact], ct).ConfigureAwait(false);
+        await options.LocalStore.UpsertContactsAsync([contact], ct).ConfigureAwait(false);
         return (new JsonObject
         {
             ["ok"] = true,
@@ -1378,26 +1412,26 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolDeleteContactAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolDeleteContactAsync(JsonObject args, CancellationToken ct)
     {
-        var contactId = GetString(args, "contact_id").Trim();
+        string contactId = GetString(args, "contact_id").Trim();
         if (string.IsNullOrEmpty(contactId))
             return (MakeToolErrorPayload("Missing required 'contact_id' parameter."), true);
 
-        var addressBookId = GetString(args, "address_book_id").Trim();
-        if (_options.ContactsProvider is not null && !string.IsNullOrEmpty(addressBookId))
+        string addressBookId = GetString(args, "address_book_id").Trim();
+        if (options.ContactsProvider is not null && !string.IsNullOrEmpty(addressBookId))
         {
-            var books = await _options.LocalStore.GetAddressBooksAsync(ct: ct).ConfigureAwait(false);
+            var books = await options.LocalStore.GetAddressBooksAsync(ct: ct).ConfigureAwait(false);
             var ab = books.FirstOrDefault(b => b.Id == addressBookId);
             if (ab is not null)
             {
-                var acc = await _options.LocalStore.GetAccountAsync(ab.AccountId, ct).ConfigureAwait(false);
+                var acc = await options.LocalStore.GetAccountAsync(ab.AccountId, ct).ConfigureAwait(false);
                 if (acc is not null)
-                    await _options.ContactsProvider.DeleteContactAsync(acc, addressBookId, contactId, ct).ConfigureAwait(false);
+                    await options.ContactsProvider.DeleteContactAsync(acc, addressBookId, contactId, ct).ConfigureAwait(false);
             }
         }
 
-        await _options.LocalStore.DeleteContactAsync(contactId, ct).ConfigureAwait(false);
+        await options.LocalStore.DeleteContactAsync(contactId, ct).ConfigureAwait(false);
         return (new JsonObject
         {
             ["ok"] = true,
@@ -1406,26 +1440,19 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolCheckEmailScamAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolCheckEmailScamAsync(JsonObject args, CancellationToken ct)
     {
         var (msg, err) = await ResolveTargetMessageAsync(args, ct).ConfigureAwait(false);
         if (msg is null)
             return (MakeToolErrorPayload(err ?? "Message not found."), true);
 
-        var useAi = GetBool(args, "use_ai");
-        ScamAssessmentRecord assessment;
-        if (_options.ScamShield is not null)
-        {
-            assessment = await _options.ScamShield.AssessMessageAsync(msg, context: null, allowRemoteAi: useAi, ct).ConfigureAwait(false);
-        }
-        else
-        {
-            assessment = await _options.LocalStore.GetScamAssessmentAsync(msg.Id, ct).ConfigureAwait(false)
+        bool useAi = GetBool(args, "use_ai");
+        var assessment = options.ScamShield is not null
+            ? await options.ScamShield.AssessMessageAsync(msg, context: null, allowRemoteAi: useAi, ct).ConfigureAwait(false)
+            : await options.LocalStore.GetScamAssessmentAsync(msg.Id, ct).ConfigureAwait(false)
                 ?? new ScamAssessmentRecord(
                     msg.Id, msg.ThreadId, msg.AccountId,
                     msg.LocalScamScore, [], null, null, DateTimeOffset.UtcNow);
-        }
-
         return (new JsonObject
         {
             ["ok"] = true,
@@ -1433,10 +1460,10 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolListScamAlertsAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolListScamAlertsAsync(JsonObject args, CancellationToken ct)
     {
-        var limit = Math.Clamp(GetInt(args, "limit", 50), 1, 200);
-        var assessments = await _options.LocalStore.ListScamAssessmentsAsync(limit, 0, ct).ConfigureAwait(false);
+        int limit = Math.Clamp(GetInt(args, "limit", 50), 1, 200);
+        var assessments = await options.LocalStore.ListScamAssessmentsAsync(limit, 0, ct).ConfigureAwait(false);
         var arr = new JsonArray();
         foreach (var a in assessments)
         {
@@ -1452,21 +1479,21 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolBlockScamSenderAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolBlockScamSenderAsync(JsonObject args, CancellationToken ct)
     {
-        var threadId = GetString(args, "thread_id").Trim();
-        var senderEmail = GetString(args, "sender_email").Trim().ToLowerInvariant();
-        var singleDomain = GetString(args, "domain").Trim().ToLowerInvariant();
+        string threadId = GetString(args, "thread_id").Trim();
+        string senderEmail = GetString(args, "sender_email").Trim().ToLowerInvariant();
+        string singleDomain = GetString(args, "domain").Trim().ToLowerInvariant();
         var domains = GetStringList(args, "domains").Select(d => d.ToLowerInvariant()).ToList();
-        var markAsSpam = GetBool(args, "mark_as_spam", fallback: true);
-        var reason = GetString(args, "reason", "Blocked via MCP").Trim();
+        bool markAsSpam = GetBool(args, "mark_as_spam", fallback: true);
+        string reason = GetString(args, "reason", "Blocked via MCP").Trim();
 
         if (!string.IsNullOrEmpty(singleDomain) && !domains.Contains(singleDomain, StringComparer.Ordinal))
             domains.Add(singleDomain);
 
         if (!string.IsNullOrEmpty(threadId) && string.IsNullOrEmpty(senderEmail))
         {
-            var msgs = await _options.LocalStore.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false);
+            var msgs = await options.LocalStore.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false);
             var first = msgs.OrderBy(m => m.Date).FirstOrDefault();
             if (first is not null)
                 senderEmail = first.From.Email.Trim().ToLowerInvariant();
@@ -1481,22 +1508,22 @@ public sealed partial class MailienMcpServer
         if (!string.IsNullOrEmpty(senderEmail))
         {
             var entry = new ScamBlockedEntry("sender", senderEmail, reason, now);
-            await _options.LocalStore.UpsertBlockedEntryAsync(entry, ct).ConfigureAwait(false);
+            await options.LocalStore.UpsertBlockedEntryAsync(entry, ct).ConfigureAwait(false);
             added.Add(BlockedEntryToJson(entry));
         }
 
-        foreach (var d in domains)
+        foreach (string? d in domains)
         {
             if (CommonWebmailDomains.Contains(d))
                 continue;
             var entry = new ScamBlockedEntry("domain", d, reason, now);
-            await _options.LocalStore.UpsertBlockedEntryAsync(entry, ct).ConfigureAwait(false);
+            await options.LocalStore.UpsertBlockedEntryAsync(entry, ct).ConfigureAwait(false);
             added.Add(BlockedEntryToJson(entry));
         }
 
         if (markAsSpam && !string.IsNullOrEmpty(threadId))
         {
-            var thread = await _options.LocalStore.GetThreadAsync(threadId, ct).ConfigureAwait(false);
+            var thread = await options.LocalStore.GetThreadAsync(threadId, ct).ConfigureAwait(false);
             if (thread is not null)
             {
                 await ApplyThreadMutationInternalAsync(thread, MailMutationKind.Archive, null, ct).ConfigureAwait(false);
@@ -1512,20 +1539,20 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolUnblockScamSenderAsync(JsonObject args, CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolUnblockScamSenderAsync(JsonObject args, CancellationToken ct)
     {
-        var value = GetString(args, "value").Trim().ToLowerInvariant();
+        string value = GetString(args, "value").Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(value))
             return (MakeToolErrorPayload("Missing required 'value' parameter."), true);
 
-        var kind = GetString(args, "kind").Trim().ToLowerInvariant();
+        string kind = GetString(args, "kind").Trim().ToLowerInvariant();
         if (string.IsNullOrEmpty(kind))
             kind = value.Contains('@') ? "sender" : "domain";
 
         if (kind is not ("sender" or "domain"))
             return (MakeToolErrorPayload("Invalid kind. Expected 'sender' or 'domain'."), true);
 
-        await _options.LocalStore.DeleteBlockedEntryAsync(kind, value, ct).ConfigureAwait(false);
+        await options.LocalStore.DeleteBlockedEntryAsync(kind, value, ct).ConfigureAwait(false);
         return (new JsonObject
         {
             ["ok"] = true,
@@ -1535,9 +1562,9 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private async Task<(JsonObject, bool)> ToolListBlockedSendersAsync(CancellationToken ct)
+    async Task<(JsonObject, bool)> ToolListBlockedSendersAsync(CancellationToken ct)
     {
-        var entries = await _options.LocalStore.GetBlockedEntriesAsync(ct).ConfigureAwait(false);
+        var entries = await options.LocalStore.GetBlockedEntriesAsync(ct).ConfigureAwait(false);
         var arr = new JsonArray();
         foreach (var e in entries)
             arr.Add(BlockedEntryToJson(e));
@@ -1550,6 +1577,6 @@ public sealed partial class MailienMcpServer
         }, false);
     }
 
-    private static string? NullIfBlank(string value) =>
+    static string? NullIfBlank(string value) =>
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }

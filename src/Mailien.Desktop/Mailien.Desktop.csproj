@@ -4,6 +4,8 @@
     <RootNamespace>Mailien.Desktop</RootNamespace>
     <ImplicitUsings>disable</ImplicitUsings>
     <AwAUIMarkupBuiltInNamespaces>none</AwAUIMarkupBuiltInNamespaces>
+    <!-- Exclude CS1591 to prevent XML doc slop while keeping GenerateDocumentationFile enabled for IDE0005. -->
+    <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Mailien.Desktop.Core\Mailien.Desktop.Core.csproj" />
@@ -14,6 +16,9 @@
     <PackageReference Include="AwAUI.Icons.Lucide" />
     <PackageReference Include="AwAUI.DevTools" />
     <PackageReference Include="Starling.Engine" />
+  </ItemGroup>
+  <ItemGroup>
+    <InternalsVisibleTo Include="Mailien.Desktop.Tests" />
   </ItemGroup>
   <ItemGroup>
     <AwAUITailwindStylesheet Include="Styles/mailien-awaui.css" />

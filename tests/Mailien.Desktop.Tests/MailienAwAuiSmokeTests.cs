@@ -20,13 +20,11 @@ using AwAUI.Threading;
 using AwAUI.UI;
 using Mailien.AI;
 using Mailien.Data;
-using Mailien.Desktop;
 using Mailien.Desktop.Components;
 using Mailien.Domain;
 using Mailien.Intelligence;
 using Mailien.Providers;
 using Mailien.Query;
-using Mailien.Scripting;
 using Mailien.UI.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
@@ -35,22 +33,19 @@ namespace Mailien.Desktop.Tests;
 
 public sealed class MailienAwAuiSmokeTests
 {
-    private sealed class ImmediateDispatcher : IDispatcher
+    sealed class ImmediateDispatcher : IDispatcher
     {
         public bool CheckAccess() => true;
         public void Post(Action action) => action();
     }
 
-    static MailienAwAuiSmokeTests()
-    {
-        ShadcnTheme.Register();
-    }
+    static MailienAwAuiSmokeTests() => ShadcnTheme.Register();
 
-    private static (UIRoot Root, MailienAwAuiHost Host) MountShell()
+    static (UIRoot Root, MailienAwAuiHost Host) MountShell()
     {
         _ = new HeadlessPlatform();
         var services = new ServiceCollection();
-        services.AddMailienUiServices();
+        _ = services.AddMailienUiServices();
         var provider = services.BuildServiceProvider();
         var host = new MailienAwAuiHost(provider, new DesktopLaunchOptions(Demo: true, Mcp: false, Background: false));
 
@@ -62,13 +57,13 @@ public sealed class MailienAwAuiSmokeTests
         return (root, host);
     }
 
-    private static void PumpFrames(UIRoot root, int count = 6)
+    static void PumpFrames(UIRoot root, int count = 6)
     {
         for (int i = 0; i < count; i++)
             root.RunFrame();
     }
 
-    private static IEnumerable<Element> Walk(Element element)
+    static IEnumerable<Element> Walk(Element element)
     {
         yield return element;
         foreach (var child in element.Children)
@@ -78,9 +73,9 @@ public sealed class MailienAwAuiSmokeTests
         }
     }
 
-    private static string CollectText(Element root) => root.TextContent ?? string.Empty;
+    static string CollectText(Element root) => root.TextContent ?? string.Empty;
 
-    private static IEnumerable<Element> WalkAll(UIRoot root)
+    static IEnumerable<Element> WalkAll(UIRoot root)
     {
         foreach (var e in Walk(root.RootElement))
             yield return e;
@@ -91,17 +86,17 @@ public sealed class MailienAwAuiSmokeTests
         }
     }
 
-    private static string CollectAllText(UIRoot root)
+    static string CollectAllText(UIRoot root)
     {
-        var baseText = CollectText(root.RootElement);
-        if (root.Overlay?.Element is { } overlay && !ReferenceEquals(overlay, root.RootElement))
-            return baseText + "\n" + CollectText(overlay);
-        return baseText;
+        string baseText = CollectText(root.RootElement);
+        return root.Overlay?.Element is { } overlay && !ReferenceEquals(overlay, root.RootElement)
+            ? baseText + "\n" + CollectText(overlay)
+            : baseText;
     }
 
-    private static void ReplaceInputText(UIRoot root, InputElement input, string newText)
+    static void ReplaceInputText(UIRoot root, InputElement input, string newText)
     {
-        input.Focus();
+        _ = input.Focus();
         input.SelectAll();
         root.Input.DispatchTextInput(newText);
         PumpFrames(root);
@@ -115,7 +110,7 @@ public sealed class MailienAwAuiSmokeTests
         PumpFrames(root);
 
         var allElements = Walk(root.RootElement).ToList();
-        var text = CollectText(root.RootElement);
+        string text = CollectText(root.RootElement);
 
         Assert.Contains("Mailien", text, StringComparison.Ordinal);
         Assert.Contains("AwAUI", text, StringComparison.Ordinal);
@@ -127,7 +122,7 @@ public sealed class MailienAwAuiSmokeTests
         host.State.OpenSettings("ai");
         await Task.Delay(100);
         PumpFrames(root);
-        var settingsText = CollectAllText(root);
+        string settingsText = CollectAllText(root);
         Assert.Contains("AI Client", settingsText, StringComparison.Ordinal);
         Assert.Contains("Accounts", settingsText, StringComparison.Ordinal);
         Assert.Contains("Cloud & Sync", settingsText, StringComparison.Ordinal);
@@ -150,7 +145,7 @@ public sealed class MailienAwAuiSmokeTests
         var toastBody = WalkAll(root)
             .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-toast-click", StringComparison.Ordinal));
         Assert.NotNull(toastBody);
-        root.Input.DispatchClick(toastBody!);
+        _ = root.Input.DispatchClick(toastBody!);
         await Task.Delay(50);
         PumpFrames(root);
 
@@ -169,7 +164,7 @@ public sealed class MailienAwAuiSmokeTests
             .FirstOrDefault(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                                  && string.Equals((e.TextContent ?? string.Empty).Trim(), "View Logs", StringComparison.Ordinal));
         Assert.NotNull(viewLogsBtn);
-        root.Input.DispatchClick(viewLogsBtn!);
+        _ = root.Input.DispatchClick(viewLogsBtn!);
         await Task.Delay(50);
         PumpFrames(root);
 
@@ -195,7 +190,7 @@ public sealed class MailienAwAuiSmokeTests
         await Task.Delay(100);
         PumpFrames(root);
 
-        var text = CollectAllText(root);
+        string text = CollectAllText(root);
         Assert.Contains("in-memory", text, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("Fastmail JMAP authentication failed (401)", text, StringComparison.Ordinal);
         Assert.Contains("No Authorization header", text, StringComparison.Ordinal);
@@ -204,7 +199,7 @@ public sealed class MailienAwAuiSmokeTests
         var clearBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Clear Logs", StringComparison.Ordinal));
-        root.Input.DispatchClick(clearBtn);
+        _ = root.Input.DispatchClick(clearBtn);
         await Task.Delay(50);
         PumpFrames(root);
 
@@ -222,7 +217,7 @@ public sealed class MailienAwAuiSmokeTests
         await Task.Delay(100);
         PumpFrames(root);
 
-        var text = CollectAllText(root);
+        string text = CollectAllText(root);
         Assert.Contains("Spec / YAML", text, StringComparison.Ordinal);
         Assert.Contains("Valid WorkspaceSpec", text, StringComparison.Ordinal);
         Assert.Contains("Persisted Revision History", text, StringComparison.Ordinal);
@@ -235,12 +230,12 @@ public sealed class MailienAwAuiSmokeTests
 
         // 1. Invalid YAML triggers live validation error
         ReplaceInputText(root, editor, "specVersion: 99\nperspectives: []\n");
-        var invalidText = CollectAllText(root);
+        string invalidText = CollectAllText(root);
         Assert.Contains("MLNSPEC001", invalidText, StringComparison.Ordinal);
         Assert.Contains("MLNSPEC010", invalidText, StringComparison.Ordinal);
 
         // 2. Valid edited YAML applies cleanly and updates live workspace
-        var editedYaml = host.State.ActiveSpecYaml.Replace("name: Classic Omamail", "name: Custom YAML Workspace", StringComparison.Ordinal);
+        string editedYaml = host.State.ActiveSpecYaml.Replace("name: Classic Omamail", "name: Custom YAML Workspace", StringComparison.Ordinal);
         Assert.NotEqual(host.State.ActiveSpecYaml, editedYaml);
         ReplaceInputText(root, editor, editedYaml);
         Assert.Contains("Valid WorkspaceSpec", CollectAllText(root), StringComparison.Ordinal);
@@ -253,7 +248,7 @@ public sealed class MailienAwAuiSmokeTests
         var applyBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Apply YAML", StringComparison.Ordinal));
-        root.Input.DispatchClick(applyBtn);
+        _ = root.Input.DispatchClick(applyBtn);
         await Task.Delay(50);
         PumpFrames(root);
 
@@ -267,7 +262,7 @@ public sealed class MailienAwAuiSmokeTests
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Restore", StringComparison.Ordinal)
                         && !e.IsDisabled);
-        root.Input.DispatchClick(restoreBtn);
+        _ = root.Input.DispatchClick(restoreBtn);
         await Task.Delay(50);
         PumpFrames(root);
 
@@ -281,7 +276,7 @@ public sealed class MailienAwAuiSmokeTests
     [Fact]
     public async Task WorkspaceSpecEdits_PersistAcrossSimulatedRestart()
     {
-        var dbPath = Path.Combine(Path.GetTempPath(), $"mailien-awaui-restart-{Guid.NewGuid():N}.db");
+        string dbPath = Path.Combine(Path.GetTempPath(), $"mailien-awaui-restart-{Guid.NewGuid():N}.db");
         try
         {
             await using (var store1 = new LocalDbStore(dbPath))
@@ -290,7 +285,7 @@ public sealed class MailienAwAuiSmokeTests
                 var state1 = new WorkspaceStateService(localStore: store1);
                 await state1.LoadPersistedRevisionsAsync();
 
-                var updatedYaml = state1.ActiveSpecYaml.Replace(
+                string updatedYaml = state1.ActiveSpecYaml.Replace(
                     "name: Classic Omamail",
                     "name: Restart Persistent Workspace",
                     StringComparison.Ordinal);
@@ -299,17 +294,15 @@ public sealed class MailienAwAuiSmokeTests
                 await state1.FlushPersistenceAsync();
             }
 
-            await using (var store2 = new LocalDbStore(dbPath))
-            {
-                await store2.InitializeAsync();
-                var state2 = new WorkspaceStateService(localStore: store2);
-                await state2.LoadPersistedRevisionsAsync();
+            await using var store2 = new LocalDbStore(dbPath);
+            await store2.InitializeAsync();
+            var state2 = new WorkspaceStateService(localStore: store2);
+            await state2.LoadPersistedRevisionsAsync();
 
-                Assert.Equal("Restart Persistent Workspace", state2.ActiveSpec.Metadata.Name);
-                Assert.Equal(2, state2.History.Count);
-                Assert.Equal("Persist across restart", state2.History[state2.HistoryIndex].Summary);
-                Assert.Equal("yaml-editor", state2.History[state2.HistoryIndex].Source);
-            }
+            Assert.Equal("Restart Persistent Workspace", state2.ActiveSpec.Metadata.Name);
+            Assert.Equal(2, state2.History.Count);
+            Assert.Equal("Persist across restart", state2.History[state2.HistoryIndex].Summary);
+            Assert.Equal("yaml-editor", state2.History[state2.HistoryIndex].Source);
         }
         finally
         {
@@ -365,7 +358,7 @@ public sealed class MailienAwAuiSmokeTests
         Assert.NotNull(menuItem);
 
         // Select the context menu item directly and verify Sculptor opens with pre-filled prompt
-        root.Input.DispatchClick(menuItem!);
+        _ = root.Input.DispatchClick(menuItem!);
         await Task.Delay(50);
         PumpFrames(root);
 
@@ -385,7 +378,7 @@ public sealed class MailienAwAuiSmokeTests
         Assert.Contains("Add a VIP badge to starred threads", promptArea.Value, StringComparison.Ordinal);
     }
 
-    private static void TryDelete(string path)
+    static void TryDelete(string path)
     {
         try
         {
@@ -406,45 +399,45 @@ public sealed class MailienAwAuiSmokeTests
         PumpFrames(root);
 
         // 1. Classic Omamail perspectives
-        var workspace = () => CollectText(Walk(root.RootElement).First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-workspace", StringComparison.Ordinal)));
+        string Workspace() => CollectText(Walk(root.RootElement).First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-workspace", StringComparison.Ordinal)));
 
-        var classicMail = workspace();
+        string classicMail = Workspace();
         Assert.Contains("Scopes", classicMail, StringComparison.Ordinal);
         Assert.Contains("Inbox", classicMail, StringComparison.Ordinal);
 
         host.State.SetPerspective("calendar");
         await Task.Delay(100);
         PumpFrames(root);
-        Assert.Contains("Calendar", workspace(), StringComparison.Ordinal);
-        Assert.DoesNotContain("Scopes", workspace(), StringComparison.Ordinal);
+        Assert.Contains("Calendar", Workspace(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Scopes", Workspace(), StringComparison.Ordinal);
 
         host.State.SetPerspective("contacts");
         await Task.Delay(100);
         PumpFrames(root);
-        Assert.Contains("Contacts", workspace(), StringComparison.Ordinal);
+        Assert.Contains("Contacts", Workspace(), StringComparison.Ordinal);
 
         // 2. HEY Screener perspectives
         Assert.True(host.State.SwitchStarterPack("hey-screener"));
         await Task.Delay(100);
         PumpFrames(root);
-        var heyImbox = workspace();
+        string heyImbox = Workspace();
         Assert.Contains("Imbox", heyImbox, StringComparison.Ordinal);
 
         host.State.SetPerspective("feed");
         await Task.Delay(100);
         PumpFrames(root);
-        Assert.Contains("The Feed", workspace(), StringComparison.Ordinal);
+        Assert.Contains("The Feed", Workspace(), StringComparison.Ordinal);
 
         host.State.SetPerspective("paper-trail");
         await Task.Delay(100);
         PumpFrames(root);
-        Assert.Contains("Paper Trail", workspace(), StringComparison.Ordinal);
+        Assert.Contains("Paper Trail", Workspace(), StringComparison.Ordinal);
 
         // 3. Dev Triage perspectives
         Assert.True(host.State.SwitchStarterPack("dev-triage"));
         await Task.Delay(100);
         PumpFrames(root);
-        var devTriage = workspace();
+        string devTriage = Workspace();
         Assert.Contains("Engineering Inbox", devTriage, StringComparison.Ordinal);
         Assert.Contains("Correspondent Dossier", devTriage, StringComparison.Ordinal);
         Assert.DoesNotContain("Scopes", devTriage, StringComparison.Ordinal);
@@ -452,13 +445,13 @@ public sealed class MailienAwAuiSmokeTests
         host.State.SetPerspective("security");
         await Task.Delay(100);
         PumpFrames(root);
-        Assert.Contains("Scam Shield Feed", workspace(), StringComparison.Ordinal);
+        Assert.Contains("Scam Shield Feed", Workspace(), StringComparison.Ordinal);
 
         // 4. Finance & Receipts (AnnotationTable with columns & rows)
         Assert.True(host.State.SwitchStarterPack("finance-receipts"));
         await Task.Delay(100);
         PumpFrames(root);
-        var finance = workspace();
+        string finance = Workspace();
         Assert.Contains("Annotations (finance.invoice)", finance, StringComparison.Ordinal);
         Assert.Contains("vendor", finance, StringComparison.Ordinal);
         Assert.Contains("amount", finance, StringComparison.Ordinal);
@@ -470,7 +463,7 @@ public sealed class MailienAwAuiSmokeTests
         Assert.True(host.State.Undo());
         await Task.Delay(100);
         PumpFrames(root);
-        var undone = workspace();
+        string undone = Workspace();
         Assert.Contains("Engineering Inbox", undone, StringComparison.Ordinal);
         Assert.Contains("Correspondent Dossier", undone, StringComparison.Ordinal);
     }
@@ -478,7 +471,7 @@ public sealed class MailienAwAuiSmokeTests
     [Fact]
     public void FilterOutMailienFlags_PreservesAwAuiFlags()
     {
-        var filtered = DesktopLaunchOptions.FilterOutMailienFlags(["--demo", "--software", "--mcp", "--devtools", "--background"]);
+        string[] filtered = DesktopLaunchOptions.FilterOutMailienFlags(["--demo", "--software", "--mcp", "--devtools", "--background"]);
         Assert.Equal(["--software", "--devtools"], filtered);
     }
 
@@ -519,7 +512,7 @@ public sealed class MailienAwAuiSmokeTests
         var starlingBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Starling", StringComparison.Ordinal));
-        root.Input.DispatchClick(starlingBtn);
+        _ = root.Input.DispatchClick(starlingBtn);
         for (int i = 0; i < 80; i++)
         {
             await Task.Delay(50);
@@ -538,7 +531,7 @@ public sealed class MailienAwAuiSmokeTests
         var plainBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Plain Text", StringComparison.Ordinal));
-        root.Input.DispatchClick(plainBtn);
+        _ = root.Input.DispatchClick(plainBtn);
         await Task.Delay(50);
         PumpFrames(root);
 
@@ -550,7 +543,7 @@ public sealed class MailienAwAuiSmokeTests
         var nativeBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Native", StringComparison.Ordinal));
-        root.Input.DispatchClick(nativeBtn);
+        _ = root.Input.DispatchClick(nativeBtn);
         await Task.Delay(50);
         PumpFrames(root);
         Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-surface", StringComparison.Ordinal));
@@ -562,7 +555,7 @@ public sealed class MailienAwAuiSmokeTests
         Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-surface", StringComparison.Ordinal));
         Assert.Contains("Load Images", CollectAllText(root), StringComparison.Ordinal);
 
-        var newsText = CollectAllText(root);
+        string newsText = CollectAllText(root);
         Assert.Contains("Issue #114", newsText, StringComparison.Ordinal);
         Assert.Contains("[remote image blocked]", newsText, StringComparison.Ordinal);
     }
@@ -572,7 +565,7 @@ public sealed class MailienAwAuiSmokeTests
     {
         await using var store = new LocalDbStore(":memory:");
         await store.InitializeAsync();
-        await DemoSeedProvider.SeedAsync(store);
+        _ = await DemoSeedProvider.SeedAsync(store);
 
         var syncEngine = new SyncEngine(store, []);
         var query = new ReactiveQueryService(store);
@@ -586,8 +579,8 @@ public sealed class MailienAwAuiSmokeTests
 
         _ = new HeadlessPlatform();
         var services = new ServiceCollection();
-        services.AddMailienUiServices();
-        services.AddSingleton<IMailienUiDataAdapter>(localAdapter);
+        _ = services.AddMailienUiServices();
+        _ = services.AddSingleton<IMailienUiDataAdapter>(localAdapter);
         var provider = services.BuildServiceProvider();
         var host = new MailienAwAuiHost(provider, demoOptions);
 
@@ -606,7 +599,7 @@ public sealed class MailienAwAuiSmokeTests
         Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-surface", StringComparison.Ordinal));
         Assert.Contains("Load Images", CollectAllText(root), StringComparison.Ordinal);
 
-        var text = CollectAllText(root);
+        string text = CollectAllText(root);
         Assert.Contains("Systems Weekly #214", text, StringComparison.Ordinal);
         Assert.Contains("Show quoted text", text, StringComparison.Ordinal);
         Assert.DoesNotContain("Earlier issue:", text, StringComparison.Ordinal);
@@ -615,14 +608,14 @@ public sealed class MailienAwAuiSmokeTests
         var placeholders = WalkAll(root)
             .Where(e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-img-placeholder", StringComparison.Ordinal))
             .ToList();
-        Assert.Single(placeholders);
+        _ = Assert.Single(placeholders);
         Assert.Contains("Systems Weekly Banner", placeholders[0].TextContent ?? string.Empty, StringComparison.Ordinal);
 
         // Expand top-level quote.
         var quoteBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Show quoted text", StringComparison.Ordinal));
-        root.Input.DispatchClick(quoteBtn);
+        _ = root.Input.DispatchClick(quoteBtn);
         await Task.Delay(50);
         PumpFrames(root);
 
@@ -671,11 +664,11 @@ public sealed class MailienAwAuiSmokeTests
     [Fact]
     public void ReaderPane_TallStarlingAndNativeEmails_HaveScrollableVerticalOverflow()
     {
-        var cssPath = Path.GetFullPath(Path.Combine(
+        string cssPath = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "..",
             "src", "Mailien.Desktop", "Styles", "mailien-awaui.css"));
         Assert.True(File.Exists(cssPath), $"Missing stylesheet: {cssPath}");
-        var css = File.ReadAllText(cssPath)
+        string css = File.ReadAllText(cssPath)
             .Replace("@import \"tailwindcss\";", string.Empty, StringComparison.Ordinal);
 
         var plat = new HeadlessPlatform();
@@ -693,19 +686,19 @@ public sealed class MailienAwAuiSmokeTests
             var card = new Div
             {
                 Class = "mln-aw-message-card",
-                Children = new NodeList([innerSurface])
+                Children = [with([innerSurface])]
             };
             var paneBody = new Div
             {
                 Class = "mln-aw-pane-body",
                 ScrollController = sc,
-                Children = new NodeList([card])
+                Children = [with([card])]
             };
             var pane = new Div
             {
                 Class = "mln-aw-pane",
                 Style = "width:800px;height:500px;",
-                Children = new NodeList([paneBody])
+                Children = [with([paneBody])]
             };
 
             uiHost.Mount(pane);
@@ -736,13 +729,13 @@ public sealed class MailienAwAuiSmokeTests
 
         // 1. Native HTML email (60 paragraphs)
         var paragraphs = Enumerable.Range(1, 60)
-            .Select(i => (Node)new Paragraph { Class = "mln-aw-html-p", Children = new NodeList([new Text($"Line {i} of a long email body")]) })
+            .Select(i => (Node)new Paragraph { Class = "mln-aw-html-p", Children = [with([new Text($"Line {i} of a long email body")])] })
             .ToArray();
-        var nativeSurface = new Div { Class = "mln-aw-html-surface", Children = new NodeList(paragraphs) };
+        var nativeSurface = new Div { Class = "mln-aw-html-surface", Children = [with(paragraphs)] };
         AssertScrollable("Native", nativeSurface, minContentHeight: 700);
 
         // 2. Starling rendered email image (720x1800)
-        var pngRgba = new byte[720 * 1800 * 4];
+        byte[] pngRgba = new byte[720 * 1800 * 4];
         var bmp = Bitmap.FromRgbaUnpremultiplied(pngRgba, new PixelSize(720, 1800), PixelFormat.Rgba8888);
         var starlingImg = new Image
         {
@@ -750,11 +743,11 @@ public sealed class MailienAwAuiSmokeTests
             Class = "mln-aw-starling-img",
             Style = "width:100%;max-width:720px;height:auto;flex-shrink:0;"
         };
-        var starlingSurface = new Div { Class = "mln-aw-starling-surface", Children = new NodeList([starlingImg]) };
+        var starlingSurface = new Div { Class = "mln-aw-starling-surface", Children = [with([starlingImg])] };
         AssertScrollable("Starling", starlingSurface, minContentHeight: 1000);
     }
 
-    private sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
+    sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler
     {
         public int RequestCount { get; private set; }
 
@@ -768,10 +761,10 @@ public sealed class MailienAwAuiSmokeTests
     [Fact]
     public async Task EmailImageLoader_FetchesAndCachesValidPng_AndRejectsSvgOr404()
     {
-        var pngBytes = CreateSolidPngBytes(4, 4);
+        byte[] pngBytes = CreateSolidPngBytes(4, 4);
         using var handler = new StubHttpMessageHandler(req =>
         {
-            var path = req.RequestUri?.AbsolutePath ?? string.Empty;
+            string path = req.RequestUri?.AbsolutePath ?? string.Empty;
             if (path.EndsWith("/ok.png", StringComparison.Ordinal))
             {
                 var res = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(pngBytes) };
@@ -806,7 +799,7 @@ public sealed class MailienAwAuiSmokeTests
     [Fact]
     public async Task HtmlEmailView_LoadsAllowedRemoteImageViaEmailImageLoader_IntoImgElement()
     {
-        var pngBytes = CreateSolidPngBytes(4, 4);
+        byte[] pngBytes = CreateSolidPngBytes(4, 4);
         using var handler = new StubHttpMessageHandler(_ =>
         {
             var res = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(pngBytes) };
@@ -848,7 +841,7 @@ public sealed class MailienAwAuiSmokeTests
     [Fact]
     public async Task HtmlEmailView_CentersMarketingBannerLinkedLogoAndHeadlineFromStyleSheet()
     {
-        var pngBytes = CreateSolidPngBytes(140, 28);
+        byte[] pngBytes = CreateSolidPngBytes(140, 28);
         using var handler = new StubHttpMessageHandler(_ =>
         {
             var res = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(pngBytes) };
@@ -929,17 +922,17 @@ public sealed class MailienAwAuiSmokeTests
     [Fact]
     public async Task HtmlEmailView_TwoColumnProductCards_ImagesLayoutInsideColumns()
     {
-        var cssPath = Path.GetFullPath(Path.Combine(
+        string cssPath = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "..",
             "src", "Mailien.Desktop", "Styles", "mailien-awaui.css"));
-        var css = File.ReadAllText(cssPath)
+        string css = File.ReadAllText(cssPath)
             .Replace("@import \"tailwindcss\";", string.Empty, StringComparison.Ordinal);
 
-        var pngSquare = CreateSolidPngBytes(1200, 1200);
-        var pngWide = CreateSolidPngBytes(600, 400);
+        byte[] pngSquare = CreateSolidPngBytes(1200, 1200);
+        byte[] pngWide = CreateSolidPngBytes(600, 400);
         using var handler = new StubHttpMessageHandler(req =>
         {
-            var bytes = (req.RequestUri?.AbsolutePath ?? string.Empty).EndsWith("/p2.png", StringComparison.Ordinal)
+            byte[] bytes = (req.RequestUri?.AbsolutePath ?? string.Empty).EndsWith("/p2.png", StringComparison.Ordinal)
                 ? pngWide
                 : pngSquare;
             var res = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(bytes) };
@@ -999,20 +992,20 @@ public sealed class MailienAwAuiSmokeTests
         using var uiHost = new UIHost(win, new SoftwareRenderBackend(), textEngine, disp);
         uiHost.AddStyleSheet(css, "mailien-awaui.css");
 
-        await loader.LoadAsync("https://cdn.example/p1.png");
-        await loader.LoadAsync("https://cdn.example/p2.png");
+        _ = await loader.LoadAsync("https://cdn.example/p1.png");
+        _ = await loader.LoadAsync("https://cdn.example/p2.png");
 
         uiHost.Mount(new Div
         {
             Style = "width:800px;height:900px;display:flex;flex-direction:column;",
-            Children = new NodeList([
+            Children = [with([
                 new HtmlEmailView
                 {
                     Html = sanitized.Html,
                     PaperSurface = true,
                     ImageLoader = loader
                 }
-            ])
+            ])]
         });
 
         for (int i = 0; i < 6; i++)
@@ -1023,14 +1016,14 @@ public sealed class MailienAwAuiSmokeTests
             .ToList();
         Assert.Equal(2, imgs.Count);
 
-        var diag = string.Join("\n", WalkAll(uiHost.Root).Select(e =>
+        string diag = string.Join("\n", WalkAll(uiHost.Root).Select(e =>
             $"{e.Tag}.{e.ClassName} rect=({e.BoundingRect.X:0},{e.BoundingRect.Y:0},{e.BoundingRect.Width:0}x{e.BoundingRect.Height:0}) style='{e.InlineStyle}'"));
         // 1200x1200 image in ~333px column must scale proportionally (~333x333), NOT 333x1200.
         Assert.True(imgs[0].BoundingRect.Width is >= 250 and <= 360, diag);
         Assert.True(Math.Abs(imgs[0].BoundingRect.Width - imgs[0].BoundingRect.Height) <= 4f, diag);
         // 600x400 image with width="600" in ~333px column must scale proportionally (~333x222), NOT 333x400.
         Assert.True(imgs[1].BoundingRect.Width is >= 250 and <= 360, diag);
-        var expectedH = imgs[1].BoundingRect.Width * (400f / 600f);
+        float expectedH = imgs[1].BoundingRect.Width * (400f / 600f);
         Assert.True(Math.Abs(imgs[1].BoundingRect.Height - expectedH) <= 4f, diag);
     }
 
@@ -1058,7 +1051,7 @@ public sealed class MailienAwAuiSmokeTests
     {
         await using var store = new LocalDbStore(":memory:");
         await store.InitializeAsync();
-        await DemoSeedProvider.SeedAsync(store);
+        _ = await DemoSeedProvider.SeedAsync(store);
 
         // Attach a nested user label to the OTP message in Inbox so both labels & Copy code are verified.
         var otpMsg = (await store.GetMessageAsync("demo_m_otp"))!;
@@ -1076,8 +1069,8 @@ public sealed class MailienAwAuiSmokeTests
 
         _ = new HeadlessPlatform();
         var services = new ServiceCollection();
-        services.AddMailienUiServices();
-        services.AddSingleton<IMailienUiDataAdapter>(localAdapter);
+        _ = services.AddMailienUiServices();
+        _ = services.AddSingleton<IMailienUiDataAdapter>(localAdapter);
         var provider = services.BuildServiceProvider();
         var host = new MailienAwAuiHost(provider, demoOptions);
         Assert.True(host.State.SwitchStarterPack("auto-label-inbox"));
@@ -1096,7 +1089,7 @@ public sealed class MailienAwAuiSmokeTests
 
         var labelChips = WalkAll(root)
             .Where(e => (e.ClassName ?? string.Empty).Contains("mln-aw-label-chip", StringComparison.Ordinal))
-            .Select(e => CollectText(e))
+            .Select(CollectText)
             .ToList();
         Assert.Contains("Animals/Embrace Pet Insurance", labelChips);
         Assert.DoesNotContain("inbox", labelChips, StringComparer.OrdinalIgnoreCase);
@@ -1113,7 +1106,7 @@ public sealed class MailienAwAuiSmokeTests
             var copyBtn = WalkAll(root)
                 .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                             && string.Equals((e.TextContent ?? string.Empty).Trim(), "Copy code", StringComparison.Ordinal));
-            root.Input.DispatchClick(copyBtn);
+            _ = root.Input.DispatchClick(copyBtn);
             await Task.Delay(80);
             PumpFrames(root);
 
@@ -1128,10 +1121,10 @@ public sealed class MailienAwAuiSmokeTests
     [Fact]
     public async Task Topbar_WrapsCleanlyAt1280px_WithoutClippingRightButtons()
     {
-        var cssPath = Path.GetFullPath(Path.Combine(
+        string cssPath = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "..",
             "src", "Mailien.Desktop", "Styles", "mailien-awaui.css"));
-        var css = File.ReadAllText(cssPath)
+        string css = File.ReadAllText(cssPath)
             .Replace("@import \"tailwindcss\";", string.Empty, StringComparison.Ordinal);
 
         var plat = new HeadlessPlatform();
@@ -1143,7 +1136,7 @@ public sealed class MailienAwAuiSmokeTests
         uiHost.AddStyleSheet(css, "mailien-awaui.css");
 
         var services = new ServiceCollection();
-        services.AddMailienUiServices();
+        _ = services.AddMailienUiServices();
         var provider = services.BuildServiceProvider();
         var host = new MailienAwAuiHost(provider, new DesktopLaunchOptions(Demo: true, Mcp: false, Background: false));
         Assert.True(host.State.SwitchStarterPack("auto-label-inbox"));
@@ -1163,18 +1156,18 @@ public sealed class MailienAwAuiSmokeTests
         foreach (var btn in topbarButtons)
         {
             var rect = btn.BoundingRect;
-            var rightEdge = rect.X + rect.Width;
+            float rightEdge = rect.X + rect.Width;
             Assert.True(rightEdge <= 1281f,
                 $"Topbar button '{(btn.TextContent ?? string.Empty).Trim()}' overflowed right edge: X={rect.X}, W={rect.Width}, Right={rightEdge}");
         }
     }
 
-    private static byte[] CreateSolidPngBytes(int width, int height)
+    static byte[] CreateSolidPngBytes(int width, int height)
     {
         static uint Crc32(ReadOnlySpan<byte> data)
         {
-            var crc = 0xFFFFFFFFu;
-            foreach (var b in data)
+            uint crc = 0xFFFFFFFFu;
+            foreach (byte b in data)
             {
                 crc ^= b;
                 for (int i = 0; i < 8; i++)
@@ -1194,8 +1187,8 @@ public sealed class MailienAwAuiSmokeTests
         static void WriteChunk(Stream s, string type, byte[] data)
         {
             WriteBigEndianUInt32(s, (uint)data.Length);
-            var typeBytes = Encoding.ASCII.GetBytes(type);
-            var crcBuf = new byte[typeBytes.Length + data.Length];
+            byte[] typeBytes = Encoding.ASCII.GetBytes(type);
+            byte[] crcBuf = new byte[typeBytes.Length + data.Length];
             Buffer.BlockCopy(typeBytes, 0, crcBuf, 0, typeBytes.Length);
             Buffer.BlockCopy(data, 0, crcBuf, typeBytes.Length, data.Length);
             s.Write(typeBytes, 0, typeBytes.Length);
@@ -1218,14 +1211,14 @@ public sealed class MailienAwAuiSmokeTests
             WriteChunk(ms, "IHDR", ihdr.ToArray());
         }
 
-        var raw = new byte[height * (1 + width * 4)];
+        byte[] raw = new byte[height * (1 + (width * 4))];
         for (int y = 0; y < height; y++)
         {
-            var row = y * (1 + width * 4);
+            int row = y * (1 + (width * 4));
             raw[row] = 0; // filter None
             for (int x = 0; x < width; x++)
             {
-                var p = row + 1 + x * 4;
+                int p = row + 1 + (x * 4);
                 raw[p] = 0x22;
                 raw[p + 1] = 0x88;
                 raw[p + 2] = 0xEE;
@@ -1252,7 +1245,7 @@ public sealed class MailienAwAuiSmokeTests
         await Task.Delay(100);
         PumpFrames(root);
 
-        var initialInboxCount = (await host.Data.QueryThreadsAsync("in:inbox")).Count;
+        int initialInboxCount = (await host.Data.QueryThreadsAsync("in:inbox")).Count;
         host.State.ToggleSculptor(true);
         PumpFrames(root);
 
@@ -1265,7 +1258,7 @@ public sealed class MailienAwAuiSmokeTests
         ReplaceInputText(root, promptArea, draftText);
 
         // Dispatch keydown events while textarea is focused; none should trigger mail shortcuts.
-        foreach (var ch in new[] { "e", "c", "s", "u", "j", "k" })
+        foreach (string? ch in new[] { "e", "c", "s", "u", "j", "k" })
         {
             var rawKey = new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Unknown, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(10), ch);
             root.Input.DispatchKey(in rawKey, null);
@@ -1292,7 +1285,7 @@ public sealed class MailienAwAuiSmokeTests
             .FirstOrDefault(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                                  && (e.TextContent ?? string.Empty).Contains("× Close", StringComparison.Ordinal));
         Assert.NotNull(closeBtn);
-        root.Input.DispatchClick(closeBtn!);
+        _ = root.Input.DispatchClick(closeBtn!);
         PumpFrames(root);
         Assert.False(host.State.IsSculptorOpen);
 
@@ -1305,7 +1298,7 @@ public sealed class MailienAwAuiSmokeTests
         Assert.Equal(draftText, promptArea.Value);
 
         // Apply a spec change, then click "Undo & Close" to revert the spec AND close the panel.
-        var editedYaml = host.State.ActiveSpecYaml.Replace("name: Classic Omamail", "name: Temp Sculpt", StringComparison.Ordinal);
+        string editedYaml = host.State.ActiveSpecYaml.Replace("name: Classic Omamail", "name: Temp Sculpt", StringComparison.Ordinal);
         Assert.True(host.State.ApplySpecYaml(editedYaml, "Temp sculpt", source: "ai-sculptor").IsValid);
         PumpFrames(root);
         Assert.Equal("Temp Sculpt", host.State.ActiveSpec.Metadata.Name);
@@ -1315,7 +1308,7 @@ public sealed class MailienAwAuiSmokeTests
                                  && string.Equals((e.TextContent ?? string.Empty).Trim(), "Undo & Close", StringComparison.Ordinal));
         Assert.NotNull(undoCloseBtn);
         Assert.False(undoCloseBtn!.IsDisabled);
-        root.Input.DispatchClick(undoCloseBtn);
+        _ = root.Input.DispatchClick(undoCloseBtn);
         PumpFrames(root);
 
         Assert.Equal("Classic Omamail", host.State.ActiveSpec.Metadata.Name);
@@ -1327,7 +1320,7 @@ public sealed class MailienAwAuiSmokeTests
         drawer = WalkAll(root)
             .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-drawer", StringComparison.Ordinal));
         promptArea = Walk(drawer).OfType<InputElement>().First();
-        promptArea.Focus();
+        _ = promptArea.Focus();
         var esc = new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Escape, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(20), "Escape");
         root.Input.DispatchKey(in esc, null);
         PumpFrames(root);
@@ -1341,18 +1334,18 @@ public sealed class MailienAwAuiSmokeTests
         await Task.Delay(100);
         PumpFrames(root);
 
-        var spec = Mailien.Specs.WorkspaceSpecCodec.DeserializeYaml(host.State.ActiveSpecYaml);
-        spec.Perspectives.Add(new Mailien.Specs.PerspectiveSpec
+        var spec = Specs.WorkspaceSpecCodec.DeserializeYaml(host.State.ActiveSpecYaml);
+        spec.Perspectives.Add(new Specs.PerspectiveSpec
         {
             Id = "label-deck",
             Title = "Label Deck",
-            Layout = new Mailien.Specs.LayoutNode
+            Layout = new Specs.LayoutNode
             {
                 Type = "split",
                 Direction = "horizontal",
                 Children =
                 [
-                    new Mailien.Specs.LayoutNode
+                    new Specs.LayoutNode
                     {
                         Component = "KanbanBoard",
                         Ratio = 3,
@@ -1364,7 +1357,7 @@ public sealed class MailienAwAuiSmokeTests
                             ["columnWidth"] = 280
                         }
                     },
-                    new Mailien.Specs.LayoutNode
+                    new Specs.LayoutNode
                     {
                         Component = "ThreadReader",
                         Ratio = 2,
@@ -1377,7 +1370,7 @@ public sealed class MailienAwAuiSmokeTests
             }
         });
 
-        var yaml = Mailien.Specs.WorkspaceSpecCodec.SerializeYaml(spec);
+        string yaml = Specs.WorkspaceSpecCodec.SerializeYaml(spec);
         var validation = host.State.ApplySpecYaml(yaml, "Added TweetDeck label swimlanes", source: "ai-sculptor");
         Assert.True(validation.IsValid);
 
@@ -1389,7 +1382,7 @@ public sealed class MailienAwAuiSmokeTests
 
         var workspaceEl = Walk(root.RootElement)
             .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-workspace", StringComparison.Ordinal));
-        var text = CollectText(workspaceEl);
+        string text = CollectText(workspaceEl);
 
         Assert.Contains("TweetDeck Labels", text, StringComparison.Ordinal);
         Assert.Contains("Outages", text, StringComparison.Ordinal);
@@ -1406,7 +1399,7 @@ public sealed class MailienAwAuiSmokeTests
         var ghCard = Walk(workspaceEl)
             .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-thread-row", StringComparison.Ordinal)
                         && (e.TextContent ?? string.Empty).Contains("PR #218", StringComparison.Ordinal));
-        root.Input.DispatchClick(ghCard);
+        _ = root.Input.DispatchClick(ghCard);
         await Task.Delay(100);
         PumpFrames(root);
 
@@ -1438,7 +1431,7 @@ public sealed class MailienAwAuiSmokeTests
 
         var drawer = WalkAll(root)
             .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-drawer", StringComparison.Ordinal));
-        var drawerText = CollectText(drawer);
+        string drawerText = CollectText(drawer);
 
         Assert.Contains("Google Gemini · gemini-2.5-flash", drawerText, StringComparison.Ordinal);
         Assert.DoesNotContain("Not configured", drawerText, StringComparison.Ordinal);
@@ -1454,12 +1447,12 @@ public sealed class MailienAwAuiSmokeTests
 
         // Start from Auto-Label Inbox and sculpt a TweetDeck perspective (exact user scenario).
         Assert.True(host.State.SwitchStarterPack("auto-label-inbox"));
-        var sculpted = Mailien.Specs.WorkspaceSpecCodec.DeserializeYaml(host.State.ActiveSpecYaml);
-        sculpted.Perspectives.Add(new Mailien.Specs.PerspectiveSpec
+        var sculpted = Specs.WorkspaceSpecCodec.DeserializeYaml(host.State.ActiveSpecYaml);
+        sculpted.Perspectives.Add(new Specs.PerspectiveSpec
         {
             Id = "tweetdeck",
             Title = "TweetDeck",
-            Layout = new Mailien.Specs.LayoutNode
+            Layout = new Specs.LayoutNode
             {
                 Component = "KanbanBoard",
                 Props = new Dictionary<string, object?>(StringComparer.Ordinal) { ["source"] = "labels" }
@@ -1475,11 +1468,11 @@ public sealed class MailienAwAuiSmokeTests
         var saveAsPackBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Save as Pack", StringComparison.Ordinal));
-        root.Input.DispatchClick(saveAsPackBtn);
+        _ = root.Input.DispatchClick(saveAsPackBtn);
         PumpFrames(root);
 
         Assert.True(host.State.IsPackPickerOpen);
-        var dialogText = CollectAllText(root);
+        string dialogText = CollectAllText(root);
         Assert.Contains("Save Current Workspace as Reusable Pack", dialogText, StringComparison.Ordinal);
         Assert.Contains("Will save: 1 view (TweetDeck) · 0 rules · 0 lenses", dialogText, StringComparison.Ordinal);
 
@@ -1492,14 +1485,14 @@ public sealed class MailienAwAuiSmokeTests
         var savePackBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Save Pack", StringComparison.Ordinal));
-        root.Input.DispatchClick(savePackBtn);
+        _ = root.Input.DispatchClick(savePackBtn);
         PumpFrames(root);
 
         Assert.True(host.State.PackCatalog.TryGet("tweetdeck", out var savedPack));
         Assert.NotNull(savedPack);
         Assert.True(savedPack!.IsCustom);
         Assert.Equal("tweetdeck", host.State.BaseSpec.Metadata.Slug);
-        Assert.Single(host.State.BaseSpec.Perspectives);
+        _ = Assert.Single(host.State.BaseSpec.Perspectives);
         Assert.Equal("TweetDeck", host.State.BaseSpec.Perspectives[0].Title);
         Assert.Empty(host.State.BaseSpec.Rules);
         Assert.Contains("Custom", CollectAllText(root), StringComparison.Ordinal);
@@ -1512,7 +1505,7 @@ public sealed class MailienAwAuiSmokeTests
         var deleteBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Delete", StringComparison.Ordinal));
-        root.Input.DispatchClick(deleteBtn);
+        _ = root.Input.DispatchClick(deleteBtn);
         PumpFrames(root);
 
         Assert.False(host.State.PackCatalog.TryGet("tweetdeck", out _));
@@ -1529,7 +1522,7 @@ public sealed class MailienAwAuiSmokeTests
         await Task.Delay(120);
         PumpFrames(root);
 
-        var text = CollectAllText(root);
+        string text = CollectAllText(root);
         Assert.Contains("New Message", text, StringComparison.Ordinal);
         Assert.Contains("From", text, StringComparison.Ordinal);
         Assert.Contains("To", text, StringComparison.Ordinal);
@@ -1550,7 +1543,7 @@ public sealed class MailienAwAuiSmokeTests
             .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-contact-option", StringComparison.Ordinal)
                                  && CollectText(e).Contains("elena@northstar.dev", StringComparison.Ordinal));
         Assert.NotNull(elenaOption);
-        root.Input.DispatchClick(elenaOption!);
+        _ = root.Input.DispatchClick(elenaOption!);
         PumpFrames(root);
         Assert.Contains("Elena Rostova <elena@northstar.dev>", CollectAllText(root), StringComparison.Ordinal);
 
@@ -1566,7 +1559,7 @@ public sealed class MailienAwAuiSmokeTests
             .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-contact-option", StringComparison.Ordinal)
                                  && CollectText(e).Contains("marcus@northstar.dev", StringComparison.Ordinal));
         Assert.NotNull(marcusOption);
-        root.Input.DispatchClick(marcusOption!);
+        _ = root.Input.DispatchClick(marcusOption!);
         PumpFrames(root);
         Assert.Contains("Marcus Chen <marcus@northstar.dev>", CollectAllText(root), StringComparison.Ordinal);
 
@@ -1580,7 +1573,7 @@ public sealed class MailienAwAuiSmokeTests
         var htmlSourceBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "HTML Source", StringComparison.Ordinal));
-        root.Input.DispatchClick(htmlSourceBtn);
+        _ = root.Input.DispatchClick(htmlSourceBtn);
         PumpFrames(root);
 
         var rawEditor = WalkAll(root)
@@ -1594,7 +1587,7 @@ public sealed class MailienAwAuiSmokeTests
         var previewBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Preview", StringComparison.Ordinal));
-        root.Input.DispatchClick(previewBtn);
+        _ = root.Input.DispatchClick(previewBtn);
         PumpFrames(root);
 
         var previewSurface = Walk(root.Overlay!.Element!)
@@ -1606,19 +1599,19 @@ public sealed class MailienAwAuiSmokeTests
         var saveDraftBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Save Draft", StringComparison.Ordinal));
-        root.Input.DispatchClick(saveDraftBtn);
+        _ = root.Input.DispatchClick(saveDraftBtn);
         await Task.Delay(80);
         PumpFrames(root);
 
         var drafts = await host.Data.GetDraftsAsync();
-        Assert.Single(drafts);
+        _ = Assert.Single(drafts);
         Assert.Equal("HTML Launch Update", drafts[0].Subject);
 
         // Send message and verify it lands in Sent with HTML body and deletes the draft.
         var sendBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Send", StringComparison.Ordinal));
-        root.Input.DispatchClick(sendBtn);
+        _ = root.Input.DispatchClick(sendBtn);
         await Task.Delay(100);
         PumpFrames(root);
 
@@ -1649,12 +1642,12 @@ public sealed class MailienAwAuiSmokeTests
         var replyBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Reply", StringComparison.Ordinal));
-        root.Input.DispatchClick(replyBtn);
+        _ = root.Input.DispatchClick(replyBtn);
         await Task.Delay(100);
         PumpFrames(root);
 
         Assert.True(host.State.IsComposeOpen);
-        var dialogText = CollectAllText(root);
+        string dialogText = CollectAllText(root);
         Assert.Contains("alerts@pagerduty.com", dialogText, StringComparison.Ordinal);
         var subjectInput = WalkAll(root)
             .OfType<InputElement>()
@@ -1674,10 +1667,10 @@ public sealed class MailienAwAuiSmokeTests
         await Task.Delay(120);
         PumpFrames(root);
 
-        var workspaceText = () => CollectText(
+        string WorkspaceText() => CollectText(
             Walk(root.RootElement).First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-workspace", StringComparison.Ordinal)));
 
-        var initial = workspaceText();
+        string initial = WorkspaceText();
         Assert.Contains("Deduplicate events", initial, StringComparison.Ordinal);
         Assert.Contains("Calendars", initial, StringComparison.Ordinal);
         Assert.Contains("Personal", initial, StringComparison.Ordinal);
@@ -1690,11 +1683,11 @@ public sealed class MailienAwAuiSmokeTests
             .FirstOrDefault(e => string.Equals(e.GetAttribute("id"), "cal-dedupe-check", StringComparison.Ordinal)
                                  || string.Equals(e.GetAttribute("data-slot"), "checkbox", StringComparison.Ordinal));
         Assert.NotNull(dedupeCheck);
-        root.Input.DispatchClick(dedupeCheck!);
+        _ = root.Input.DispatchClick(dedupeCheck!);
         await Task.Delay(80);
         PumpFrames(root);
         Assert.True(await host.Data.GetCalendarDeduplicateAsync());
-        Assert.Contains("1 hidden", workspaceText(), StringComparison.Ordinal);
+        Assert.Contains("1 hidden", WorkspaceText(), StringComparison.Ordinal);
 
         // Switch through Work Week, Week, Day, and Agenda views.
         foreach (var (btnText, expected) in new[]
@@ -1708,25 +1701,25 @@ public sealed class MailienAwAuiSmokeTests
             var btn = WalkAll(root)
                 .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                             && string.Equals((e.TextContent ?? string.Empty).Trim(), btnText, StringComparison.Ordinal));
-            root.Input.DispatchClick(btn);
+            _ = root.Input.DispatchClick(btn);
             await Task.Delay(80);
             PumpFrames(root);
-            Assert.Contains(expected, workspaceText(), StringComparison.Ordinal);
+            Assert.Contains(expected, WorkspaceText(), StringComparison.Ordinal);
         }
 
         // Toggle Work calendar hidden and verify Work-only event disappears.
-        Assert.Contains("Mailien Spec Architecture Review", workspaceText(), StringComparison.Ordinal);
+        Assert.Contains("Mailien Spec Architecture Review", WorkspaceText(), StringComparison.Ordinal);
         await host.Data.SetCalendarVisibleAsync("cal-work", false);
         host.State.RaiseDataChanged();
         await Task.Delay(80);
         PumpFrames(root);
-        Assert.DoesNotContain("Mailien Spec Architecture Review", workspaceText(), StringComparison.Ordinal);
+        Assert.DoesNotContain("Mailien Spec Architecture Review", WorkspaceText(), StringComparison.Ordinal);
 
         // Create a new event via "+ New Event" dialog and verify it appears in Agenda.
         var newBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "+ New Event", StringComparison.Ordinal));
-        root.Input.DispatchClick(newBtn);
+        _ = root.Input.DispatchClick(newBtn);
         await Task.Delay(60);
         PumpFrames(root);
 
@@ -1738,11 +1731,11 @@ public sealed class MailienAwAuiSmokeTests
         var saveBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Save", StringComparison.Ordinal));
-        root.Input.DispatchClick(saveBtn);
+        _ = root.Input.DispatchClick(saveBtn);
         await Task.Delay(120);
         PumpFrames(root);
 
-        Assert.Contains("Launch Prep Sync", workspaceText(), StringComparison.Ordinal);
+        Assert.Contains("Launch Prep Sync", WorkspaceText(), StringComparison.Ordinal);
     }
 
     [Fact]
@@ -1781,8 +1774,8 @@ public sealed class MailienAwAuiSmokeTests
 
         _ = new HeadlessPlatform();
         var services = new ServiceCollection();
-        services.AddMailienUiServices();
-        services.AddSingleton<IMailienUiDataAdapter>(localAdapter);
+        _ = services.AddMailienUiServices();
+        _ = services.AddSingleton<IMailienUiDataAdapter>(localAdapter);
         var provider = services.BuildServiceProvider();
         var host = new MailienAwAuiHost(provider, options);
 
@@ -1800,7 +1793,7 @@ public sealed class MailienAwAuiSmokeTests
         var agendaBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Agenda", StringComparison.Ordinal));
-        root.Input.DispatchClick(agendaBtn);
+        _ = root.Input.DispatchClick(agendaBtn);
         await Task.Delay(100);
         PumpFrames(root);
 
@@ -1808,7 +1801,7 @@ public sealed class MailienAwAuiSmokeTests
         var cirilloCard = WalkAll(root)
             .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-cal-agenda-card", StringComparison.Ordinal)
                         && (e.TextContent ?? string.Empty).Contains("Rob / Dr. Cirillo", StringComparison.Ordinal));
-        root.Input.DispatchClick(cirilloCard);
+        _ = root.Input.DispatchClick(cirilloCard);
         await Task.Delay(80);
         PumpFrames(root);
 
@@ -1820,7 +1813,7 @@ public sealed class MailienAwAuiSmokeTests
         var closeBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
                         && string.Equals((e.TextContent ?? string.Empty).Trim(), "Close", StringComparison.Ordinal));
-        root.Input.DispatchClick(closeBtn);
+        _ = root.Input.DispatchClick(closeBtn);
         await Task.Delay(60);
         PumpFrames(root);
 
@@ -1828,7 +1821,7 @@ public sealed class MailienAwAuiSmokeTests
         var dentistCard = WalkAll(root)
             .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-cal-agenda-card", StringComparison.Ordinal)
                         && (e.TextContent ?? string.Empty).Contains("Danielle Dentist", StringComparison.Ordinal));
-        root.Input.DispatchClick(dentistCard);
+        _ = root.Input.DispatchClick(dentistCard);
         await Task.Delay(80);
         PumpFrames(root);
 
@@ -1836,5 +1829,77 @@ public sealed class MailienAwAuiSmokeTests
             .FirstOrDefault(e => string.Equals(e.GetAttribute("data-slot"), "select-trigger", StringComparison.Ordinal));
         Assert.NotNull(selectTrigger2);
         Assert.Equal("danielle@gmail.com (rob@gmail.com)", (selectTrigger2!.TextContent ?? string.Empty).Trim());
+    }
+
+    [Fact]
+    public async Task EmailComposerView_SubBarsAndKeyboardShortcuts_RenderAndDispatch()
+    {
+        var (root, host) = MountShell();
+        await Task.Delay(80);
+        PumpFrames(root);
+
+        EmailComposerView? composer = null;
+        root.Mount(Context.Provide(host, new EmailComposerView { OnInstanceReady = c => composer = c }));
+        await Task.Delay(80);
+        PumpFrames(root);
+        Assert.NotNull(composer);
+
+        // Exercise BuildActiveSubBar across every ToolbarSubBar mode (including None)
+        foreach (var bar in Enum.GetValues<EmailComposerView.ToolbarSubBar>())
+        {
+            composer!.ActiveSubBar = bar;
+            var node = composer.BuildActiveSubBar();
+            Assert.NotNull(node);
+            if (bar == EmailComposerView.ToolbarSubBar.None)
+                Assert.Empty(node.Children);
+            else
+                Assert.NotEmpty(node.Children);
+        }
+
+        // Exercise HandleComposerKeyDown via AwAUI focus + DispatchKey + PreviewKeyDown capture
+        var composerRoot = WalkAll(root)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-compose-root", StringComparison.Ordinal));
+        _ = Walk(composerRoot).OfType<InputElement>().Last().Focus();
+        PumpFrames(root);
+
+        KeyEvent? lastEvent = null;
+        root.Input.PreviewKeyDown += ev => lastEvent = ev;
+
+        KeyEvent SendKey(PhysicalKey physicalKey, string key, KeyModifiers mods)
+        {
+            lastEvent = null;
+            var raw = new RawKeyEvent(RawKeyEventType.Down, physicalKey, mods, false, 0, TimeSpan.FromMilliseconds(10), key);
+            root.Input.DispatchKey(in raw, null);
+            PumpFrames(root);
+            Assert.NotNull(lastEvent);
+            return lastEvent!;
+        }
+
+        composer!.ActiveSubBar = EmailComposerView.ToolbarSubBar.None;
+        _ = SendKey(PhysicalKey.KeyB, "b", KeyModifiers.None); // non-Ctrl ignored
+        Assert.Equal(EmailComposerView.ToolbarSubBar.None, composer.ActiveSubBar);
+
+        Assert.True(SendKey(PhysicalKey.KeyB, "b", KeyModifiers.Control).DefaultPrevented);
+        Assert.True(SendKey(PhysicalKey.KeyI, "i", KeyModifiers.Control).DefaultPrevented);
+        Assert.True(SendKey(PhysicalKey.KeyU, "u", KeyModifiers.Control).DefaultPrevented);
+        Assert.True(SendKey(PhysicalKey.KeyK, "k", KeyModifiers.Control).DefaultPrevented);
+        Assert.Equal(EmailComposerView.ToolbarSubBar.Link, composer.ActiveSubBar);
+        // Re-focus editor after sub-bar insertion above editor pane in headless root
+        composerRoot = WalkAll(root)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-compose-root", StringComparison.Ordinal));
+        _ = Walk(composerRoot).OfType<InputElement>().Last().Focus();
+        PumpFrames(root);
+        Assert.True(SendKey(PhysicalKey.KeyK, "k", KeyModifiers.Meta).DefaultPrevented);
+        Assert.Equal(EmailComposerView.ToolbarSubBar.None, composer.ActiveSubBar);
+        composerRoot = WalkAll(root)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-compose-root", StringComparison.Ordinal));
+        _ = Walk(composerRoot).OfType<InputElement>().Last().Focus();
+        PumpFrames(root);
+        Assert.False(SendKey(PhysicalKey.KeyX, "x", KeyModifiers.Control).DefaultPrevented);
+
+        Assert.True(SendKey(PhysicalKey.KeyS, "s", KeyModifiers.Control).DefaultPrevented);
+        Assert.True(SendKey(PhysicalKey.Enter, "Enter", KeyModifiers.Control).DefaultPrevented);
+        await Task.Delay(50);
+        PumpFrames(root);
     }
 }

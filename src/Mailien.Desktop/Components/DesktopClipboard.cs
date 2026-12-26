@@ -28,8 +28,8 @@ public static class DesktopClipboard
 
         if (OperatingSystem.IsLinux())
         {
-            var hasWayland = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
-            var hasX11 = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY"));
+            bool hasWayland = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+            bool hasX11 = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY"));
 
             if (hasWayland && TryRunClipboardTool("wl-copy", [], text, out error))
                 return true;
@@ -60,7 +60,7 @@ public static class DesktopClipboard
         return false;
     }
 
-    private static bool TryRunClipboardTool(string fileName, string[] args, string text, out string? error)
+    static bool TryRunClipboardTool(string fileName, string[] args, string text, out string? error)
     {
         try
         {
@@ -76,7 +76,7 @@ public static class DesktopClipboard
                 CreateNoWindow = true,
                 StandardInputEncoding = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false)
             };
-            foreach (var arg in args)
+            foreach (string arg in args)
                 psi.ArgumentList.Add(arg);
 
             using var proc = Process.Start(psi);

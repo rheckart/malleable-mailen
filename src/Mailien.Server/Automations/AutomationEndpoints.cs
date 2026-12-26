@@ -9,33 +9,23 @@ using Mailien.Specs;
 
 namespace Mailien.Server.Automations;
 
-public sealed class AutomationEndpoints
+public sealed class AutomationEndpoints(
+    ICloudStore cloudStore,
+    IPhase4Store phase4Store,
+    RoslynScriptCompiler compiler,
+    ServerRuleRunner runner,
+    ServerConfig config,
+    TimeProvider timeProvider)
 {
     public const int MaxSpecBodyBytes = 256 * 1024;
     public const int MaxEvaluateBodyBytes = 512 * 1024;
 
-    private readonly ICloudStore _cloudStore;
-    private readonly IPhase4Store _phase4Store;
-    private readonly RoslynScriptCompiler _compiler;
-    private readonly ServerRuleRunner _runner;
-    private readonly ServerConfig _config;
-    private readonly TimeProvider _timeProvider;
-
-    public AutomationEndpoints(
-        ICloudStore cloudStore,
-        IPhase4Store phase4Store,
-        RoslynScriptCompiler compiler,
-        ServerRuleRunner runner,
-        ServerConfig config,
-        TimeProvider timeProvider)
-    {
-        _cloudStore = cloudStore;
-        _phase4Store = phase4Store;
-        _compiler = compiler;
-        _runner = runner;
-        _config = config;
-        _timeProvider = timeProvider;
-    }
+    readonly ICloudStore cloudStore = cloudStore;
+    readonly IPhase4Store phase4Store = phase4Store;
+    readonly RoslynScriptCompiler compiler = compiler;
+    readonly ServerRuleRunner runner = runner;
+    readonly ServerConfig config = config;
+    readonly TimeProvider timeProvider = timeProvider;
 
     public async Task HandleGetSpecAsync(HttpContext ctx)
     {
@@ -46,7 +36,7 @@ public sealed class AutomationEndpoints
             return;
         }
 
-        var record = await _phase4Store.GetServerAutomationAsync(userId.Value, ctx.RequestAborted);
+        var record = await this.phase4Store.GetServerAutomationAsync(userId.Value, ctx.RequestAborted);
         if (record is null)
         {
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status404NotFound, "not_found", "No server automation spec configured.");
@@ -73,7 +63,7 @@ public sealed class AutomationEndpoints
         SubscriptionRecord sub;
         try
         {
-            (_, sub) = await _cloudStore.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
+            (_, sub) = await this.cloudStore.GetUserAndSubscriptionAsync(userId.Value, ctx.RequestAborted);
         }
         catch (StoreException)
         {
@@ -81,8 +71,8 @@ public sealed class AutomationEndpoints
             return;
         }
 
-        var now = _timeProvider.GetUtcNow();
-        if (_config.SelfHosted)
+        var now = this.timeProvider.GetUtcNow();
+        if (this.config.SelfHosted)
             sub = EntitlementEvaluator.SelfHostedSubscription(userId.Value);
 
         if (!EntitlementEvaluator.CanWriteSync(sub, now))
@@ -145,7 +135,7 @@ public sealed class AutomationEndpoints
             }
         }
 
-        var security = _compiler.AnalyzeWorkspaceSpec(spec);
+        var security = this.compiler.AnalyzeWorkspaceSpec(spec);
         if (!security.IsValid)
         {
             await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status422UnprocessableEntity, new
@@ -156,10 +146,10 @@ public sealed class AutomationEndpoints
             return;
         }
 
-        var canonicalYaml = WorkspaceSpecCodec.SerializeYaml(spec);
-        var enabled = req.Enabled ?? true;
-        var saved = await _phase4Store.UpsertServerAutomationAsync(userId.Value, canonicalYaml, enabled, now, ctx.RequestAborted);
-        var serverRuleCount = spec.Rules.Count(r => r.Enabled && ServerRuleRunner.IsServerTarget(r.RunOn));
+        string canonicalYaml = WorkspaceSpecCodec.SerializeYaml(spec);
+        bool enabled = req.Enabled ?? true;
+        var saved = await this.phase4Store.UpsertServerAutomationAsync(userId.Value, canonicalYaml, enabled, now, ctx.RequestAborted);
+        int serverRuleCount = spec.Rules.Count(r => r.Enabled && ServerRuleRunner.IsServerTarget(r.RunOn));
 
         await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status200OK, new
         {
@@ -194,7 +184,7 @@ public sealed class AutomationEndpoints
             return;
         }
 
-        var record = await _phase4Store.GetServerAutomationAsync(userId.Value, ctx.RequestAborted);
+        var record = await this.phase4Store.GetServerAutomationAsync(userId.Value, ctx.RequestAborted);
         if (record is null)
         {
             await HttpJsonHelper.WriteErrorAsync(ctx, StatusCodes.Status404NotFound, "not_found", "No server automation spec configured.");
@@ -215,7 +205,7 @@ public sealed class AutomationEndpoints
             return;
         }
 
-        var now = req.Now ?? _timeProvider.GetUtcNow();
+        var now = req.Now ?? this.timeProvider.GetUtcNow();
         var inputs = (req.Messages ?? []).Select(m => MapInput(m, now)).ToList();
         var eval = EvaluateRecord(record, inputs, now);
 
@@ -248,7 +238,7 @@ public sealed class AutomationEndpoints
         DateTimeOffset now)
     {
         var spec = WorkspaceSpecCodec.DeserializeYaml(record.SpecYaml);
-        return _runner.Evaluate(spec, inputs, now);
+        return this.runner.Evaluate(spec, inputs, now);
     }
 
     public static ServerEvaluationInput MapInput(EvaluationMessageDto dto, DateTimeOffset now)
@@ -257,8 +247,8 @@ public sealed class AutomationEndpoints
         var to = (dto.To ?? []).Select(a => new EmailAddressView(a.Name ?? string.Empty, a.Email ?? string.Empty)).ToList();
         var cc = (dto.Cc ?? []).Select(a => new EmailAddressView(a.Name ?? string.Empty, a.Email ?? string.Empty)).ToList();
         var attachments = (dto.Attachments ?? []).Select(a => new AttachmentView(a.Filename ?? string.Empty, a.MimeType ?? string.Empty, a.SizeBytes)).ToList();
-        var msgId = string.IsNullOrWhiteSpace(dto.Id) ? Guid.NewGuid().ToString("N") : dto.Id;
-        var threadId = string.IsNullOrWhiteSpace(dto.ThreadId) ? msgId : dto.ThreadId;
+        string msgId = string.IsNullOrWhiteSpace(dto.Id) ? Guid.NewGuid().ToString("N") : dto.Id;
+        string threadId = string.IsNullOrWhiteSpace(dto.ThreadId) ? msgId : dto.ThreadId;
 
         var msg = new MessageView(
             Id: msgId,
@@ -341,11 +331,11 @@ public sealed class AutomationEndpoints
         string? MeEmail = null,
         string? MeDisplayName = null);
 
-    private sealed record PutAutomationSpecRequest(
+    sealed record PutAutomationSpecRequest(
         [property: JsonPropertyName("spec_yaml")] string? SpecYaml,
         bool? Enabled);
 
-    private sealed record EvaluateRequest(
+    sealed record EvaluateRequest(
         IReadOnlyList<EvaluationMessageDto>? Messages,
         DateTimeOffset? Now);
 }

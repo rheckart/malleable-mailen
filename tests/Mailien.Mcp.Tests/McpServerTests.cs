@@ -10,7 +10,7 @@ namespace Mailien.Mcp.Tests;
 
 public sealed class McpServerTests
 {
-    private static readonly string[] ExpectedCoreTools =
+    static readonly string[] ExpectedCoreTools =
     [
         "list_accounts", "list_mailboxes", "list_threads", "search_emails", "get_thread",
         "get_message", "download_attachment", "update_thread", "delete_thread", "sync_mail",
@@ -21,12 +21,12 @@ public sealed class McpServerTests
         "list_scam_alerts", "block_scam_sender", "unblock_scam_sender", "list_blocked_senders"
     ];
 
-    private static readonly string[] ExpectedSculptingTools =
+    static readonly string[] ExpectedSculptingTools =
     [
         "list_components", "validate_workspace_spec", "simulate_workspace_spec", "propose_workspace_change"
     ];
 
-    private const string SampleWorkspaceYaml = """
+    const string SampleWorkspaceYaml = """
         specVersion: 1
         metadata:
           name: Test Finance Pack
@@ -100,7 +100,7 @@ public sealed class McpServerTests
           - write:mail_state
         """;
 
-    private static (MailienMcpServer Server, FakeLocalStore Store, FakeMailProvider Provider, FakeSyncEngine Sync, List<McpAuditEntry> Audits)
+    static (MailienMcpServer Server, FakeLocalStore Store, FakeMailProvider Provider, FakeSyncEngine Sync, List<McpAuditEntry> Audits)
         CreateFixture(McpPolicy? policy = null, WorkspaceSpec? spec = null, FakeChatClient? chatClient = null, string? cacheDir = null)
     {
         var store = new FakeLocalStore();
@@ -148,7 +148,7 @@ public sealed class McpServerTests
         store.AddressBooks["ab-1"] = new AddressBookRecord("ab-1", "acc-1", "Personal", true, false);
         store.Contacts["c-1"] = new ContactRecord("c-1", "Bob Jones", ["bob@example.com"], ["work"]);
         store.Annotations.Add(new AnnotationRecord(
-            "message", "m-1", "finance.invoice", """{"amount":"199.00","vendor":"Acme"}""", now));
+            "message", "m-1", "finance.invoice", /*lang=json,strict*/ """{"amount":"199.00","vendor":"Acme"}""", now));
         store.ScamAssessments["m-1"] = new ScamAssessmentRecord("m-1", "t-1", "acc-1", 45, ["new_domain"], null, null, now);
 
         var server = new MailienMcpServer(new MailienMcpOptions
@@ -170,13 +170,13 @@ public sealed class McpServerTests
         return (server, store, provider, sync, audits);
     }
 
-    private static JsonObject ParseObj(string? json)
+    static JsonObject ParseObj(string? json)
     {
         Assert.NotNull(json);
         return Assert.IsType<JsonObject>(JsonNode.Parse(json));
     }
 
-    private static async Task<(JsonObject Structured, bool IsError)> CallToolAsync(MailienMcpServer server, string name, JsonObject? args = null)
+    static async Task<(JsonObject Structured, bool IsError)> CallToolAsync(MailienMcpServer server, string name, JsonObject? args = null)
     {
         var req = new JsonObject
         {
@@ -186,12 +186,12 @@ public sealed class McpServerTests
             ["params"] = new JsonObject
             {
                 ["name"] = name,
-                ["arguments"] = args ?? new JsonObject()
+                ["arguments"] = args ?? []
             }
         };
         var resp = ParseObj(await server.HandlePayloadAsync(req.ToJsonString()));
         var result = resp["result"]!.AsObject();
-        var isErr = result["isError"]?.GetValue<bool>() ?? false;
+        bool isErr = result["isError"]?.GetValue<bool>() ?? false;
         return (result["structuredContent"]!.AsObject(), isErr);
     }
 
@@ -202,16 +202,18 @@ public sealed class McpServerTests
 
         // Initialize
         var initResp = ParseObj(await server.HandlePayloadAsync(
-            """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"""));
+            /*lang=json,strict*/
+                                 """{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05"}}"""));
         Assert.Equal("2024-11-05", initResp["result"]!["protocolVersion"]!.GetValue<string>());
         Assert.Equal("mailien", initResp["result"]!["serverInfo"]!["name"]!.GetValue<string>());
 
         // Notification produces null
         Assert.Null(await server.HandlePayloadAsync(
-            """{"jsonrpc":"2.0","method":"notifications/initialized"}"""));
+            /*lang=json,strict*/
+                                 """{"jsonrpc":"2.0","method":"notifications/initialized"}"""));
 
         // Mixed batch array returns only request responses
-        var batchResp = await server.HandlePayloadAsync("""
+        string? batchResp = await server.HandlePayloadAsync(/*lang=json,strict*/ """
             [
               {"jsonrpc":"2.0","id":10,"method":"ping"},
               {"jsonrpc":"2.0","method":"notifications/cancelled"},
@@ -224,7 +226,7 @@ public sealed class McpServerTests
         Assert.Equal(-32601, arr[1]!["error"]!["code"]!.GetValue<int>());
 
         // All-notification batch returns null
-        Assert.Null(await server.HandlePayloadAsync("""[{"jsonrpc":"2.0","method":"notifications/ping"}]"""));
+        Assert.Null(await server.HandlePayloadAsync(/*lang=json,strict*/ """[{"jsonrpc":"2.0","method":"notifications/ping"}]"""));
 
         // Empty batch returns -32600
         var emptyBatch = ParseObj(await server.HandlePayloadAsync("[]"));
@@ -236,9 +238,9 @@ public sealed class McpServerTests
 
         // Disabled policy rejects tools/list but allows ping
         server.Policy = new McpPolicy(Enabled: false);
-        var disabledResp = ParseObj(await server.HandlePayloadAsync("""{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""));
+        var disabledResp = ParseObj(await server.HandlePayloadAsync(/*lang=json,strict*/ """{"jsonrpc":"2.0","id":2,"method":"tools/list"}"""));
         Assert.Equal(-32001, disabledResp["error"]!["code"]!.GetValue<int>());
-        var pingResp = ParseObj(await server.HandlePayloadAsync("""{"jsonrpc":"2.0","id":3,"method":"ping"}"""));
+        var pingResp = ParseObj(await server.HandlePayloadAsync(/*lang=json,strict*/ """{"jsonrpc":"2.0","id":3,"method":"ping"}"""));
         Assert.NotNull(pingResp["result"]);
     }
 
@@ -248,16 +250,16 @@ public sealed class McpServerTests
         var spec = WorkspaceSpecCodec.DeserializeYaml(SampleWorkspaceYaml);
         var (server, _, _, _, _) = CreateFixture(spec: spec);
 
-        var resp = ParseObj(await server.HandlePayloadAsync("""{"jsonrpc":"2.0","id":1,"method":"tools/list"}"""));
+        var resp = ParseObj(await server.HandlePayloadAsync(/*lang=json,strict*/ """{"jsonrpc":"2.0","id":1,"method":"tools/list"}"""));
         var tools = resp["result"]!["tools"]!.AsArray();
         var names = tools.Select(t => t!["name"]!.GetValue<string>()).ToList();
 
-        foreach (var expected in ExpectedCoreTools.Concat(ExpectedSculptingTools))
+        foreach (string? expected in ExpectedCoreTools.Concat(ExpectedSculptingTools))
             Assert.Contains(expected, names);
 
         Assert.Contains("find_invoices", names);
         // Built-in send_email must appear exactly once (never shadowed by McpExportSpec)
-        Assert.Single(names, n => n == "send_email");
+        _ = Assert.Single(names, n => n == "send_email");
         Assert.Equal(31 + 4 + 2, names.Count); // 31 core + 4 sculpting + find_invoices + unsafe_mutator (rejected at call time)
     }
 
@@ -329,7 +331,7 @@ public sealed class McpServerTests
         var (server, _, _, _, _) = CreateFixture(spec: spec);
 
         // resources/list includes built-in + dynamic resource
-        var resList = ParseObj(await server.HandlePayloadAsync("""{"jsonrpc":"2.0","id":1,"method":"resources/list"}"""));
+        var resList = ParseObj(await server.HandlePayloadAsync(/*lang=json,strict*/ """{"jsonrpc":"2.0","id":1,"method":"resources/list"}"""));
         var uris = resList["result"]!["resources"]!.AsArray().Select(r => r!["uri"]!.GetValue<string>()).ToList();
         Assert.Contains("mailien://accounts", uris);
         Assert.Contains("mailien://mailboxes", uris);
@@ -337,13 +339,13 @@ public sealed class McpServerTests
         Assert.Contains("mailien://exports/unpaid-invoices", uris);
 
         // resources/read dynamic annotation export
-        var dynRes = ParseObj(await server.HandlePayloadAsync("""{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"mailien://exports/unpaid-invoices"}}"""));
-        var dynText = dynRes["result"]!["contents"]![0]!["text"]!.GetValue<string>();
+        var dynRes = ParseObj(await server.HandlePayloadAsync(/*lang=json,strict*/ """{"jsonrpc":"2.0","id":2,"method":"resources/read","params":{"uri":"mailien://exports/unpaid-invoices"}}"""));
+        string dynText = dynRes["result"]!["contents"]![0]!["text"]!.GetValue<string>();
         Assert.Contains("finance.invoice", dynText);
         Assert.Contains("199.00", dynText);
 
         // resources/read thread template
-        var threadRes = ParseObj(await server.HandlePayloadAsync("""{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"mailien://thread/t-1"}}"""));
+        var threadRes = ParseObj(await server.HandlePayloadAsync(/*lang=json,strict*/ """{"jsonrpc":"2.0","id":3,"method":"resources/read","params":{"uri":"mailien://thread/t-1"}}"""));
         Assert.Contains("Invoice #42 from Acme", threadRes["result"]!["contents"]![0]!["text"]!.GetValue<string>());
 
         // dynamic tool read-only execution
@@ -356,15 +358,15 @@ public sealed class McpServerTests
         Assert.True(mutErr);
 
         // prompts/list & prompts/get (built-in + dynamic)
-        var promptList = ParseObj(await server.HandlePayloadAsync("""{"jsonrpc":"2.0","id":4,"method":"prompts/list"}"""));
+        var promptList = ParseObj(await server.HandlePayloadAsync(/*lang=json,strict*/ """{"jsonrpc":"2.0","id":4,"method":"prompts/list"}"""));
         var promptNames = promptList["result"]!["prompts"]!.AsArray().Select(p => p!["name"]!.GetValue<string>()).ToList();
         Assert.Contains("triage_inbox", promptNames);
         Assert.Contains("draft_reply", promptNames);
         Assert.Contains("daily_briefing", promptNames);
         Assert.Contains("finance_review", promptNames);
 
-        var promptGet = ParseObj(await server.HandlePayloadAsync("""{"jsonrpc":"2.0","id":5,"method":"prompts/get","params":{"name":"finance_review","arguments":{"query":"amount>100"}}}"""));
-        var promptText = promptGet["result"]!["messages"]![0]!["content"]!["text"]!.GetValue<string>();
+        var promptGet = ParseObj(await server.HandlePayloadAsync(/*lang=json,strict*/ """{"jsonrpc":"2.0","id":5,"method":"prompts/get","params":{"name":"finance_review","arguments":{"query":"amount>100"}}}"""));
+        string promptText = promptGet["result"]!["messages"]![0]!["content"]!["text"]!.GetValue<string>();
         Assert.Contains("finance.invoice", promptText);
         Assert.Contains("amount>100", promptText);
     }
@@ -372,7 +374,7 @@ public sealed class McpServerTests
     [Fact]
     public async Task CoreTools_Crud_Scam_AndAttachmentPathSafety_Work()
     {
-        var cacheDir = Path.Combine(Path.GetTempPath(), $"mailien-mcp-test-{Guid.NewGuid():N}");
+        string cacheDir = Path.Combine(Path.GetTempPath(), $"mailien-mcp-test-{Guid.NewGuid():N}");
         try
         {
             var (server, store, _, _, _) = CreateFixture(cacheDir: cacheDir);
@@ -380,21 +382,21 @@ public sealed class McpServerTests
             // Download attachment with traversal filename must remain strictly inside cacheDir
             var (attRes, attErr) = await CallToolAsync(server, "download_attachment", new JsonObject { ["attachment_id"] = "att-1", ["include_text"] = true });
             Assert.False(attErr);
-            var savedPath = Path.GetFullPath(attRes["path"]!.GetValue<string>());
+            string savedPath = Path.GetFullPath(attRes["path"]!.GetValue<string>());
             Assert.StartsWith(Path.GetFullPath(cacheDir) + Path.DirectorySeparatorChar, savedPath);
             Assert.Equal("hello attachment", attRes["text_content"]!.GetValue<string>());
 
             // Draft CRUD
             var (draftRes, draftErr) = await CallToolAsync(server, "save_draft", new JsonObject { ["to"] = "bob@example.com", ["subject"] = "New Draft", ["body_text"] = "Body" });
             Assert.False(draftErr);
-            var newDraftId = draftRes["draft"]!["id"]!.GetValue<string>();
+            string newDraftId = draftRes["draft"]!["id"]!.GetValue<string>();
             Assert.Equal(2, (await CallToolAsync(server, "list_drafts")).Structured["count"]!.GetValue<int>());
             Assert.False((await CallToolAsync(server, "delete_draft", new JsonObject { ["draft_id"] = newDraftId })).IsError);
 
             // Calendar CRUD
             var (evRes, evErr) = await CallToolAsync(server, "save_calendar_event", new JsonObject { ["title"] = "Demo", ["start_date"] = "2026-12-21", ["start_time"] = "10:00" });
             Assert.False(evErr);
-            var evId = evRes["event"]!["id"]!.GetValue<string>();
+            string evId = evRes["event"]!["id"]!.GetValue<string>();
             Assert.False((await CallToolAsync(server, "list_calendars")).IsError);
             Assert.False((await CallToolAsync(server, "list_calendar_events", new JsonObject { ["start_date"] = "2026-12-21", ["end_date"] = "2026-12-22" })).IsError);
             Assert.False((await CallToolAsync(server, "delete_calendar_event", new JsonObject { ["event_id"] = evId })).IsError);
@@ -402,7 +404,7 @@ public sealed class McpServerTests
             // Contacts CRUD
             var (ctRes, ctErr) = await CallToolAsync(server, "save_contact", new JsonObject { ["display_name"] = "Carol", ["email"] = "carol@example.com" });
             Assert.False(ctErr);
-            var ctId = ctRes["contact"]!["id"]!.GetValue<string>();
+            string ctId = ctRes["contact"]!["id"]!.GetValue<string>();
             Assert.False((await CallToolAsync(server, "list_address_books")).IsError);
             Assert.Equal(1, (await CallToolAsync(server, "search_contacts", new JsonObject { ["query"] = "carol" })).Structured["count"]!.GetValue<int>());
             Assert.False((await CallToolAsync(server, "delete_contact", new JsonObject { ["contact_id"] = ctId })).IsError);
@@ -411,7 +413,7 @@ public sealed class McpServerTests
             Assert.False((await CallToolAsync(server, "check_email_scam", new JsonObject { ["message_id"] = "m-1", ["use_ai"] = true })).IsError);
             Assert.Equal(1, (await CallToolAsync(server, "list_scam_alerts")).Structured["count"]!.GetValue<int>());
             Assert.False((await CallToolAsync(server, "block_scam_sender", new JsonObject { ["sender_email"] = "scammer@bad.example", ["domain"] = "gmail.com" })).IsError);
-            Assert.Single(store.Blocked); // gmail.com webmail domain must NOT be blocked
+            _ = Assert.Single(store.Blocked); // gmail.com webmail domain must NOT be blocked
             Assert.Equal(1, (await CallToolAsync(server, "list_blocked_senders")).Structured["count"]!.GetValue<int>());
             Assert.False((await CallToolAsync(server, "unblock_scam_sender", new JsonObject { ["value"] = "scammer@bad.example" })).IsError);
             Assert.Empty(store.Blocked);
@@ -430,7 +432,7 @@ public sealed class McpServerTests
     [Fact]
     public async Task SculptingTools_List_Validate_Simulate_AndPropose_Work()
     {
-        var validProposed = SampleWorkspaceYaml;
+        string validProposed = SampleWorkspaceYaml;
         var chatClient = new FakeChatClient(_ => JsonSerializer.Serialize(new
         {
             spec_yaml = validProposed,
@@ -449,7 +451,7 @@ public sealed class McpServerTests
         Assert.True(valOk["valid"]!.GetValue<bool>(), valOk.ToJsonString());
 
         // validate_workspace_spec: rejects unsafe Roslyn script
-        var unsafeYaml = """
+        string unsafeYaml = """
             specVersion: 1
             metadata:
               name: Unsafe
@@ -494,19 +496,19 @@ public sealed class McpServerTests
         var (server, _, _, _, audits) = CreateFixture();
 
         // 1. Audit zero-content check (even with secret body sentinel in tool args)
-        await CallToolAsync(server, "save_draft", new JsonObject
+        _ = await CallToolAsync(server, "save_draft", new JsonObject
         {
             ["subject"] = "ULTRA_SECRET_SUBJECT_999",
             ["body_text"] = "SECRET_BODY_SENTINEL_999"
         });
-        await CallToolAsync(server, "send_email", new JsonObject
+        _ = await CallToolAsync(server, "send_email", new JsonObject
         {
             ["to"] = "victim@example.com",
             ["subject"] = "ULTRA_SECRET_SUBJECT_888",
             ["body_text"] = "SECRET_BODY_SENTINEL_888"
         });
 
-        await CallToolAsync(server, "SECRET_SMUGGLED_SUBJECT_777", new JsonObject());
+        _ = await CallToolAsync(server, "SECRET_SMUGGLED_SUBJECT_777", []);
 
         Assert.Equal(3, audits.Count);
         Assert.Equal("save_draft", audits[0].ToolName);
@@ -516,13 +518,13 @@ public sealed class McpServerTests
         Assert.Equal("(unknown)", audits[2].ToolName);
         Assert.False(audits[2].Ok);
 
-        var auditJson = JsonSerializer.Serialize(audits);
+        string auditJson = JsonSerializer.Serialize(audits);
         Assert.DoesNotContain("ULTRA_SECRET_SUBJECT", auditJson);
         Assert.DoesNotContain("SECRET_BODY_SENTINEL", auditJson);
         Assert.DoesNotContain("SECRET_SMUGGLED_SUBJECT", auditJson);
         Assert.DoesNotContain("victim@example.com", auditJson);
 
-        var propNames = typeof(McpAuditEntry).GetProperties().Select(p => p.Name).OrderBy(x => x).ToArray();
+        string[] propNames = [.. typeof(McpAuditEntry).GetProperties().Select(p => p.Name).OrderBy(x => x)];
         Assert.Equal(["ExecutedAt", "Id", "Ok", "TokenId", "ToolName", "UserId"], propNames);
 
         // 2. StdioMcpTransport round-trip (notification emits no line)
@@ -534,13 +536,13 @@ public sealed class McpServerTests
             """.Trim() + "\n");
         var stdioOutput = new StringWriter();
         await new StdioMcpTransport(server).RunAsync(stdioInput, stdioOutput);
-        var outLines = stdioOutput.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        string[] outLines = stdioOutput.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         Assert.Equal(2, outLines.Length);
         Assert.Equal(1, ParseObj(outLines[0])["id"]!.GetValue<int>());
         Assert.Equal(2, ParseObj(outLines[1])["id"]!.GetValue<int>());
 
         // 3. UnixSocketMcpBridge round-trip + 0600 permission verification on Linux
-        var sockPath = Path.Combine(Path.GetTempPath(), $"mailien-mcp-{Guid.NewGuid():N}.sock");
+        string sockPath = Path.Combine(Path.GetTempPath(), $"mailien-mcp-{Guid.NewGuid():N}.sock");
         await using (var unixServer = UnixSocketMcpBridge.StartServer(server, sockPath))
         {
             if (!OperatingSystem.IsWindows())
@@ -549,10 +551,10 @@ public sealed class McpServerTests
                 Assert.Equal(UnixFileMode.UserRead | UnixFileMode.UserWrite, mode);
             }
 
-            var resp = await UnixSocketMcpBridge.SendAsync(sockPath, """{"jsonrpc":"2.0","id":7,"method":"ping"}""");
+            string? resp = await UnixSocketMcpBridge.SendAsync(sockPath, /*lang=json,strict*/ """{"jsonrpc":"2.0","id":7,"method":"ping"}""");
             Assert.Equal(7, ParseObj(resp)["id"]!.GetValue<int>());
 
-            var relayIn = new StringReader("""{"jsonrpc":"2.0","id":8,"method":"ping"}""" + "\n");
+            var relayIn = new StringReader(/*lang=json,strict*/ """{"jsonrpc":"2.0","id":8,"method":"ping"}""" + "\n");
             var relayOut = new StringWriter();
             await UnixSocketMcpBridge.RelayStdioAsync(sockPath, relayIn, relayOut);
             Assert.Equal(8, ParseObj(relayOut.ToString().Trim())["id"]!.GetValue<int>());
@@ -563,13 +565,97 @@ public sealed class McpServerTests
         var http = new StreamableHttpMcpHandler(server, expectedBearerToken: "mlm_secret_token");
         Assert.Equal(204, (await http.HandleAsync("OPTIONS", null, null, null)).StatusCode);
         Assert.Equal(405, (await http.HandleAsync("GET", "Bearer mlm_secret_token", null, null)).StatusCode);
-        Assert.Equal(401, (await http.HandleAsync("POST", null, "application/json", """{"jsonrpc":"2.0","id":1,"method":"ping"}""")).StatusCode);
-        Assert.Equal(401, (await http.HandleAsync("POST", "Bearer wrong_token", "application/json", """{"jsonrpc":"2.0","id":1,"method":"ping"}""")).StatusCode);
+        Assert.Equal(401, (await http.HandleAsync("POST", null, "application/json", /*lang=json,strict*/ """{"jsonrpc":"2.0","id":1,"method":"ping"}""")).StatusCode);
+        Assert.Equal(401, (await http.HandleAsync("POST", "Bearer wrong_token", "application/json", /*lang=json,strict*/ """{"jsonrpc":"2.0","id":1,"method":"ping"}""")).StatusCode);
         Assert.Equal(415, (await http.HandleAsync("POST", "Bearer mlm_secret_token", "text/plain", "hi")).StatusCode);
-        Assert.Equal(202, (await http.HandleAsync("POST", "Bearer mlm_secret_token", "application/json", """{"jsonrpc":"2.0","method":"notifications/ping"}""")).StatusCode);
+        Assert.Equal(202, (await http.HandleAsync("POST", "Bearer mlm_secret_token", "application/json", /*lang=json,strict*/ """{"jsonrpc":"2.0","method":"notifications/ping"}""")).StatusCode);
 
-        var okHttp = await http.HandleAsync("POST", "Bearer mlm_secret_token", "application/json", """{"jsonrpc":"2.0","id":9,"method":"ping"}""");
+        var okHttp = await http.HandleAsync("POST", "Bearer mlm_secret_token", "application/json", /*lang=json,strict*/ """{"jsonrpc":"2.0","id":9,"method":"ping"}""");
         Assert.Equal(200, okHttp.StatusCode);
         Assert.Equal(9, ParseObj(okHttp.Body)["id"]!.GetValue<int>());
+    }
+
+    [Fact]
+    public async Task ListThreads_And_UpdateThread_CoverAllScopesFiltersAndFallbacks()
+    {
+        var (server, store, provider, sync, _) = CreateFixture();
+        var now = DateTimeOffset.UtcNow;
+
+        store.Accounts["acc-2"] = new AccountRecord(
+            "acc-2", "bob@example.com", "Bob", "fastmail", "https://api.fastmail.com", "bob",
+            true, now.AddDays(-10), now, now, null, true, true, true);
+        store.Threads["t-2"] = new ThreadRecord(
+            "t-2", "acc-2", "Quarterly Roadmap", "Planning notes",
+            1, 0, true, false, now.AddMinutes(-5), ["Sent", "ProjectX"]);
+        store.Messages["m-2"] = new MessageRecord(
+            "m-2", "acc-2", "t-2",
+            new EmailAddress("Bob", "bob@example.com"),
+            [new EmailAddress("Alice", "alice@example.com")], [],
+            "Quarterly Roadmap", "Planning notes", "Body",
+            now.AddMinutes(-5), true, true, false, "", ["Sent", "ProjectX"], [], []);
+
+        // Scope variations & filters via QueryEngine
+        Assert.Equal(1, (await CallToolAsync(server, "list_threads", new JsonObject { ["scope"] = "unified:inbox" })).Structured["count"]!.GetValue<int>());
+        Assert.Equal(1, (await CallToolAsync(server, "list_threads", new JsonObject { ["scope"] = "account:acc-2" })).Structured["count"]!.GetValue<int>());
+        Assert.Equal(1, (await CallToolAsync(server, "list_threads", new JsonObject { ["scope"] = "mailbox:ProjectX" })).Structured["count"]!.GetValue<int>());
+        Assert.Equal(1, (await CallToolAsync(server, "list_threads", new JsonObject { ["scope"] = "starred" })).Structured["count"]!.GetValue<int>());
+        Assert.Equal(1, (await CallToolAsync(server, "list_threads", new JsonObject { ["scope"] = "sent" })).Structured["count"]!.GetValue<int>());
+        Assert.Equal(1, (await CallToolAsync(server, "list_threads", new JsonObject { ["scope"] = "all", ["filter"] = "unread" })).Structured["count"]!.GetValue<int>());
+        Assert.Equal(1, (await CallToolAsync(server, "list_threads", new JsonObject { ["scope"] = "all", ["query"] = "Roadmap" })).Structured["count"]!.GetValue<int>());
+        Assert.Equal(0, (await CallToolAsync(server, "list_threads", new JsonObject { ["scope"] = "all", ["offset"] = 10, ["limit"] = 5 })).Structured["count"]!.GetValue<int>());
+
+        // update_thread across all mutation actions (with SyncEngine)
+        Assert.False((await CallToolAsync(server, "update_thread", new JsonObject { ["thread_id"] = "t-1", ["action"] = "mark_read" })).IsError);
+        Assert.Equal(0, store.Threads["t-1"].UnreadCount);
+        Assert.True(store.Messages["m-1"].IsRead);
+
+        Assert.False((await CallToolAsync(server, "update_thread", new JsonObject { ["thread_id"] = "t-1", ["action"] = "mark_unread" })).IsError);
+        Assert.Equal(1, store.Threads["t-1"].UnreadCount);
+        Assert.False(store.Messages["m-1"].IsRead);
+
+        Assert.False((await CallToolAsync(server, "update_thread", new JsonObject { ["thread_id"] = "t-1", ["action"] = "star" })).IsError);
+        Assert.True(store.Threads["t-1"].IsStarred);
+
+        Assert.False((await CallToolAsync(server, "update_thread", new JsonObject { ["thread_id"] = "t-1", ["action"] = "unstar" })).IsError);
+        Assert.False(store.Threads["t-1"].IsStarred);
+
+        Assert.False((await CallToolAsync(server, "update_thread", new JsonObject { ["thread_id"] = "t-1", ["action"] = "add_label", ["label"] = "VIP" })).IsError);
+        Assert.Contains("VIP", store.Threads["t-1"].Labels);
+
+        Assert.False((await CallToolAsync(server, "update_thread", new JsonObject { ["thread_id"] = "t-1", ["action"] = "remove_label", ["label"] = "VIP" })).IsError);
+        Assert.DoesNotContain("VIP", store.Threads["t-1"].Labels);
+
+        Assert.False((await CallToolAsync(server, "update_thread", new JsonObject { ["thread_id"] = "t-1", ["action"] = "archive" })).IsError);
+        Assert.DoesNotContain("Inbox", store.Threads["t-1"].Labels);
+
+        Assert.False((await CallToolAsync(server, "update_thread", new JsonObject { ["thread_id"] = "t-1", ["action"] = "trash" })).IsError);
+        Assert.Contains("Trash", store.Threads["t-1"].Labels);
+
+        // Error cases
+        Assert.True((await CallToolAsync(server, "update_thread", new JsonObject { ["thread_id"] = "t-1", ["action"] = "not_a_real_action" })).IsError);
+        Assert.True((await CallToolAsync(server, "update_thread", new JsonObject { ["thread_id"] = "missing-thread", ["action"] = "archive" })).IsError);
+        Assert.True(sync.EnqueuedMutations.Count >= 8);
+
+        // Fallback mode: QueryEngine == null and SyncEngine == null
+        var fallbackServer = new MailienMcpServer(new MailienMcpOptions
+        {
+            LocalStore = store,
+            QueryEngine = null,
+            SyncEngine = null,
+            MailProvider = provider,
+            Policy = new McpPolicy(Enabled: true, AllowSend: false, AllowPermanentDelete: true)
+        });
+        var (fbList, fbErr) = await CallToolAsync(fallbackServer, "list_threads", new JsonObject
+        {
+            ["scope"] = "all",
+            ["filter"] = "starred",
+            ["query"] = "Roadmap"
+        });
+        Assert.False(fbErr);
+        Assert.Equal(1, fbList["count"]!.GetValue<int>());
+
+        Assert.False((await CallToolAsync(fallbackServer, "update_thread", new JsonObject { ["thread_id"] = "t-2", ["action"] = "star" })).IsError);
+        Assert.False((await CallToolAsync(fallbackServer, "update_thread", new JsonObject { ["thread_id"] = "t-2", ["action"] = "purge" })).IsError);
+        Assert.False(store.Threads.ContainsKey("t-2"));
     }
 }
