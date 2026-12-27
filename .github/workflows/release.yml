@@ -1,0 +1,80 @@
+name: Release Packages
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Release version (e.g. 0.8.4; defaults to Version in Mailien.Desktop.csproj)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET 11
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+
+      - name: Install DotnetPackaging.Tool
+        run: dotnet tool install --global DotnetPackaging.Tool
+
+      - name: Build & Test
+        env:
+          MAILIEN_DISABLE_NOTIFICATIONS: "1"
+        run: |
+          dotnet build Mailien.slnx -c Release
+          dotnet test Mailien.slnx -c Release --no-build --logger "console;verbosity=minimal"
+
+      - name: Package Linux & Windows distributions (x64)
+        shell: bash
+        run: |
+          export PATH="$HOME/.dotnet/tools:$PATH"
+          VERSION="${{ inputs.version }}"
+          if [[ -z "$VERSION" && "${GITHUB_REF}" == refs/tags/v* ]]; then
+            VERSION="${GITHUB_REF#refs/tags/v}"
+          fi
+          if [[ -n "$VERSION" ]]; then
+            ./scripts/package-distros.sh --arch x64 --version "$VERSION"
+          else
+            ./scripts/package-distros.sh --arch x64
+          fi
+
+      - name: Upload Release Assets
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF#refs/tags/}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" \
+              artifacts/*.pkg.tar.zst \
+              artifacts/*.deb \
+              artifacts/*.rpm \
+              artifacts/*.AppImage \
+              artifacts/*-setup.exe \
+              artifacts/*-portable.zip \
+              artifacts/SHA256SUMS.txt \
+              --clobber
+          else
+            gh release create "$TAG" \
+              artifacts/*.pkg.tar.zst \
+              artifacts/*.deb \
+              artifacts/*.rpm \
+              artifacts/*.AppImage \
+              artifacts/*-setup.exe \
+              artifacts/*-portable.zip \
+              artifacts/SHA256SUMS.txt \
+              --title "Mailien $TAG" \
+              --generate-notes
+          fi

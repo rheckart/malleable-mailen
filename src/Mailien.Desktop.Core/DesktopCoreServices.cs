@@ -61,7 +61,8 @@ public sealed record DesktopLaunchOptions(bool Demo, bool Mcp, bool Background)
         [.. args.Where(arg =>
                 !string.Equals(arg, "--demo", StringComparison.OrdinalIgnoreCase) &&
                 !string.Equals(arg, "--mcp", StringComparison.OrdinalIgnoreCase) &&
-                !string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase))];
+                !string.Equals(arg, "--background", StringComparison.OrdinalIgnoreCase) &&
+                !string.Equals(arg, "--gpu", StringComparison.OrdinalIgnoreCase))];
 }
 
 public static partial class DesktopCoreServices
@@ -210,6 +211,73 @@ public static partial class DesktopCoreServices
         return (null, null);
     }
 
+    public static bool ShouldPreferSoftwareRendererOnLinux() =>
+        OperatingSystem.IsLinux()
+        && ShouldPreferSoftwareRendererOnLinux(Environment.GetEnvironmentVariable("AWAUI_RENDERER"));
+
+    public static bool ShouldPreferSoftwareRendererOnLinux(
+        string? explicitAwAuiRenderer,
+        string drmClassDirectory = "/sys/class/drm",
+        string moduleDirectory = "/sys/module") =>
+        string.IsNullOrWhiteSpace(explicitAwAuiRenderer)
+        && HasNvidiaLinuxGpu(drmClassDirectory, moduleDirectory);
+
+    public static bool HasNvidiaLinuxGpu(
+        string drmClassDirectory = "/sys/class/drm",
+        string moduleDirectory = "/sys/module")
+    {
+        if (!string.IsNullOrWhiteSpace(drmClassDirectory) && Directory.Exists(drmClassDirectory))
+        {
+            try
+            {
+                foreach (string entry in Directory.EnumerateDirectories(drmClassDirectory, "card*"))
+                {
+                    string name = Path.GetFileName(entry);
+                    if (name.Length < 5 || !IsCardDeviceDirectoryName(name))
+                        continue;
+
+                    string vendorPath = Path.Combine(entry, "device", "vendor");
+                    if (!File.Exists(vendorPath))
+                        continue;
+
+                    string vendor = File.ReadAllText(vendorPath).Trim();
+                    if (string.Equals(vendor, "0x10de", StringComparison.OrdinalIgnoreCase))
+                        return true;
+                }
+            }
+            catch (IOException)
+            {
+            }
+            catch (UnauthorizedAccessException)
+            {
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(moduleDirectory) && Directory.Exists(moduleDirectory))
+        {
+            if (Directory.Exists(Path.Combine(moduleDirectory, "nvidia"))
+                || Directory.Exists(Path.Combine(moduleDirectory, "nvidia_drm"))
+                || Directory.Exists(Path.Combine(moduleDirectory, "nouveau")))
+            {
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    static bool IsCardDeviceDirectoryName(string name)
+    {
+        if (!name.StartsWith("card", StringComparison.Ordinal) || name.Length <= 4)
+            return false;
+        for (int i = 4; i < name.Length; i++)
+        {
+            if (!char.IsAsciiDigit(name[i]))
+                return false;
+        }
+        return true;
+    }
+
     public static bool EnsureLinuxDisplayEnvironment()
     {
         if (!OperatingSystem.IsLinux())
@@ -346,6 +414,12 @@ public static partial class DesktopCoreServices
         services.TryAddSingleton<IMcpStdioRunner, LocalCoreMcpStdioRunner>();
         services.TryAddSingleton<OmarchyThemeWatcher>();
         services.TryAddSingleton<LinuxDesktopBridge>();
+        services.TryAddSingleton<IDesktopNotificationSink>(sp => sp.GetRequiredService<LinuxDesktopBridge>());
+        services.TryAddSingleton(sp => new DesktopNotificationCoordinator(
+            sp.GetRequiredService<ILocalStore>(),
+            sp.GetRequiredService<SyncEngine>(),
+            sp.GetRequiredService<IDesktopNotificationSink>(),
+            sp.GetRequiredService<IMailienUiDataAdapter>()));
     }
 
     static HttpClient CreateProviderHttpClient()

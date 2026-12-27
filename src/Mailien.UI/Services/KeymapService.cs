@@ -141,6 +141,8 @@ public sealed class KeymapService(WorkspaceStateService state, IMailienUiDataAda
         {
             string hours = action["snooze:".Length..].Trim();
             await this.data.ApplyThreadActionAsync(snzThread, "snooze", string.IsNullOrEmpty(hours) ? "16" : hours, ct);
+            if (string.Equals(this.state.SelectedThreadId, snzThread, StringComparison.Ordinal))
+                this.state.SelectThread(null);
             this.state.Notify($"Snoozed thread for {(string.IsNullOrEmpty(hours) ? "16" : hours)}h.");
             this.state.RaiseDataChanged();
             return true;
@@ -166,7 +168,13 @@ public sealed class KeymapService(WorkspaceStateService state, IMailienUiDataAda
             case "scam_check":
                 if (this.state.SelectedThreadId is { } threadId)
                 {
-                    await this.data.ApplyThreadActionAsync(threadId, action.ToLowerInvariant(), ct: ct);
+                    string normalizedAction = action.ToLowerInvariant();
+                    await this.data.ApplyThreadActionAsync(threadId, normalizedAction, ct: ct);
+                    if (normalizedAction is "archive" or "trash" or "purge"
+                        && string.Equals(this.state.SelectedThreadId, threadId, StringComparison.Ordinal))
+                    {
+                        this.state.SelectThread(null);
+                    }
                     this.state.Notify($"Applied '{action}' to thread.");
                     this.state.RaiseDataChanged();
                     return true;
@@ -176,6 +184,8 @@ public sealed class KeymapService(WorkspaceStateService state, IMailienUiDataAda
                 if (this.state.SelectedThreadId is { } snoozeThreadId)
                 {
                     await this.data.ApplyThreadActionAsync(snoozeThreadId, "snooze", "16", ct);
+                    if (string.Equals(this.state.SelectedThreadId, snoozeThreadId, StringComparison.Ordinal))
+                        this.state.SelectThread(null);
                     this.state.Notify("Snoozed thread until tomorrow.");
                     this.state.RaiseDataChanged();
                     return true;

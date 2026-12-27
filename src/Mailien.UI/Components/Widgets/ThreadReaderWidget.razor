@@ -197,7 +197,16 @@
     {
         if (string.IsNullOrWhiteSpace(_loadedThreadId))
             return;
-        await Data.ApplyThreadActionAsync(_loadedThreadId, action);
+        string actedThreadId = _loadedThreadId;
+        await Data.ApplyThreadActionAsync(actedThreadId, action);
+        if (action.Trim().ToLowerInvariant() is "trash" or "purge" or "archive" or "snooze"
+            && string.Equals(State.SelectedThreadId, actedThreadId, StringComparison.Ordinal))
+        {
+            _loadedThreadId = null;
+            _messages = [];
+            _lensCards = [];
+            State.SelectThread(null);
+        }
         State.RaiseDataChanged();
     }
 
@@ -222,6 +231,15 @@
             renderedParams[k] = v is string s ? WidgetHelpers.RenderTemplate(s, card.Fields) : v;
         }
         var result = await Data.ExecuteLensCardActionAsync(card, act.Action, renderedParams);
+        if (result.Ok
+            && act.Action.Trim().ToLowerInvariant() is "copy_and_trash" or "trash" or "purge" or "archive" or "snooze"
+            && string.Equals(State.SelectedThreadId, card.ThreadId, StringComparison.Ordinal))
+        {
+            _loadedThreadId = null;
+            _messages = [];
+            _lensCards = [];
+            State.SelectThread(null);
+        }
         State.Notify(result.Message);
         State.RaiseDataChanged();
     }

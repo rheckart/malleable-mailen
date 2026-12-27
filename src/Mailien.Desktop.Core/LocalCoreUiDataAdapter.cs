@@ -1048,15 +1048,24 @@ public sealed partial class LocalCoreUiDataAdapter(
             case "copy_text":
             case "copy_and_trash":
                 string textToCopy = ResolveCopyText(card, parameters);
-                if (normalized == "copy_and_trash")
-                    await ApplyThreadActionAsync(card.ThreadId, "trash", ct: ct).ConfigureAwait(false);
                 if (string.IsNullOrEmpty(textToCopy))
                     return new UiMailboxActionResult(false, "No text available to copy.");
+                if (normalized == "copy_and_trash")
+                {
+                    var threadMsgs = await this.store.GetMessagesByThreadAsync(card.ThreadId, ct).ConfigureAwait(false);
+                    bool alreadyInTrash = threadMsgs.Count > 0
+                        && threadMsgs.All(m => m.Labels.Contains("trash", StringComparer.OrdinalIgnoreCase));
+                    await ApplyThreadActionAsync(card.ThreadId, alreadyInTrash ? "purge" : "trash", ct: ct).ConfigureAwait(false);
+                    return new UiMailboxActionResult(
+                        true,
+                        alreadyInTrash
+                            ? $"Copied {textToCopy} and deleted email."
+                            : $"Copied {textToCopy} and moved email to Trash.",
+                        ClipboardText: textToCopy);
+                }
                 return new UiMailboxActionResult(
                     true,
-                    normalized == "copy_and_trash"
-                        ? $"Copied {textToCopy} and moved thread to Trash."
-                        : $"Copied {textToCopy}.",
+                    $"Copied {textToCopy}.",
                     ClipboardText: textToCopy);
             case "archive":
                 await ApplyThreadActionAsync(card.ThreadId, "archive", ct: ct).ConfigureAwait(false);
@@ -1083,19 +1092,25 @@ public sealed partial class LocalCoreUiDataAdapter(
         }
     }
 
+    static readonly string[] CopyParamKeys = ["text", "value"];
+
     static string ResolveCopyText(UiLensCardView card, IReadOnlyDictionary<string, object?>? parameters)
     {
-        if (parameters is not null &&
-            parameters.TryGetValue("text", out object? rawParam) &&
-            rawParam is not null)
+        if (parameters is not null)
         {
-            string template = rawParam.ToString() ?? string.Empty;
-            string rendered = template;
-            foreach (var (key, val) in card.Fields)
-                rendered = rendered.Replace($"{{{{{key}}}}}", val ?? string.Empty, StringComparison.OrdinalIgnoreCase);
-            rendered = rendered.Trim();
-            if (!string.IsNullOrEmpty(rendered) && !rendered.Contains("{{", StringComparison.Ordinal))
-                return rendered;
+            foreach (string key in CopyParamKeys)
+            {
+                if (!parameters.TryGetValue(key, out object? rawParam) || rawParam is null)
+                    continue;
+
+                string template = rawParam.ToString() ?? string.Empty;
+                string rendered = template;
+                foreach (var (fieldKey, val) in card.Fields)
+                    rendered = rendered.Replace($"{{{{{fieldKey}}}}}", val ?? string.Empty, StringComparison.OrdinalIgnoreCase);
+                rendered = rendered.Trim();
+                if (!string.IsNullOrEmpty(rendered) && !rendered.Contains("{{", StringComparison.Ordinal))
+                    return rendered;
+            }
         }
 
         if (card.Fields.TryGetValue("code", out string? code) && !string.IsNullOrWhiteSpace(code))

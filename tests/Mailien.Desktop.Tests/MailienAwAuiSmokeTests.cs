@@ -31,6 +31,7 @@ using Xunit;
 
 namespace Mailien.Desktop.Tests;
 
+[Collection("DesktopClipboard")]
 public sealed class MailienAwAuiSmokeTests
 {
     sealed class ImmediateDispatcher : IDispatcher
@@ -1119,6 +1120,69 @@ public sealed class MailienAwAuiSmokeTests
     }
 
     [Fact]
+    public async Task Reader_CopyCodeAndDeleteEmail_CopiesCodeMovesToTrashAndAdvancesSelection()
+    {
+        await using var store = new LocalDbStore(":memory:");
+        await store.InitializeAsync();
+        _ = await DemoSeedProvider.SeedAsync(store);
+
+        var syncEngine = new SyncEngine(store, []);
+        var query = new ReactiveQueryService(store);
+        using var chat = new ConfigurableChatClient();
+        using var http = new HttpClient();
+        var scam = new ScamShieldEngine(store, new DomainIntelChecker(store, http), new ScamShieldAiAnalyzer(chat));
+        var sanitizer = new HtmlEmailSanitizer();
+        var lensRuntime = new LensRuntime();
+        var demoOptions = new DesktopLaunchOptions(Demo: true, Mcp: false, Background: false);
+        var localAdapter = new LocalCoreUiDataAdapter(store, query, syncEngine, scam, sanitizer, lensRuntime, demoOptions);
+
+        _ = new HeadlessPlatform();
+        var services = new ServiceCollection();
+        _ = services.AddMailienUiServices();
+        _ = services.AddSingleton<IMailienUiDataAdapter>(localAdapter);
+        var provider = services.BuildServiceProvider();
+        var host = new MailienAwAuiHost(provider, demoOptions);
+        Assert.True(host.State.SwitchStarterPack("auto-label-inbox"));
+
+        var dispatcher = new ImmediateDispatcher();
+        Reactive.DefaultDispatcher = dispatcher;
+        var root = new UIRoot(dispatcher);
+        root.Mount(Context.Provide(host, new MailienShell()));
+        await Task.Delay(120);
+        PumpFrames(root);
+
+        host.State.SelectThread("demo_t_otp");
+        await Task.Delay(120);
+        PumpFrames(root);
+
+        string? copied = null;
+        DesktopClipboard.CopyHandlerOverride = text =>
+        {
+            copied = text;
+            return (true, null);
+        };
+        try
+        {
+            var deleteBtn = WalkAll(root)
+                .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                            && string.Equals((e.TextContent ?? string.Empty).Trim(), "Copy Code and Delete Email", StringComparison.Ordinal));
+            _ = root.Input.DispatchClick(deleteBtn);
+            await Task.Delay(120);
+            PumpFrames(root);
+
+            Assert.Equal("482913", copied);
+            var otpMsg = await store.GetMessageAsync("demo_m_otp");
+            Assert.NotNull(otpMsg);
+            Assert.Contains("trash", otpMsg!.Labels, StringComparer.OrdinalIgnoreCase);
+            Assert.NotEqual("demo_t_otp", host.State.SelectedThreadId);
+        }
+        finally
+        {
+            DesktopClipboard.CopyHandlerOverride = null;
+        }
+    }
+
+    [Fact]
     public async Task Topbar_WrapsCleanlyAt1280px_WithoutClippingRightButtons()
     {
         string cssPath = Path.GetFullPath(Path.Combine(
@@ -1901,5 +1965,87 @@ public sealed class MailienAwAuiSmokeTests
         Assert.True(SendKey(PhysicalKey.Enter, "Enter", KeyModifiers.Control).DefaultPrevented);
         await Task.Delay(50);
         PumpFrames(root);
+    }
+
+    [Fact]
+    public async Task ThreadReaderView_TrashButton_ClearsDeletedBodyAndAdvancesToNextThread()
+    {
+        var (root, host) = MountShell();
+        await Task.Delay(120);
+        PumpFrames(root);
+
+        var initialThreads = await host.Data.QueryThreadsAsync("in:inbox");
+        Assert.True(initialThreads.Count >= 2);
+
+        string firstThreadId = initialThreads[0].Id;
+        string secondThreadId = initialThreads[1].Id;
+        host.State.SelectThread(firstThreadId);
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        var firstMsgs = await host.Data.GetThreadMessagesAsync(firstThreadId);
+        Assert.NotEmpty(firstMsgs);
+        string firstSubject = firstMsgs[^1].Subject;
+
+        var trashButton = Walk(root.RootElement)
+            .FirstOrDefault(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                && !(e.ClassName ?? string.Empty).Contains("mln-aw-scope-item", StringComparison.Ordinal)
+                && string.Equals((e.TextContent ?? string.Empty).Trim(), "Trash", StringComparison.Ordinal));
+        Assert.NotNull(trashButton);
+
+        _ = root.Input.DispatchClick(trashButton);
+        await Task.Delay(120);
+        PumpFrames(root);
+
+        Assert.Equal(secondThreadId, host.State.SelectedThreadId);
+        var readerSubject = Walk(root.RootElement)
+            .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-reader-subject", StringComparison.Ordinal));
+        Assert.NotNull(readerSubject);
+        Assert.DoesNotContain(firstSubject, readerSubject.TextContent ?? string.Empty, StringComparison.Ordinal);
+
+        // Trash every remaining inbox thread and verify the reader clears to the empty state.
+        int safety = initialThreads.Count + 2;
+        while (host.State.SelectedThreadId is not null && safety-- > 0)
+        {
+            var nextTrashButton = Walk(root.RootElement)
+                .FirstOrDefault(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                    && !(e.ClassName ?? string.Empty).Contains("mln-aw-scope-item", StringComparison.Ordinal)
+                    && string.Equals((e.TextContent ?? string.Empty).Trim(), "Trash", StringComparison.Ordinal));
+            Assert.NotNull(nextTrashButton);
+            _ = root.Input.DispatchClick(nextTrashButton);
+            await Task.Delay(100);
+            PumpFrames(root);
+        }
+
+        Assert.Null(host.State.SelectedThreadId);
+        string finalText = CollectText(root.RootElement);
+        Assert.Contains("Select a conversation to read.", finalText, StringComparison.Ordinal);
+        Assert.Null(Walk(root.RootElement)
+            .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-reader-subject", StringComparison.Ordinal)));
+    }
+
+    [Fact]
+    public async Task KeymapService_TrashAction_ClearsDeletedSelectionAndReaderBody()
+    {
+        var (root, host) = MountShell();
+        await Task.Delay(120);
+        PumpFrames(root);
+
+        var initialThreads = await host.Data.QueryThreadsAsync("in:inbox");
+        Assert.True(initialThreads.Count >= 2);
+
+        string targetThreadId = initialThreads[0].Id;
+        string expectedNextId = initialThreads[1].Id;
+        host.State.SelectThread(targetThreadId);
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        bool executed = await host.Keymaps.ExecuteActionsAsync(["trash"]);
+        Assert.True(executed);
+        await Task.Delay(120);
+        PumpFrames(root);
+
+        Assert.Equal(expectedNextId, host.State.SelectedThreadId);
+        Assert.NotEqual(targetThreadId, host.State.SelectedThreadId);
     }
 }

@@ -94,6 +94,31 @@ Malleable & Phase 4 endpoints:
 - `POST /mcp` — hosted Streamable HTTP MCP endpoint (accepts `mlm_` token or Ed25519 JWT)
 - Optional hosted Web UI: set `ENABLE_WEB_UI=true` (defaults to `false`) to serve the interactive Blazor Server `MalleableShell` at `/`.
 
+## Linux & Windows Distributions (`DotnetPackaging`)
+
+Requires [`DotnetPackaging.Tool`](https://github.com/SuperJMN/DotnetPackaging) installed globally (`dotnet tool install --global DotnetPackaging.Tool`).
+
+```sh
+# Build all self-contained Linux (Arch/Omarchy, Debian/Ubuntu, Fedora/RPM, AppImage)
+# and Windows (setup .exe + portable .zip) distributions (multi-file, non-trimmed for Roslyn scripts)
+./scripts/package-distros.sh
+# Optional flags: --arch arm64, --version 0.8.4, --targets arch,deb,rpm,appimage,win-exe,win-zip
+
+# Arch / Omarchy only
+./scripts/package-arch.sh
+
+# Install examples (no .NET runtime required on the target host):
+sudo pacman -U artifacts/mailien-0.8.4-1-x86_64.pkg.tar.zst        # Arch / Omarchy
+sudo apt install ./artifacts/mailien_0.8.4_amd64.deb               # Debian / Ubuntu
+sudo dnf install ./artifacts/mailien-0.8.4-1.x86_64.rpm            # Fedora / openSUSE
+chmod +x artifacts/Mailien-0.8.4-x86_64.AppImage && ./artifacts/Mailien-0.8.4-x86_64.AppImage
+# Windows: run Mailien-0.8.4-win-x64-setup.exe (or extract Mailien-0.8.4-win-x64-portable.zip)
+```
+
+Pushing a version tag (`git tag v0.8.4 && git push origin v0.8.4`) also triggers [`.github/workflows/release.yml`](.github/workflows/release.yml) to build, test, package, and attach all distros + `SHA256SUMS.txt` to a GitHub Release.
+
+On NVIDIA Linux systems, Mailien automatically falls back to AwAUI's `--software` renderer to avoid blank/transparent Wayland GPU swapchain frames (override with `--gpu` or `AWAUI_RENDERER=vulkan`). Standard Omarchy desktop runtime tools used at runtime (`libsecret` for keyring storage, `wl-clipboard` for Wayland OTP copy, `xdg-utils` for opening links) are already present on Omarchy. To test multi-machine workspace and preference sync, configure the same **Cloud Sync Server URL**, **User ID**, **Auth Token**, and **E2EE Vault Passphrase** under **Settings → Cloud & Sync** on both machines.
+
 ## Self-Hosting
 
 ```sh

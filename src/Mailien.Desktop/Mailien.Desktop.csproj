@@ -1,7 +1,16 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
+    <OutputType Condition="'$(RuntimeIdentifier)' == 'win-x64' or '$(RuntimeIdentifier)' == 'win-arm64'">WinExe</OutputType>
+    <AssemblyName>mailien</AssemblyName>
     <RootNamespace>Mailien.Desktop</RootNamespace>
+    <Version>0.8.4</Version>
+    <Product>Mailien</Product>
+    <Description>Malleable Fastmail, Gmail, and IMAP client for Linux and Windows</Description>
+    <Authors>Rob Heckart</Authors>
+    <Company>Caballus.tech</Company>
+    <PackageLicenseExpression>MIT</PackageLicenseExpression>
+    <PackageProjectUrl>https://github.com/rheckart/malleable-mailen</PackageProjectUrl>
     <ImplicitUsings>disable</ImplicitUsings>
     <AwAUIMarkupBuiltInNamespaces>none</AwAUIMarkupBuiltInNamespaces>
     <!-- Exclude CS1591 to prevent XML doc slop while keeping GenerateDocumentationFile enabled for IDE0005. -->
@@ -24,4 +33,21 @@
     <AwAUITailwindStylesheet Include="Styles/mailien-awaui.css" />
     <EmbeddedResource Include="Assets/mailien-icon.png" LogicalName="Mailien.Desktop.Assets.mailien-icon.png" />
   </ItemGroup>
+  <Target Name="MarkExternalAwAuiBootstrapAsGenerated" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <_ExternalBootstrapCompile Include="@(Compile)" Condition="$([System.String]::Copy('%(Compile.Filename)').StartsWith('AwAUI.Desktop.')) and $([System.String]::Copy('%(Compile.Filename)').EndsWith('.Bootstrap'))" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_ExternalBootstrapGlobalConfig>$(IntermediateOutputPath)AwAuiExternalBootstrap.globalconfig</_ExternalBootstrapGlobalConfig>
+    </PropertyGroup>
+    <ItemGroup>
+      <_ExternalBootstrapLines Include="is_global = true" />
+      <_ExternalBootstrapLines Include="[$([System.String]::Copy('%(_ExternalBootstrapCompile.FullPath)').Replace('\', '/'))]" Condition="'@(_ExternalBootstrapCompile)' != ''" />
+      <_ExternalBootstrapLines Include="generated_code = true" Condition="'@(_ExternalBootstrapCompile)' != ''" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_ExternalBootstrapGlobalConfig)" Lines="@(_ExternalBootstrapLines)" Overwrite="true" WriteOnlyWhenDifferent="true" />
+    <ItemGroup>
+      <EditorConfigFiles Include="$(_ExternalBootstrapGlobalConfig)" />
+    </ItemGroup>
+  </Target>
 </Project>

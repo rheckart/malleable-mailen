@@ -122,6 +122,8 @@ public sealed class QueryThreadListView : MailienWidgetBase
     MailienAwAuiHost? host;
     IReadOnlyList<UiThreadSummary> threads = [];
     string? lastQuery;
+    int lastOwnedThreadIndex = -1;
+    int loadGeneration;
 
     string BaseQuery => WidgetHelpers.GetString(Props, "query", "in:inbox");
     string Title => WidgetHelpers.GetString(Props, "title", "Threads");
@@ -157,6 +159,7 @@ public sealed class QueryThreadListView : MailienWidgetBase
     {
         if (host is null)
             return;
+        TrackOwnedSelection(host.State.SelectedThreadId, threads);
         if (!string.Equals(lastQuery, EffectiveQuery(host), StringComparison.Ordinal))
             _ = LoadAsync(host);
         else
@@ -169,15 +172,92 @@ public sealed class QueryThreadListView : MailienWidgetBase
             _ = LoadAsync(host);
     }
 
+    void TrackOwnedSelection(string? selectedThreadId, IReadOnlyList<UiThreadSummary> list)
+    {
+        if (string.IsNullOrWhiteSpace(selectedThreadId))
+            return;
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (string.Equals(list[i].Id, selectedThreadId, StringComparison.Ordinal))
+            {
+                lastOwnedThreadIndex = i;
+                return;
+            }
+        }
+    }
+
     async Task LoadAsync(MailienAwAuiHost host)
     {
+        int generation = System.Threading.Interlocked.Increment(ref loadGeneration);
+        string? previousQuery = lastQuery;
+        var previousThreads = threads;
         string query = EffectiveQuery(host);
+        bool queryChanged = previousQuery is not null && !string.Equals(previousQuery, query, StringComparison.Ordinal);
         lastQuery = query;
-        threads = await host.Data.QueryThreadsAsync(query, Sort).ConfigureAwait(false);
-        if (host.State.SelectedThreadId is null && threads.Count > 0)
-            MailienAwAuiHost.PostToUi(Root, () => host.State.SelectThread(threads[0].Id));
-        else
-            MailienAwAuiHost.PostToUi(Root, Invalidate);
+
+        var loadedThreads = await host.Data.QueryThreadsAsync(query, Sort).ConfigureAwait(false);
+        if (generation != System.Threading.Volatile.Read(ref loadGeneration))
+            return;
+
+        threads = loadedThreads;
+
+        MailienAwAuiHost.PostToUi(Root, () =>
+        {
+            if (generation != System.Threading.Volatile.Read(ref loadGeneration))
+                return;
+
+            string? currentSelected = host.State.SelectedThreadId;
+            bool selectedStillInList = !string.IsNullOrWhiteSpace(currentSelected)
+                && loadedThreads.Any(t => string.Equals(t.Id, currentSelected, StringComparison.Ordinal));
+
+            if (selectedStillInList)
+            {
+                TrackOwnedSelection(currentSelected, loadedThreads);
+                Invalidate();
+                return;
+            }
+
+            int previousIndex = -1;
+            if (!string.IsNullOrWhiteSpace(currentSelected))
+            {
+                for (int i = 0; i < previousThreads.Count; i++)
+                {
+                    if (string.Equals(previousThreads[i].Id, currentSelected, StringComparison.Ordinal))
+                    {
+                        previousIndex = i;
+                        break;
+                    }
+                }
+            }
+            else if (lastOwnedThreadIndex >= 0)
+            {
+                previousIndex = lastOwnedThreadIndex;
+            }
+
+            bool selectedLeftThisList = previousIndex >= 0 && !string.IsNullOrWhiteSpace(currentSelected);
+            bool shouldReconcile = currentSelected is null || selectedLeftThisList || queryChanged;
+
+            if (shouldReconcile)
+            {
+                if (loadedThreads.Count > 0)
+                {
+                    int nextIndex = previousIndex >= 0 && !queryChanged
+                        ? Math.Min(previousIndex, loadedThreads.Count - 1)
+                        : 0;
+                    string nextId = loadedThreads[nextIndex].Id;
+                    lastOwnedThreadIndex = nextIndex;
+                    host.State.SelectThread(nextId);
+                    Invalidate();
+                    return;
+                }
+
+                lastOwnedThreadIndex = -1;
+                if (currentSelected is not null)
+                    host.State.SelectThread(null);
+            }
+
+            Invalidate();
+        });
     }
 
     protected override Node Build()
@@ -341,6 +421,7 @@ public sealed class ThreadReaderView : MailienWidgetBase
 
     MailienAwAuiHost? host;
     string? loadedThreadId;
+    int loadGeneration;
     bool allowRemoteImagesOnce;
     bool darkCanvasMode;
     readonly Dictionary<string, EmailViewMode> viewModeByMessageId = [with(StringComparer.Ordinal)];
@@ -383,14 +464,17 @@ public sealed class ThreadReaderView : MailienWidgetBase
 
     async Task LoadAsync(MailienAwAuiHost host)
     {
+        int generation = System.Threading.Interlocked.Increment(ref loadGeneration);
         string? nextThreadId = host.State.SelectedThreadId;
         if (!string.Equals(loadedThreadId, nextThreadId, StringComparison.Ordinal))
         {
             allowRemoteImagesOnce = false;
             loadedThreadId = nextThreadId;
+            messages = [];
+            lensCards = [];
         }
 
-        if (string.IsNullOrWhiteSpace(loadedThreadId))
+        if (string.IsNullOrWhiteSpace(nextThreadId))
         {
             messages = [];
             lensCards = [];
@@ -398,10 +482,19 @@ public sealed class ThreadReaderView : MailienWidgetBase
             return;
         }
 
-        messages = await host.Data.GetThreadMessagesAsync(loadedThreadId, allowRemoteImagesOnce).ConfigureAwait(false);
-        lensCards = WidgetHelpers.GetBool(Props, "showLenses", true)
-            ? await host.Data.GetLensCardsAsync(loadedThreadId).ConfigureAwait(false)
+        var loadedMessages = await host.Data.GetThreadMessagesAsync(nextThreadId, allowRemoteImagesOnce).ConfigureAwait(false);
+        var loadedCards = WidgetHelpers.GetBool(Props, "showLenses", true)
+            ? await host.Data.GetLensCardsAsync(nextThreadId).ConfigureAwait(false)
             : [];
+
+        if (generation != System.Threading.Volatile.Read(ref loadGeneration)
+            || !string.Equals(host.State.SelectedThreadId, nextThreadId, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        messages = loadedMessages;
+        lensCards = loadedCards;
         MailienAwAuiHost.PostToUi(Root, Invalidate);
     }
 
@@ -409,11 +502,15 @@ public sealed class ThreadReaderView : MailienWidgetBase
     {
         var host = this.host ?? Use<MailienAwAuiHost>();
         string? threadId = host.State.SelectedThreadId;
-        if (string.IsNullOrWhiteSpace(threadId) || messages.Count == 0)
+        if (string.IsNullOrWhiteSpace(threadId)
+            || !string.Equals(loadedThreadId, threadId, StringComparison.Ordinal)
+            || messages.Count == 0)
         {
+            var emptyBody = UiHelpers.Box("mln-aw-pane-body", UiHelpers.Box("mln-aw-empty", new UIText("Select a conversation to read.")));
+            emptyBody.Key = "reader-body-empty";
             return UiHelpers.Box("mln-aw-pane",
                 UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Reader")),
-                UiHelpers.Box("mln-aw-pane-body", UiHelpers.Box("mln-aw-empty", new UIText("Select a conversation to read."))));
+                emptyBody);
         }
 
         var latest = messages[^1];
@@ -637,11 +734,24 @@ public sealed class ThreadReaderView : MailienWidgetBase
         MailienAwAuiHost.PostToUi(Root, () => host.State.OpenCompose(req));
     }
 
+    static bool IsListRemovingAction(string action) =>
+        action.Trim().ToLowerInvariant() is "trash" or "purge" or "archive" or "snooze" or "copy_and_trash" or "delete";
+
     async Task ThreadActionAsync(MailienAwAuiHost host, string threadId, string action)
     {
         await host.Data.ApplyThreadActionAsync(threadId, action).ConfigureAwait(false);
+        bool clearSelection = IsListRemovingAction(action)
+            && string.Equals(host.State.SelectedThreadId, threadId, StringComparison.Ordinal);
+
         MailienAwAuiHost.PostToUi(Root, () =>
         {
+            if (clearSelection)
+            {
+                loadedThreadId = null;
+                messages = [];
+                lensCards = [];
+                host.State.SelectThread(null);
+            }
             host.State.RaiseDataChanged();
             host.ShowToast($"Applied '{action}'", null, ToastVariant.Info);
         });
@@ -655,7 +765,9 @@ public sealed class ThreadReaderView : MailienWidgetBase
 
         if (!string.IsNullOrEmpty(res.ClipboardText))
         {
-            if (!DesktopClipboard.TryCopyText(res.ClipboardText, out string? clipErr))
+            bool isSensitive = string.Equals(card.Namespace, "otp", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(card.LensId, OtpLens.LensId, StringComparison.OrdinalIgnoreCase);
+            if (!DesktopClipboard.TryCopyText(res.ClipboardText, out string? clipErr, sensitive: isSensitive))
             {
                 ok = false;
                 message = string.IsNullOrWhiteSpace(clipErr)
@@ -664,8 +776,19 @@ public sealed class ThreadReaderView : MailienWidgetBase
             }
         }
 
+        bool clearSelection = ok
+            && IsListRemovingAction(action.Action)
+            && string.Equals(host.State.SelectedThreadId, card.ThreadId, StringComparison.Ordinal);
+
         MailienAwAuiHost.PostToUi(Root, () =>
         {
+            if (clearSelection)
+            {
+                loadedThreadId = null;
+                messages = [];
+                lensCards = [];
+                host.State.SelectThread(null);
+            }
             host.State.RaiseDataChanged();
             host.ShowToast(action.Label, message, ok ? ToastVariant.Success : ToastVariant.Error);
         });
@@ -854,13 +977,21 @@ public sealed class KanbanBoardView : MailienWidgetBase
             cols.Add((cfg.Title, cfg.Query, threads));
         }
 
+        var previousColumns = columns;
         columns = cols;
-        if (host.State.SelectedThreadId is null)
+        var allThreads = cols.SelectMany(c => c.Threads).ToList();
+        string? currentSelected = host.State.SelectedThreadId;
+        bool stillPresent = !string.IsNullOrWhiteSpace(currentSelected)
+            && allThreads.Any(t => string.Equals(t.Id, currentSelected, StringComparison.Ordinal));
+        bool wasPresent = !string.IsNullOrWhiteSpace(currentSelected)
+            && previousColumns.SelectMany(c => c.Threads).Any(t => string.Equals(t.Id, currentSelected, StringComparison.Ordinal));
+
+        if (!stillPresent && (currentSelected is null || wasPresent))
         {
-            var firstThread = cols.SelectMany(c => c.Threads).FirstOrDefault();
-            if (firstThread is not null)
+            string? nextId = allThreads.FirstOrDefault()?.Id;
+            if (!string.Equals(currentSelected, nextId, StringComparison.Ordinal))
             {
-                MailienAwAuiHost.PostToUi(Root, () => host.State.SelectThread(firstThread.Id));
+                MailienAwAuiHost.PostToUi(Root, () => host.State.SelectThread(nextId));
                 return;
             }
         }

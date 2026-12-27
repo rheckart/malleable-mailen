@@ -25,6 +25,7 @@ public sealed class MailienAwAuiHost(IServiceProvider services, DesktopLaunchOpt
     public IChatClient? ChatClient { get; } = services.GetService<IChatClient>();
     public OmarchyThemeWatcher? ThemeWatcher { get; } = services.GetService<OmarchyThemeWatcher>();
     public LinuxDesktopBridge? DesktopBridge { get; } = services.GetService<LinuxDesktopBridge>();
+    public DesktopNotificationCoordinator? Notifications { get; } = services.GetService<DesktopNotificationCoordinator>();
     public DesktopLaunchOptions Options { get; } = options ?? throw new ArgumentNullException(nameof(options));
     public EmailImageLoader ImageLoader { get; } = services.GetService<EmailImageLoader>() ?? new EmailImageLoader();
     public StarlingEmailRenderer StarlingRenderer { get; } = services.GetService<StarlingEmailRenderer>() ?? new StarlingEmailRenderer(services.GetService<StarlingEngine>());

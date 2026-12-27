@@ -44,7 +44,8 @@ public sealed record UiCloudSyncStatus(
 public sealed record UiSecurityMcpSettings(
     bool ScamShieldEnabled = true,
     bool ScamShieldAiEscalationEnabled = true,
-    bool McpEnabled = true);
+    bool McpEnabled = true,
+    bool NotificationsEnabled = true);
 
 public sealed record UiErrorLogItem(
     long Id,

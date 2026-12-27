@@ -39,6 +39,12 @@ public partial class MailienShell : Component
         host.State.DataChanged += OnDataChanged;
         host.LabelPromptRequested += OnLabelPromptRequested;
         host.DesktopBridge?.MailtoRequested += OnMailtoRequested;
+        if (host.Notifications is { } notifications)
+        {
+            notifications.OtpCodeCopiedFromNotification += OnOtpCodeCopiedFromNotification;
+            notifications.OtpCopiedAndTrashedFromNotification += OnOtpCopiedAndTrashedFromNotification;
+            notifications.OpenThreadFromNotification += OnOpenThreadFromNotification;
+        }
         UiHelpers.ApplyOmarchyTheme(Root, host.State);
         _ = RefreshSyncErrorsAsync(notifyOnInitialErrors: true);
         if (!host.Options.Demo && host.SyncEngine is not null && host.TryClaimStartupSync())
@@ -53,7 +59,55 @@ public partial class MailienShell : Component
             host.State.DataChanged -= OnDataChanged;
             host.LabelPromptRequested -= OnLabelPromptRequested;
             host.DesktopBridge?.MailtoRequested -= OnMailtoRequested;
+            if (host.Notifications is { } notifications)
+            {
+                notifications.OtpCodeCopiedFromNotification -= OnOtpCodeCopiedFromNotification;
+                notifications.OtpCopiedAndTrashedFromNotification -= OnOtpCopiedAndTrashedFromNotification;
+                notifications.OpenThreadFromNotification -= OnOpenThreadFromNotification;
+            }
         }
+    }
+
+    void OnOtpCodeCopiedFromNotification(string code, string _)
+    {
+        if (string.IsNullOrWhiteSpace(code))
+            return;
+        MailienAwAuiHost.PostToUi(Root, () =>
+            host?.ShowToast("Copied code", $"Copied {code}.", ToastVariant.Success));
+    }
+
+    void OnOtpCopiedAndTrashedFromNotification(string code, string threadId) =>
+        MailienAwAuiHost.PostToUi(Root, () =>
+        {
+            if (host is null)
+                return;
+            if (!string.IsNullOrWhiteSpace(threadId)
+                && string.Equals(host.State.SelectedThreadId, threadId, StringComparison.Ordinal))
+            {
+                host.State.SelectThread(null);
+            }
+            host.State.RaiseDataChanged();
+            string desc = string.IsNullOrWhiteSpace(code)
+                ? "Moved email to Trash."
+                : $"Copied {code} and moved email to Trash.";
+            host.ShowToast("Copied & deleted", desc, ToastVariant.Success);
+        });
+
+    void OnOpenThreadFromNotification(string threadId)
+    {
+        if (string.IsNullOrWhiteSpace(threadId))
+            return;
+        MailienAwAuiHost.PostToUi(Root, () =>
+        {
+            if (host is null)
+                return;
+            if (!string.IsNullOrWhiteSpace(host.State.SearchQuery))
+                host.State.SetSearchQuery(string.Empty);
+            if (host.State.ActiveSpec.Perspectives.Count > 0)
+                _ = host.State.SelectPerspectiveByIndex(1);
+            host.State.SelectThread(threadId);
+            host.State.RaiseDataChanged();
+        });
     }
 
     void OnMailtoRequested(string uri)

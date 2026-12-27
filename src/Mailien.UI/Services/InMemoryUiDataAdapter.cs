@@ -612,6 +612,8 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
 
         switch (action.ToLowerInvariant())
         {
+            case "copy":
+            case "copy_code":
             case "copy_text":
                 return new UiMailboxActionResult(true, $"Copied '{text ?? card.Badge}' to clipboard.", text ?? card.Badge);
             case "copy_and_trash":
@@ -886,7 +888,7 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
                 Actions =
                 [
                     new CardActionSpec { Label = "Copy code", Action = "copy_text", Params = new() { ["text"] = "{{code}}" } },
-                    new CardActionSpec { Label = "Copy & delete", Action = "copy_and_trash", Params = new() { ["text"] = "{{code}}" } }
+                    new CardActionSpec { Label = "Copy Code and Delete Email", Action = "copy_and_trash", Params = new() { ["text"] = "{{code}}" } }
                 ]
             }
         };

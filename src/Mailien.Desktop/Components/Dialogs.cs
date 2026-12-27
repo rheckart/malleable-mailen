@@ -89,6 +89,7 @@ public sealed class SettingsDialog : Component
     bool scamShieldEnabled = true;
     bool scamAiEscalation = true;
     bool mcpEnabled = true;
+    bool notificationsEnabled = true;
 
     protected override void OnMount()
     {
@@ -149,6 +150,7 @@ public sealed class SettingsDialog : Component
         scamShieldEnabled = sec.ScamShieldEnabled;
         scamAiEscalation = sec.ScamShieldAiEscalationEnabled;
         mcpEnabled = sec.McpEnabled;
+        notificationsEnabled = sec.NotificationsEnabled;
         MailienAwAuiHost.PostToUi(Root, Invalidate);
     }
 
@@ -700,11 +702,14 @@ public sealed class SettingsDialog : Component
                 new Switch { Id = "aw-scam-ai", Checked = scamAiEscalation, CheckedChanged = v => { scamAiEscalation = v; Invalidate(); } },
                 new Label { For = "aw-scam-ai", Children = [new UIText("Escalate suspicious mail to configured AI client")] }),
             UiHelpers.Box("mln-aw-row",
+                new Switch { Id = "aw-notifications", Checked = notificationsEnabled, CheckedChanged = v => { notificationsEnabled = v; Invalidate(); } },
+                new Label { For = "aw-notifications", Children = [new UIText("Desktop notifications for new emails & verification codes")] }),
+            UiHelpers.Box("mln-aw-row",
                 new Switch { Id = "aw-mcp", Checked = mcpEnabled, CheckedChanged = v => { mcpEnabled = v; Invalidate(); } },
                 new Label { For = "aw-mcp", Children = [new UIText("Enable local MCP server (mailien --mcp)")] }),
             UiHelpers.Btn("Save Security & MCP Settings", () => _ = host.RunUiAsync(Root, async () =>
             {
-                await host.Settings.SaveSecurityMcpSettingsAsync(new UiSecurityMcpSettings(scamShieldEnabled, scamAiEscalation, mcpEnabled)).ConfigureAwait(false);
+                await host.Settings.SaveSecurityMcpSettingsAsync(new UiSecurityMcpSettings(scamShieldEnabled, scamAiEscalation, mcpEnabled, notificationsEnabled)).ConfigureAwait(false);
                 feedback = "Security and MCP settings saved.";
             }, Invalidate), ButtonVariant.Default),
             UiHelpers.Label("MCP Client Configuration (stdio)", "mln-aw-section-label"),

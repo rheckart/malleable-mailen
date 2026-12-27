@@ -112,10 +112,45 @@
 
     private async Task LoadAsync()
     {
+        var previousThreads = _threads;
+        bool queryChanged = !string.IsNullOrEmpty(_lastLoadedQuery)
+            && !string.Equals(_lastLoadedQuery, EffectiveQuery, StringComparison.Ordinal);
         _lastLoadedQuery = EffectiveQuery;
         _threads = await Data.QueryThreadsAsync(EffectiveQuery, _sort);
-        if (State.SelectedThreadId is null && _threads.Count > 0)
-            State.SelectThread(_threads[0].Id);
+
+        var currentSelected = State.SelectedThreadId;
+        bool stillInList = !string.IsNullOrWhiteSpace(currentSelected)
+            && _threads.Any(t => string.Equals(t.Id, currentSelected, StringComparison.Ordinal));
+        if (stillInList)
+            return;
+
+        int previousIndex = -1;
+        if (!string.IsNullOrWhiteSpace(currentSelected))
+        {
+            for (int i = 0; i < previousThreads.Count; i++)
+            {
+                if (string.Equals(previousThreads[i].Id, currentSelected, StringComparison.Ordinal))
+                {
+                    previousIndex = i;
+                    break;
+                }
+            }
+        }
+
+        if (currentSelected is null || previousIndex >= 0 || queryChanged)
+        {
+            if (_threads.Count > 0)
+            {
+                int nextIndex = previousIndex >= 0 && !queryChanged
+                    ? Math.Min(previousIndex, _threads.Count - 1)
+                    : 0;
+                State.SelectThread(_threads[nextIndex].Id);
+            }
+            else if (currentSelected is not null)
+            {
+                State.SelectThread(null);
+            }
+        }
     }
 
     private void OnStateChanged()

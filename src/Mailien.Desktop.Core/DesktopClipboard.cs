@@ -1,4 +1,3 @@
-using System;
 using System.Diagnostics;
 using System.Text;
 
@@ -11,7 +10,10 @@ public static class DesktopClipboard
 {
     public static Func<string, (bool Ok, string? Error)>? CopyHandlerOverride { get; set; }
 
-    public static bool TryCopyText(string? text, out string? error)
+    public static bool TryCopyText(string? text, out string? error) =>
+        TryCopyText(text, out error, sensitive: false);
+
+    public static bool TryCopyText(string? text, out string? error, bool sensitive)
     {
         if (string.IsNullOrEmpty(text))
         {
@@ -31,7 +33,7 @@ public static class DesktopClipboard
             bool hasWayland = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
             bool hasX11 = !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("DISPLAY"));
 
-            if (hasWayland && TryRunClipboardTool("wl-copy", [], text, out error))
+            if (hasWayland && TryCopyWayland(text, sensitive, out error))
                 return true;
 
             if (hasX11)
@@ -43,7 +45,7 @@ public static class DesktopClipboard
             }
 
             // Last-resort fallback if WAYLAND_DISPLAY wasn't exported into this process yet
-            if (!hasWayland && TryRunClipboardTool("wl-copy", [], text, out error))
+            if (!hasWayland && TryCopyWayland(text, sensitive, out error))
                 return true;
 
             error = "No clipboard utility succeeded (tried wl-copy, xclip, xsel).";
@@ -58,6 +60,14 @@ public static class DesktopClipboard
 
         error = "Clipboard copy is not supported on this platform.";
         return false;
+    }
+
+    static bool TryCopyWayland(string text, bool sensitive, out string? error)
+    {
+        if (sensitive && TryRunClipboardTool("wl-copy", ["--sensitive"], text, out error))
+            return true;
+
+        return TryRunClipboardTool("wl-copy", [], text, out error);
     }
 
     static bool TryRunClipboardTool(string fileName, string[] args, string text, out string? error)

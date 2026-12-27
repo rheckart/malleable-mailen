@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Text.RegularExpressions;
 using Mailien.Domain;
 using Mailien.Domain.Contracts;
@@ -32,14 +33,47 @@ public static partial class OtpLensDetector
         "penal", "civil", "airport", "currency", "language", "branch", "merchant"
     ];
 
-    public static string ExtractCode(string subject, string bodyText, string snippet = "")
+    public static string ExtractCode(string subject, string bodyText, string snippet = "") =>
+        ExtractCode(subject, bodyText, bodyHtml: null, snippet: snippet);
+
+    public static string ExtractCode(string subject, string bodyText, string? bodyHtml, string snippet = "")
     {
         string normSubj = NormalizeText(subject);
         string normBody = NormalizeText(bodyText);
-        string candidate = Scan(normSubj, normBody);
-        return !string.IsNullOrEmpty(candidate)
-            ? candidate
-            : string.IsNullOrWhiteSpace(snippet) ? string.Empty : Scan(normSubj, NormalizeText(snippet));
+        if (!string.IsNullOrWhiteSpace(normBody))
+        {
+            string candidate = Scan(normSubj, normBody);
+            if (!string.IsNullOrEmpty(candidate))
+                return candidate;
+        }
+
+        if (!string.IsNullOrWhiteSpace(bodyHtml))
+        {
+            string htmlPlain = NormalizeText(StripHtmlToPlainText(bodyHtml));
+            if (!string.IsNullOrWhiteSpace(htmlPlain))
+            {
+                string candidate = Scan(normSubj, htmlPlain);
+                if (!string.IsNullOrEmpty(candidate))
+                    return candidate;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(snippet))
+        {
+            string candidate = Scan(normSubj, NormalizeText(snippet));
+            if (!string.IsNullOrEmpty(candidate))
+                return candidate;
+        }
+
+        return Scan(normSubj, string.Empty);
+    }
+
+    static string StripHtmlToPlainText(string html)
+    {
+        string cleaned = ScriptStyleBlockRegex().Replace(html, " ");
+        cleaned = HtmlLineBreakTagRegex().Replace(cleaned, "\n");
+        cleaned = HtmlTagStripRegex().Replace(cleaned, " ");
+        return WebUtility.HtmlDecode(cleaned);
     }
 
     static string Scan(string subject, string body)
@@ -262,6 +296,9 @@ public static partial class OtpLensDetector
     [GeneratedRegex(@"^[A-Za-z]-", RegexOptions.CultureInvariant)] private static partial Regex LeadLetterRegex();
     [GeneratedRegex(@"[\s-]", RegexOptions.CultureInvariant)] private static partial Regex SepRegex();
     [GeneratedRegex(@"^(?:19|20)\d\d$", RegexOptions.CultureInvariant)] private static partial Regex YearRegex();
+    [GeneratedRegex(@"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.CultureInvariant)] private static partial Regex ScriptStyleBlockRegex();
+    [GeneratedRegex(@"</?(?:br|p|div|tr|td|li|h[1-6])\b[^>]*>", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)] private static partial Regex HtmlLineBreakTagRegex();
+    [GeneratedRegex(@"<[^>]+>", RegexOptions.CultureInvariant)] private static partial Regex HtmlTagStripRegex();
     [GeneratedRegex(@"(?:^|[^\w-])([A-Z0-9]{5,8})(?![\w-])", RegexOptions.CultureInvariant)] private static partial Regex AlnumCodeRegex();
 }
 
@@ -293,7 +330,11 @@ public sealed class OtpLens : IBuiltInLens
                 Badge = "OTP",
                 Severity = "info",
                 Fields = [new CardFieldSpec { Label = "Code", Template = "{{code}}" }],
-                Actions = [new CardActionSpec { Label = "Copy code", Action = "copy", Params = new() { ["value"] = "{{code}}" } }]
+                Actions =
+                [
+                    new CardActionSpec { Label = "Copy code", Action = "copy", Params = new() { ["value"] = "{{code}}" } },
+                    new CardActionSpec { Label = "Copy Code and Delete Email", Action = "copy_and_trash", Params = new() { ["value"] = "{{code}}" } }
+                ]
             }
         };
         SpecYaml = WorkspaceSpecCodec.SerializeYaml(new WorkspaceSpec { Lenses = [Spec], DeclaredCapabilities = ["read:mail", "write:annotations"] });
@@ -301,7 +342,7 @@ public sealed class OtpLens : IBuiltInLens
 
     public LensEvaluationResult Evaluate(MessageRecord message)
     {
-        string code = OtpLensDetector.ExtractCode(message.Subject, message.BodyText, message.Snippet);
+        string code = OtpLensDetector.ExtractCode(message.Subject, message.BodyText, message.BodyHtml, message.Snippet);
         return string.IsNullOrEmpty(code)
             ? new LensEvaluationResult(Id, message.Id, false, new Dictionary<string, string>())
             : new LensEvaluationResult(

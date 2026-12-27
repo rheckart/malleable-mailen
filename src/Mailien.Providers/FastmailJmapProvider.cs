@@ -739,6 +739,130 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
         }
     }
 
+    public async Task WatchStateChangesAsync(
+        AccountRecord account,
+        Func<CancellationToken, Task> onStateChanged,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(account);
+        ArgumentNullException.ThrowIfNull(onStateChanged);
+
+        using var handler = new SocketsHttpHandler
+        {
+            PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+            AllowAutoRedirect = false
+        };
+        using var sseClient = new HttpClient(handler)
+        {
+            Timeout = Timeout.InfiniteTimeSpan
+        };
+        sseClient.DefaultRequestHeaders.UserAgent.ParseAdd("Mailien/1.0");
+
+        var backoff = TimeSpan.FromSeconds(2);
+        var maxBackoff = TimeSpan.FromSeconds(60);
+
+        while (!ct.IsCancellationRequested)
+        {
+            try
+            {
+                var session = await GetOrDiscoverSessionAsync(account, ct).ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(session.EventSourceUrl))
+                    return;
+
+                string sseUrl = session.EventSourceUrl
+                    .Replace("{types}", "Email,Mailbox", StringComparison.Ordinal)
+                    .Replace("{closeafter}", "no", StringComparison.Ordinal)
+                    .Replace("{ping}", "60", StringComparison.Ordinal);
+
+                if (!Uri.TryCreate(sseUrl, UriKind.Absolute, out var startUri) || !ProviderHttpHelpers.IsSafeEndpointUrl(startUri))
+                    return;
+
+                using var resp = await SendSseGetWithRedirectsAsync(sseClient, startUri, account, ct).ConfigureAwait(false);
+                if (!resp.IsSuccessStatusCode)
+                {
+                    string errBody = await resp.Content.ReadAsStringAsync(ct).ConfigureAwait(false);
+                    throw ProviderHttpHelpers.ClassifyHttpError(resp.StatusCode, errBody, "Fastmail JMAP SSE");
+                }
+
+                backoff = TimeSpan.FromSeconds(2);
+                await using var stream = await resp.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
+                using var reader = new StreamReader(stream, Encoding.UTF8);
+                var parser = new JmapSseParser();
+
+                while (!ct.IsCancellationRequested)
+                {
+                    string? line = await reader.ReadLineAsync(ct).ConfigureAwait(false);
+                    if (line is null)
+                        break;
+
+                    var evt = parser.FeedLine(line);
+                    if (evt is not null && JmapSseParser.IsStateChangeEvent(evt))
+                        await onStateChanged(ct).ConfigureAwait(false);
+                }
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (ProviderAuthException)
+            {
+                return;
+            }
+            catch (Exception ex) when (ex is ProviderTransientException or HttpRequestException or IOException or TimeoutException or ProviderRejectedException)
+            {
+                // Transient disconnect or upstream interruption: back off and reconnect.
+            }
+
+            try
+            {
+                await Task.Delay(backoff, ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                return;
+            }
+            backoff = TimeSpan.FromSeconds(Math.Min(maxBackoff.TotalSeconds, backoff.TotalSeconds * 2));
+        }
+    }
+
+    async Task<HttpResponseMessage> SendSseGetWithRedirectsAsync(
+        HttpClient client,
+        Uri startUri,
+        AccountRecord account,
+        CancellationToken ct)
+    {
+        var currentUri = startUri;
+        for (int hop = 0; hop <= 5; hop++)
+        {
+            if (!ProviderHttpHelpers.IsSafeEndpointUrl(currentUri))
+                throw new ProviderRejectedException($"Unsafe Fastmail JMAP SSE URL: {currentUri}");
+
+            using var req = new HttpRequestMessage(HttpMethod.Get, currentUri);
+            req.Headers.Accept.Add(new MediaTypeWithQualityHeaderValue("text/event-stream"));
+            req.Headers.CacheControl = new CacheControlHeaderValue { NoCache = true };
+            await ApplyAuthHeaderAsync(req, account, ct).ConfigureAwait(false);
+
+            var resp = await client.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (resp.StatusCode is System.Net.HttpStatusCode.MovedPermanently
+                    or System.Net.HttpStatusCode.Found
+                    or System.Net.HttpStatusCode.SeeOther
+                    or System.Net.HttpStatusCode.TemporaryRedirect
+                    or System.Net.HttpStatusCode.PermanentRedirect
+                && resp.Headers.Location is { } loc
+                && hop < 5)
+            {
+                var nextUri = loc.IsAbsoluteUri ? loc : new Uri(currentUri, loc);
+                resp.Dispose();
+                if (!ProviderHttpHelpers.IsSafeEndpointUrl(nextUri))
+                    throw new ProviderRejectedException($"Fastmail JMAP SSE redirected to an unsafe URL: {nextUri}");
+                currentUri = nextUri;
+                continue;
+            }
+            return resp;
+        }
+        throw new ProviderRejectedException("Fastmail JMAP SSE exceeded maximum redirect count (5).");
+    }
+
     async Task<JmapSessionInfo> GetOrDiscoverSessionAsync(AccountRecord account, CancellationToken ct) => sessions.TryGetValue(account.Id, out var cached) ? cached : await DiscoverSessionAsync(account, ct).ConfigureAwait(false);
 
     async Task<IReadOnlyList<MailboxRecord>> GetMailboxesCachedAsync(AccountRecord account, JmapSessionInfo session, CancellationToken ct)

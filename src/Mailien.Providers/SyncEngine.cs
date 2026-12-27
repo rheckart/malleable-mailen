@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Text.Json;
 using Mailien.Domain;
 using Mailien.Domain.Contracts;
@@ -16,6 +17,12 @@ public sealed class SyncEngineEventArgs(string accountId, string kind, string? d
     public string? Detail { get; } = detail;
 }
 
+public sealed class NewMessagesArrivedEventArgs(string accountId, IReadOnlyList<MessageRecord> newMessages) : EventArgs
+{
+    public string AccountId { get; } = accountId;
+    public IReadOnlyList<MessageRecord> NewMessages { get; } = newMessages;
+}
+
 public sealed class SyncEngine : ISyncEngine
 {
     public const int DefaultMaxAttempts = 5;
@@ -28,12 +35,14 @@ public sealed class SyncEngine : ISyncEngine
     readonly TimeProvider time;
     readonly int maxAttempts;
     readonly TimeSpan baseRetryDelay;
+    readonly ConcurrentDictionary<string, SemaphoreSlim> accountSyncLocks = new(StringComparer.Ordinal);
 
     public event EventHandler<SyncEngineEventArgs>? DataChanged;
     public event EventHandler<SyncEngineEventArgs>? SyncCompleted;
     public event EventHandler<SyncEngineEventArgs>? SyncFailed;
     public event EventHandler<SyncEngineEventArgs>? ErrorLogged;
     public event EventHandler<OutboxFlushResult>? OutboxFlushed;
+    public event EventHandler<NewMessagesArrivedEventArgs>? NewMessagesArrived;
 
     public SyncEngine(
         ILocalStore store,
@@ -100,9 +109,26 @@ public sealed class SyncEngine : ISyncEngine
         }
     }
 
-    public async Task<ProviderSyncResult> SyncAccountAsync(string accountId, CancellationToken ct = default)
+    public Task<ProviderSyncResult> SyncAccountAsync(string accountId, CancellationToken ct = default) =>
+        SyncAccountAsync(accountId, includeAuxiliary: true, ct);
+
+    public async Task<ProviderSyncResult> SyncAccountAsync(string accountId, bool includeAuxiliary, CancellationToken ct = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(accountId);
+        var accountGate = accountSyncLocks.GetOrAdd(accountId, static _ => new SemaphoreSlim(1, 1));
+        await accountGate.WaitAsync(ct).ConfigureAwait(false);
+        try
+        {
+            return await SyncAccountCoreAsync(accountId, includeAuxiliary, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            _ = accountGate.Release();
+        }
+    }
+
+    async Task<ProviderSyncResult> SyncAccountCoreAsync(string accountId, bool includeAuxiliary, CancellationToken ct)
+    {
         var account = await store.GetAccountAsync(accountId, ct).ConfigureAwait(false)
             ?? throw new InvalidOperationException($"Account '{accountId}' not found.");
 
@@ -125,9 +151,23 @@ public sealed class SyncEngine : ISyncEngine
 
         // 2. Sync mail.
         string? cursor = await store.GetSyncCursorAsync(accountId, "mail", ct).ConfigureAwait(false);
+        bool hadCursor = !string.IsNullOrWhiteSpace(cursor);
         try
         {
             var result = await provider.SyncAsync(account, cursor, ct).ConfigureAwait(false);
+
+            var newlyArrived = new List<MessageRecord>();
+            if (hadCursor && !result.FullSync && result.Messages.Count > 0)
+            {
+                var seenIds = new HashSet<string>(StringComparer.Ordinal);
+                foreach (var msg in result.Messages)
+                {
+                    if (!seenIds.Add(msg.Id))
+                        continue;
+                    if (await store.GetMessageAsync(msg.Id, ct).ConfigureAwait(false) is null)
+                        newlyArrived.Add(msg);
+                }
+            }
 
             if (result.Mailboxes.Count > 0)
                 await store.UpsertMailboxesAsync(result.Mailboxes, ct).ConfigureAwait(false);
@@ -142,89 +182,95 @@ public sealed class SyncEngine : ISyncEngine
             if (!string.IsNullOrWhiteSpace(result.NextCursor))
                 await store.SetSyncCursorAsync(accountId, "mail", result.NextCursor, ct).ConfigureAwait(false);
 
-            // 3. Best-effort identities / SendAs aliases sync.
-            if (provider is FastmailJmapProvider jmap)
+            if (includeAuxiliary)
             {
-                try
+                // 3. Best-effort identities / SendAs aliases sync.
+                if (provider is FastmailJmapProvider jmap)
                 {
-                    var identities = await jmap.GetIdentitiesAsync(account, ct).ConfigureAwait(false);
-                    foreach (var identity in identities)
-                        await store.UpsertIdentityAsync(identity, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    await LogErrorAsync("identity_sync", accountId, $"Identity sync warning: {ex.Message}", ex.GetType().Name, ct, "warning").ConfigureAwait(false);
-                }
-            }
-            else if (provider is GmailApiProvider gmail)
-            {
-                try
-                {
-                    var identities = await gmail.GetSendAsIdentitiesAsync(account, ct).ConfigureAwait(false);
-                    foreach (var identity in identities)
-                        await store.UpsertIdentityAsync(identity, ct).ConfigureAwait(false);
-                }
-                catch (Exception ex) when (ex is not OperationCanceledException)
-                {
-                    await LogErrorAsync("identity_sync", accountId, $"Identity sync warning: {ex.Message}", ex.GetType().Name, ct, "warning").ConfigureAwait(false);
-                }
-            }
-
-            // 4. Best-effort calendars sync.
-            var calProvider = ResolveCalendarProvider(account, provider);
-            if (calProvider is not null)
-            {
-                try
-                {
-                    string? calCursor = await store.GetSyncCursorAsync(accountId, "calendar", ct).ConfigureAwait(false);
-                    var existingCalendars = (await store.GetCalendarsAsync(accountId, ct).ConfigureAwait(false))
-                        .ToDictionary(c => c.Id, StringComparer.Ordinal);
-                    var calResult = await calProvider.SyncCalendarsAsync(account, calCursor, ct).ConfigureAwait(false);
-                    foreach (var cal in calResult.Calendars)
+                    try
                     {
-                        var merged = existingCalendars.TryGetValue(cal.Id, out var existing)
-                            ? cal with { IsVisible = existing.IsVisible }
-                            : cal;
-                        await store.UpsertCalendarAsync(merged, ct).ConfigureAwait(false);
+                        var identities = await jmap.GetIdentitiesAsync(account, ct).ConfigureAwait(false);
+                        foreach (var identity in identities)
+                            await store.UpsertIdentityAsync(identity, ct).ConfigureAwait(false);
                     }
-                    if (calResult.Events.Count > 0)
-                        await store.UpsertCalendarEventsAsync(calResult.Events, ct).ConfigureAwait(false);
-                    foreach (string delEventId in calResult.DeletedEventIds)
-                        await store.DeleteCalendarEventAsync(delEventId, ct).ConfigureAwait(false);
-                    if (!string.IsNullOrWhiteSpace(calResult.NextCursor))
-                        await store.SetSyncCursorAsync(accountId, "calendar", calResult.NextCursor, ct).ConfigureAwait(false);
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        await LogErrorAsync("identity_sync", accountId, $"Identity sync warning: {ex.Message}", ex.GetType().Name, ct, "warning").ConfigureAwait(false);
+                    }
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+                else if (provider is GmailApiProvider gmail)
                 {
-                    await LogErrorAsync("calendar_sync", accountId, $"Calendar sync warning: {ex.Message}", ex.GetType().Name, ct, "warning").ConfigureAwait(false);
+                    try
+                    {
+                        var identities = await gmail.GetSendAsIdentitiesAsync(account, ct).ConfigureAwait(false);
+                        foreach (var identity in identities)
+                            await store.UpsertIdentityAsync(identity, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        await LogErrorAsync("identity_sync", accountId, $"Identity sync warning: {ex.Message}", ex.GetType().Name, ct, "warning").ConfigureAwait(false);
+                    }
                 }
-            }
 
-            // 5. Best-effort contacts sync.
-            var contactsProvider = ResolveContactsProvider(account, provider);
-            if (contactsProvider is not null)
-            {
-                try
+                // 4. Best-effort calendars sync.
+                var calProvider = ResolveCalendarProvider(account, provider);
+                if (calProvider is not null)
                 {
-                    string? contactsCursor = await store.GetSyncCursorAsync(accountId, "contacts", ct).ConfigureAwait(false);
-                    var contactsResult = await contactsProvider.SyncContactsAsync(account, contactsCursor, ct).ConfigureAwait(false);
-                    foreach (var book in contactsResult.AddressBooks)
-                        await store.UpsertAddressBookAsync(book, ct).ConfigureAwait(false);
-                    if (contactsResult.Contacts.Count > 0)
-                        await store.UpsertContactsAsync(contactsResult.Contacts, ct).ConfigureAwait(false);
-                    foreach (string delContactId in contactsResult.DeletedContactIds)
-                        await store.DeleteContactAsync(delContactId, ct).ConfigureAwait(false);
-                    if (!string.IsNullOrWhiteSpace(contactsResult.NextCursor))
-                        await store.SetSyncCursorAsync(accountId, "contacts", contactsResult.NextCursor, ct).ConfigureAwait(false);
+                    try
+                    {
+                        string? calCursor = await store.GetSyncCursorAsync(accountId, "calendar", ct).ConfigureAwait(false);
+                        var existingCalendars = (await store.GetCalendarsAsync(accountId, ct).ConfigureAwait(false))
+                            .ToDictionary(c => c.Id, StringComparer.Ordinal);
+                        var calResult = await calProvider.SyncCalendarsAsync(account, calCursor, ct).ConfigureAwait(false);
+                        foreach (var cal in calResult.Calendars)
+                        {
+                            var merged = existingCalendars.TryGetValue(cal.Id, out var existing)
+                                ? cal with { IsVisible = existing.IsVisible }
+                                : cal;
+                            await store.UpsertCalendarAsync(merged, ct).ConfigureAwait(false);
+                        }
+                        if (calResult.Events.Count > 0)
+                            await store.UpsertCalendarEventsAsync(calResult.Events, ct).ConfigureAwait(false);
+                        foreach (string delEventId in calResult.DeletedEventIds)
+                            await store.DeleteCalendarEventAsync(delEventId, ct).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(calResult.NextCursor))
+                            await store.SetSyncCursorAsync(accountId, "calendar", calResult.NextCursor, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        await LogErrorAsync("calendar_sync", accountId, $"Calendar sync warning: {ex.Message}", ex.GetType().Name, ct, "warning").ConfigureAwait(false);
+                    }
                 }
-                catch (Exception ex) when (ex is not OperationCanceledException)
+
+                // 5. Best-effort contacts sync.
+                var contactsProvider = ResolveContactsProvider(account, provider);
+                if (contactsProvider is not null)
                 {
-                    await LogErrorAsync("contacts_sync", accountId, $"Contacts sync warning: {ex.Message}", ex.GetType().Name, ct, "warning").ConfigureAwait(false);
+                    try
+                    {
+                        string? contactsCursor = await store.GetSyncCursorAsync(accountId, "contacts", ct).ConfigureAwait(false);
+                        var contactsResult = await contactsProvider.SyncContactsAsync(account, contactsCursor, ct).ConfigureAwait(false);
+                        foreach (var book in contactsResult.AddressBooks)
+                            await store.UpsertAddressBookAsync(book, ct).ConfigureAwait(false);
+                        if (contactsResult.Contacts.Count > 0)
+                            await store.UpsertContactsAsync(contactsResult.Contacts, ct).ConfigureAwait(false);
+                        foreach (string delContactId in contactsResult.DeletedContactIds)
+                            await store.DeleteContactAsync(delContactId, ct).ConfigureAwait(false);
+                        if (!string.IsNullOrWhiteSpace(contactsResult.NextCursor))
+                            await store.SetSyncCursorAsync(accountId, "contacts", contactsResult.NextCursor, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        await LogErrorAsync("contacts_sync", accountId, $"Contacts sync warning: {ex.Message}", ex.GetType().Name, ct, "warning").ConfigureAwait(false);
+                    }
                 }
             }
 
             var now = time.GetUtcNow();
             await store.UpsertAccountAsync(account with { LastSyncedAt = now, LastError = null, UpdatedAt = now }, ct).ConfigureAwait(false);
+
+            if (newlyArrived.Count > 0)
+                NewMessagesArrived?.Invoke(this, new NewMessagesArrivedEventArgs(accountId, newlyArrived));
 
             var evt = new SyncEngineEventArgs(accountId, "sync", $"Synced {result.Messages.Count} messages");
             SyncCompleted?.Invoke(this, evt);
@@ -241,7 +287,10 @@ public sealed class SyncEngine : ISyncEngine
         }
     }
 
-    public async Task SyncAllAccountsAsync(CancellationToken ct = default)
+    public Task SyncAllAccountsAsync(CancellationToken ct = default) =>
+        SyncAllAccountsAsync(includeAuxiliary: true, ct);
+
+    public async Task SyncAllAccountsAsync(bool includeAuxiliary, CancellationToken ct = default)
     {
         var accounts = await store.GetAccountsAsync(ct).ConfigureAwait(false);
         foreach (var account in accounts)
@@ -250,13 +299,31 @@ public sealed class SyncEngine : ISyncEngine
                 continue;
             try
             {
-                _ = await SyncAccountAsync(account.Id, ct).ConfigureAwait(false);
+                _ = await SyncAccountAsync(account.Id, includeAuxiliary, ct).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 // Error already logged and surfaced via SyncFailed; continue syncing remaining accounts.
             }
         }
+    }
+
+    public async Task<int> SyncAllAccountsMailOnlyAsync(CancellationToken ct = default)
+    {
+        int totalNew = 0;
+        void OnNewMessages(object? _, NewMessagesArrivedEventArgs e) =>
+            Interlocked.Add(ref totalNew, e.NewMessages.Count);
+
+        NewMessagesArrived += OnNewMessages;
+        try
+        {
+            await SyncAllAccountsAsync(includeAuxiliary: false, ct).ConfigureAwait(false);
+        }
+        finally
+        {
+            NewMessagesArrived -= OnNewMessages;
+        }
+        return totalNew;
     }
 
     public async Task EnqueueMutationAsync(MailMutationRequest request, CancellationToken ct = default)

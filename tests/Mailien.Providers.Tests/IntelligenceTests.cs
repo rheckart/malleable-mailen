@@ -210,6 +210,20 @@ public sealed class IntelligenceTests
         var nonOtp = MakeMsg(id: "o2", subject: "Claude Code invoice #123456", body: "Total $1234.56 for 2026.");
         Assert.False(BuiltInLenses.Otp.Evaluate(nonOtp).Matched);
 
+        // OTP HTML-only 1Password verification email (empty BodyText)
+        var htmlOtpMsg = MakeMsg(id: "o3", subject: "Your 1Password verification code", body: string.Empty) with
+        {
+            BodyHtml = "<div><style>.x{color:#123456}</style><p>Your 1Password verification code is <strong>482-913</strong>.</p></div>"
+        };
+        var htmlOtpRes = BuiltInLenses.Otp.Evaluate(htmlOtpMsg);
+        Assert.True(htmlOtpRes.Matched);
+        Assert.Equal("482913", htmlOtpRes.Fields["code"]);
+
+        // OTP lens exposes both Copy code and Copy Code and Delete Email actions
+        Assert.NotNull(BuiltInLenses.Otp.Spec.Card);
+        Assert.Contains(BuiltInLenses.Otp.Spec.Card!.Actions, a => a.Label == "Copy code" && a.Action == "copy");
+        Assert.Contains(BuiltInLenses.Otp.Spec.Card!.Actions, a => a.Label == "Copy Code and Delete Email" && a.Action == "copy_and_trash");
+
         // ICS invite lens
         string icsBody = "BEGIN:VEVENT\nUID:u1\nSUMMARY:Design Sync\nDTSTART:20261222T150000Z\nLOCATION:Room 9\nORGANIZER:mailto:clara@example.org\nEND:VEVENT";
         var icsMsg = MakeMsg(id: "i1", subject: "Invitation: Design Sync", body: icsBody, attachments: [new AttachmentRecord("a1", "invite.ics", "text/calendar", 100)]);

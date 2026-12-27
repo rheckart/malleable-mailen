@@ -30,6 +30,7 @@ public sealed class LocalDesktopSettingsService(
     public const string KeyScamShieldEnabled = "security.scam_shield_enabled";
     public const string KeyScamAiEscalation = "security.scam_ai_escalation_enabled";
     public const string KeyMcpEnabled = "security.mcp_enabled";
+    public const string KeyNotificationsEnabled = "notifications_enabled";
 
     readonly LocalDbStore store = store ?? throw new ArgumentNullException(nameof(store));
     readonly ISecretStore secrets = secrets ?? throw new ArgumentNullException(nameof(secrets));
@@ -354,6 +355,92 @@ public sealed class LocalDesktopSettingsService(
         }
     }
 
+    public async Task<(bool Ok, int NewMessageCount)> PollAccountsMailAsync(CancellationToken ct = default)
+    {
+        await this.store.InitializeAsync(ct).ConfigureAwait(false);
+        var accounts = await this.store.GetAccountsAsync(ct).ConfigureAwait(false);
+        var enabledAccounts = accounts.Where(a => a.Enabled).ToList();
+        if (enabledAccounts.Count == 0)
+            return (true, 0);
+
+        int newMessageCount = 0;
+        bool allOk = true;
+        if (this.syncEngine is SyncEngine concrete)
+        {
+            var accountsWithNewMail = new HashSet<string>(StringComparer.Ordinal);
+            void OnNewMessages(object? _, NewMessagesArrivedEventArgs e)
+            {
+                _ = Interlocked.Add(ref newMessageCount, e.NewMessages.Count);
+                lock (accountsWithNewMail)
+                    _ = accountsWithNewMail.Add(e.AccountId);
+            }
+
+            concrete.NewMessagesArrived += OnNewMessages;
+            try
+            {
+                foreach (var account in enabledAccounts)
+                {
+                    if (!await concrete.HasProviderForAccountAsync(account, ct).ConfigureAwait(false))
+                        continue;
+
+                    try
+                    {
+                        _ = await concrete.SyncAccountAsync(account.Id, includeAuxiliary: false, ct).ConfigureAwait(false);
+                    }
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        allOk = false;
+                    }
+                }
+            }
+            finally
+            {
+                concrete.NewMessagesArrived -= OnNewMessages;
+            }
+
+            List<string> ruleAccounts;
+            lock (accountsWithNewMail)
+                ruleAccounts = [.. accountsWithNewMail];
+
+            foreach (string accountId in ruleAccounts)
+                _ = await TryRunRulesAfterSyncAsync(accountId, ct).ConfigureAwait(false);
+
+            return (allOk, newMessageCount);
+        }
+
+        await this.syncEngine.SyncAllAccountsAsync(ct).ConfigureAwait(false);
+        return (allOk, newMessageCount);
+    }
+
+    public async Task<string> SyncAccountMailOnlyAsync(string accountId, CancellationToken ct = default)
+    {
+        await this.store.InitializeAsync(ct).ConfigureAwait(false);
+        if (this.syncEngine is SyncEngine concrete)
+        {
+            int newCount = 0;
+            void OnNewMessages(object? _, NewMessagesArrivedEventArgs e)
+            {
+                if (string.Equals(e.AccountId, accountId, StringComparison.Ordinal))
+                    _ = Interlocked.Add(ref newCount, e.NewMessages.Count);
+            }
+
+            concrete.NewMessagesArrived += OnNewMessages;
+            try
+            {
+                var res = await concrete.SyncAccountAsync(accountId, includeAuxiliary: false, ct).ConfigureAwait(false);
+                if (newCount > 0)
+                    _ = await TryRunRulesAfterSyncAsync(accountId, ct).ConfigureAwait(false);
+                return $"Synced {res.Messages.Count} message(s) ({newCount} new).";
+            }
+            finally
+            {
+                concrete.NewMessagesArrived -= OnNewMessages;
+            }
+        }
+
+        return await SyncAccountAsync(accountId, ct).ConfigureAwait(false);
+    }
+
     async Task<string> TryRunRulesAfterSyncAsync(string? accountId, CancellationToken ct)
     {
         if (this.ruleEngine is null || this.workspaceState is null || this.launchOptions?.Demo == true)
@@ -555,11 +642,16 @@ public sealed class LocalDesktopSettingsService(
         string? shieldRaw = await this.store.GetSettingAsync(KeyScamShieldEnabled, ct).ConfigureAwait(false);
         string? aiRaw = await this.store.GetSettingAsync(KeyScamAiEscalation, ct).ConfigureAwait(false);
         string? mcpRaw = await this.store.GetSettingAsync(KeyMcpEnabled, ct).ConfigureAwait(false);
+        string? notifRaw = await this.store.GetSettingAsync(KeyNotificationsEnabled, ct).ConfigureAwait(false);
+        bool notificationsEnabled = string.IsNullOrWhiteSpace(notifRaw)
+            || (!string.Equals(notifRaw.Trim(), "0", StringComparison.Ordinal)
+                && !string.Equals(notifRaw.Trim(), "false", StringComparison.OrdinalIgnoreCase));
 
         return new UiSecurityMcpSettings(
             ScamShieldEnabled: !bool.TryParse(shieldRaw, out bool shield) || shield,
             ScamShieldAiEscalationEnabled: !bool.TryParse(aiRaw, out bool ai) || ai,
-            McpEnabled: !bool.TryParse(mcpRaw, out bool mcp) || mcp);
+            McpEnabled: !bool.TryParse(mcpRaw, out bool mcp) || mcp,
+            NotificationsEnabled: notificationsEnabled);
     }
 
     public async Task SaveSecurityMcpSettingsAsync(UiSecurityMcpSettings settings, CancellationToken ct = default)
@@ -569,5 +661,6 @@ public sealed class LocalDesktopSettingsService(
         await this.store.SetSettingAsync(KeyScamShieldEnabled, settings.ScamShieldEnabled ? "true" : "false", ct).ConfigureAwait(false);
         await this.store.SetSettingAsync(KeyScamAiEscalation, settings.ScamShieldAiEscalationEnabled ? "true" : "false", ct).ConfigureAwait(false);
         await this.store.SetSettingAsync(KeyMcpEnabled, settings.McpEnabled ? "true" : "false", ct).ConfigureAwait(false);
+        await this.store.SetSettingAsync(KeyNotificationsEnabled, settings.NotificationsEnabled ? "1" : "0", ct).ConfigureAwait(false);
     }
 }

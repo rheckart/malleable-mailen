@@ -210,6 +210,10 @@
                             <span>Allow Scam Shield to escalate suspicious mail to the configured AI client</span>
                         </label>
                         <label class="mln-settings-check">
+                            <input type="checkbox" @bind="_notificationsEnabled" />
+                            <span>Desktop notifications for new emails &amp; verification codes</span>
+                        </label>
+                        <label class="mln-settings-check">
                             <input type="checkbox" @bind="_mcpEnabled" />
                             <span>Enable local MCP server (<code>mailien --mcp</code>)</span>
                         </label>
@@ -272,6 +276,7 @@
     private bool _scamShieldEnabled = true;
     private bool _scamAiEscalation = true;
     private bool _mcpEnabled = true;
+    private bool _notificationsEnabled = true;
 
     protected override async Task OnInitializedAsync()
     {
@@ -299,6 +304,7 @@
         _scamShieldEnabled = sec.ScamShieldEnabled;
         _scamAiEscalation = sec.ScamShieldAiEscalationEnabled;
         _mcpEnabled = sec.McpEnabled;
+        _notificationsEnabled = sec.NotificationsEnabled;
     }
 
     private void SetTab(string tab)
@@ -466,7 +472,7 @@
 
     private async Task SaveSecurityAsync()
     {
-        await Settings.SaveSecurityMcpSettingsAsync(new UiSecurityMcpSettings(_scamShieldEnabled, _scamAiEscalation, _mcpEnabled));
+        await Settings.SaveSecurityMcpSettingsAsync(new UiSecurityMcpSettings(_scamShieldEnabled, _scamAiEscalation, _mcpEnabled, _notificationsEnabled));
         _feedback = "Security and MCP settings saved.";
         State.Notify(_feedback);
     }
