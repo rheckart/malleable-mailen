@@ -24,7 +24,6 @@
     <PackageReference Include="AwAUI.Tailwind" />
     <PackageReference Include="AwAUI.Icons.Lucide" />
     <PackageReference Include="AwAUI.DevTools" />
-    <PackageReference Include="Starling.Engine" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Mailien.Desktop.Tests" />
@@ -33,21 +32,4 @@
     <AwAUITailwindStylesheet Include="Styles/mailien-awaui.css" />
     <EmbeddedResource Include="Assets/mailien-icon.png" LogicalName="Mailien.Desktop.Assets.mailien-icon.png" />
   </ItemGroup>
-  <Target Name="MarkExternalAwAuiBootstrapAsGenerated" BeforeTargets="CoreCompile">
-    <ItemGroup>
-      <_ExternalBootstrapCompile Include="@(Compile)" Condition="$([System.String]::Copy('%(Compile.Filename)').StartsWith('AwAUI.Desktop.')) and $([System.String]::Copy('%(Compile.Filename)').EndsWith('.Bootstrap'))" />
-    </ItemGroup>
-    <PropertyGroup>
-      <_ExternalBootstrapGlobalConfig>$(IntermediateOutputPath)AwAuiExternalBootstrap.globalconfig</_ExternalBootstrapGlobalConfig>
-    </PropertyGroup>
-    <ItemGroup>
-      <_ExternalBootstrapLines Include="is_global = true" />
-      <_ExternalBootstrapLines Include="[$([System.String]::Copy('%(_ExternalBootstrapCompile.FullPath)').Replace('\', '/'))]" Condition="'@(_ExternalBootstrapCompile)' != ''" />
-      <_ExternalBootstrapLines Include="generated_code = true" Condition="'@(_ExternalBootstrapCompile)' != ''" />
-    </ItemGroup>
-    <WriteLinesToFile File="$(_ExternalBootstrapGlobalConfig)" Lines="@(_ExternalBootstrapLines)" Overwrite="true" WriteOnlyWhenDifferent="true" />
-    <ItemGroup>
-      <EditorConfigFiles Include="$(_ExternalBootstrapGlobalConfig)" />
-    </ItemGroup>
-  </Target>
 </Project>

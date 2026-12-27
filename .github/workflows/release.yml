@@ -2,17 +2,21 @@ name: Release Packages
 
 on:
   push:
-    tags:
-      - "v*"
+    branches:
+      - main
   workflow_dispatch:
     inputs:
       version:
-        description: "Release version (e.g. 0.8.4; defaults to Version in Mailien.Desktop.csproj)"
+        description: "Explicit release version override (e.g. 0.9.0; leave empty to auto-increment patch)"
         required: false
         default: ""
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
 
 jobs:
   build-and-release:
@@ -20,6 +24,42 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Resolve next release version
+        id: version
+        shell: bash
+        run: |
+          set -euo pipefail
+          EXPLICIT="${{ inputs.version }}"
+          EXPLICIT="${EXPLICIT#v}"
+
+          if [[ -n "$EXPLICIT" ]]; then
+            NEXT_VERSION="$EXPLICIT"
+          else
+            LATEST_TAG="$(git tag -l 'v*' --sort=-v:refname | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+            CSPROJ_VER="$(sed -nE 's|.*<Version>([0-9]+\.[0-9]+\.[0-9]+)</Version>.*|\1|p' src/Mailien.Desktop/Mailien.Desktop.csproj | head -n 1 || true)"
+
+            if [[ -z "$LATEST_TAG" ]]; then
+              NEXT_VERSION="${CSPROJ_VER:-0.1.0}"
+            else
+              LATEST_VER="${LATEST_TAG#v}"
+              IFS='.' read -r MAJ MIN PAT <<< "$LATEST_VER"
+              BUMPED_VER="${MAJ}.${MIN}.$((PAT + 1))"
+
+              if [[ -n "$CSPROJ_VER" ]] && [[ "$(printf '%s\n%s\n' "$LATEST_VER" "$CSPROJ_VER" | sort -V | tail -n 1)" == "$CSPROJ_VER" ]] && [[ "$CSPROJ_VER" != "$LATEST_VER" ]]; then
+                NEXT_VERSION="$CSPROJ_VER"
+              else
+                NEXT_VERSION="$BUMPED_VER"
+              fi
+            fi
+          fi
+
+          TAG="v${NEXT_VERSION}"
+          echo "version=${NEXT_VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release version: ${NEXT_VERSION} (tag ${TAG})"
 
       - name: Setup .NET 11
         uses: actions/setup-dotnet@v4
@@ -40,22 +80,41 @@ jobs:
         shell: bash
         run: |
           export PATH="$HOME/.dotnet/tools:$PATH"
-          VERSION="${{ inputs.version }}"
-          if [[ -z "$VERSION" && "${GITHUB_REF}" == refs/tags/v* ]]; then
-            VERSION="${GITHUB_REF#refs/tags/v}"
-          fi
-          if [[ -n "$VERSION" ]]; then
-            ./scripts/package-distros.sh --arch x64 --version "$VERSION"
-          else
-            ./scripts/package-distros.sh --arch x64
-          fi
+          ./scripts/package-distros.sh --arch x64 --version "${{ steps.version.outputs.version }}"
 
-      - name: Upload Release Assets
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: Smoke-test Linux AppImage
+        env:
+          MAILIEN_DISABLE_NOTIFICATIONS: "1"
+        run: |
+          APPIMAGE="artifacts/Mailien-${{ steps.version.outputs.version }}-x86_64.AppImage"
+          printf '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci-smoke","version":"1.0"}}}\n' \
+            | "$APPIMAGE" --appimage-extract-and-run --mcp --demo \
+            | grep -q '"serverInfo":{"name":"mailien"'
+
+      - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          TAG="${GITHUB_REF#refs/tags/}"
+          set -euo pipefail
+          VER="${{ steps.version.outputs.version }}"
+          TAG="${{ steps.version.outputs.tag }}"
+
+          NOTES_FILE="$(mktemp)"
+          cat <<EOF > "$NOTES_FILE"
+          Self-contained desktop distributions for Linux and Windows (no \`.NET\` runtime required).
+
+          | Platform | Package | Install / Run |
+          | --- | --- | --- |
+          | **Arch / Omarchy Linux (x64)** | \`mailien-${VER}-1-x86_64.pkg.tar.zst\` | \`sudo pacman -U mailien-${VER}-1-x86_64.pkg.tar.zst\` |
+          | **Debian / Ubuntu (x64)** | \`mailien_${VER}_amd64.deb\` | \`sudo apt install ./mailien_${VER}_amd64.deb\` |
+          | **Fedora / RHEL / openSUSE (x64)** | \`mailien-${VER}-1.x86_64.rpm\` | \`sudo dnf install ./mailien-${VER}-1.x86_64.rpm\` |
+          | **Universal Linux (x64)** | \`Mailien-${VER}-x86_64.AppImage\` | \`chmod +x Mailien-${VER}-x86_64.AppImage && ./Mailien-${VER}-x86_64.AppImage\` |
+          | **Windows (x64 Installer)** | \`Mailien-${VER}-win-x64-setup.exe\` | Run installer (*unsigned; click More info → Run anyway if SmartScreen prompts*) |
+          | **Windows (x64 Portable)** | \`Mailien-${VER}-win-x64-portable.zip\` | Extract and run \`mailien.exe\` |
+
+          Checksums are included in \`SHA256SUMS.txt\`.
+          EOF
+
           if gh release view "$TAG" >/dev/null 2>&1; then
             gh release upload "$TAG" \
               artifacts/*.pkg.tar.zst \
@@ -68,13 +127,15 @@ jobs:
               --clobber
           else
             gh release create "$TAG" \
+              --target "${{ github.sha }}" \
+              --title "Mailien ${TAG}" \
+              --notes-file "$NOTES_FILE" \
+              --generate-notes \
               artifacts/*.pkg.tar.zst \
               artifacts/*.deb \
               artifacts/*.rpm \
               artifacts/*.AppImage \
               artifacts/*-setup.exe \
               artifacts/*-portable.zip \
-              artifacts/SHA256SUMS.txt \
-              --title "Mailien $TAG" \
-              --generate-notes
+              artifacts/SHA256SUMS.txt
           fi

@@ -1,0 +1,19 @@
+<Project>
+  <Target Name="MarkExternalAwAuiBootstrapAsGenerated" BeforeTargets="CoreCompile">
+    <ItemGroup>
+      <_ExternalBootstrapCompile Include="@(Compile)" Condition="$([System.String]::Copy('%(Compile.Filename)').StartsWith('AwAUI.Desktop.')) and $([System.String]::Copy('%(Compile.Filename)').EndsWith('.Bootstrap'))" />
+    </ItemGroup>
+    <PropertyGroup>
+      <_ExternalBootstrapGlobalConfig>$(IntermediateOutputPath)AwAuiExternalBootstrap.globalconfig</_ExternalBootstrapGlobalConfig>
+    </PropertyGroup>
+    <ItemGroup>
+      <_ExternalBootstrapLines Include="is_global = true" />
+      <_ExternalBootstrapLines Include="[$([System.String]::Copy('%(_ExternalBootstrapCompile.FullPath)').Replace('\', '/'))]" Condition="'@(_ExternalBootstrapCompile)' != ''" />
+      <_ExternalBootstrapLines Include="generated_code = true" Condition="'@(_ExternalBootstrapCompile)' != ''" />
+    </ItemGroup>
+    <WriteLinesToFile File="$(_ExternalBootstrapGlobalConfig)" Lines="@(_ExternalBootstrapLines)" Overwrite="true" WriteOnlyWhenDifferent="true" Condition="'@(_ExternalBootstrapCompile)' != ''" />
+    <ItemGroup>
+      <EditorConfigFiles Include="$(_ExternalBootstrapGlobalConfig)" Condition="'@(_ExternalBootstrapCompile)' != ''" />
+    </ItemGroup>
+  </Target>
+</Project>
