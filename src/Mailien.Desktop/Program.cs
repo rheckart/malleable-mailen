@@ -10,7 +10,6 @@ using Mailien.UI.Services;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
-using Starling.Engine;
 
 namespace Mailien.Desktop;
 
@@ -27,7 +26,6 @@ public static class Program
 
         var services = new ServiceCollection();
         _ = services.AddSingleton<ILoggerFactory>(NullLoggerFactory.Instance);
-        _ = services.AddStarlingEngine();
         DesktopCoreServices.RegisterCoreServices(services, options);
 
         var provider = services.BuildServiceProvider();

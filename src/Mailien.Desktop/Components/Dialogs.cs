@@ -14,7 +14,7 @@ using UIText = AwAUI.UI.Text;
 
 namespace Mailien.Desktop.Components;
 
-public sealed class SettingsDialog : Component
+public sealed partial class SettingsDialog : Component
 {
     const string McpSnippetJson = /*lang=json,strict*/ """
 {
@@ -227,7 +227,7 @@ public sealed class SettingsDialog : Component
     Div BuildAiTab(MailienAwAuiHost host)
     {
         var providerItems = AiProviderKind.All
-            .Select(p => (Node)new SelectItem { Value = p, Children = [new UIText(AiProviderKind.DisplayName(p))] })
+            .Select(p => (Node)new SelectItem { Key = $"provider-{p}", Value = p, Children = [new UIText(AiProviderKind.DisplayName(p))] })
             .ToArray();
 
         var nodes = new List<Node>
@@ -1408,7 +1408,7 @@ public sealed class SettingsDialog : Component
         string.IsNullOrWhiteSpace(value) ? null : value.Trim();
 }
 
-public sealed class PackPickerDialog : Component
+public sealed partial class PackPickerDialog : Component
 {
     MailienAwAuiHost? host;
     bool showSaveForm;
@@ -1829,16 +1829,18 @@ public sealed class PackPickerDialog : Component
                 [
                     new CardHeader
                     {
+                        Key = $"pack-header-{pack.Slug}",
                         Children =
                         [
                             UiHelpers.Box("mln-aw-thread-top",
                                 new CardTitle { Children = [new UIText(pack.Name)] },
                                 UiHelpers.Box("mln-aw-row", headerBadges)),
-                            new CardDescription { Children = [new UIText(pack.Description)] }
+                            new CardDescription { Key = $"pack-desc-{pack.Slug}", Children = [new UIText(pack.Description)] }
                         ]
                     },
                     new CardContent
                     {
+                        Key = $"pack-content-{pack.Slug}",
                         Class = "mln-aw-col",
                         Children =
                         [
@@ -1896,7 +1898,7 @@ public sealed class PackPickerDialog : Component
     }
 }
 
-public sealed class LensInspectorDialog : Component
+public sealed partial class LensInspectorDialog : Component
 {
     LensSpec? loaded;
     string name = string.Empty;

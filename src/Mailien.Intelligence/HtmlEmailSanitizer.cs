@@ -230,7 +230,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
 
     /// <summary>
     /// Sanitizes untrusted email HTML for rendering inside a CSS-capable web engine
-    /// (such as Starling.Engine) while preserving &lt;style&gt; rules, tables, and @media queries.
+    /// while preserving &lt;style&gt; rules, tables, and @media queries.
     /// Injects a strict Content-Security-Policy meta tag that disables scripts and optionally
     /// blocks all remote images/subresources.
     /// </summary>

@@ -13,7 +13,7 @@ using UIText = AwAUI.UI.Text;
 
 namespace Mailien.Desktop.Components;
 
-public sealed class CalendarPaneView : MailienWidgetBase
+public sealed partial class CalendarPaneView : MailienWidgetBase
 {
     static readonly string[] MiniWeekdayLetters = ["S", "M", "T", "W", "T", "F", "S"];
 
@@ -640,6 +640,7 @@ public sealed class CalendarPaneView : MailienWidgetBase
             {
                 new Checkbox
                 {
+                    Key = $"cal-check-{cal.Id}",
                     Id = checkId,
                     Checked = cal.IsVisible,
                     CheckedChanged = _ => ToggleCalendarVisible(cal)
@@ -1108,6 +1109,7 @@ public sealed class CalendarPaneView : MailienWidgetBase
             string label = $"{c.Name}{(string.IsNullOrWhiteSpace(c.AccountEmail) ? "" : $" ({c.AccountEmail})")}";
             calOptions.Add(new SelectItem
             {
+                Key = $"cal-opt-{c.Id}",
                 Value = c.Id,
                 TextValue = label,
                 Children = [new UIText(label)]

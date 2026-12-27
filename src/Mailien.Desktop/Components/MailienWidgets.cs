@@ -47,7 +47,7 @@ public abstract class MailienWidgetBase : Component
     }
 }
 
-public sealed class ScopeTreeView : MailienWidgetBase
+public sealed partial class ScopeTreeView : MailienWidgetBase
 {
     MailienAwAuiHost? host;
     IReadOnlyList<UiScopeItem> scopes = [];
@@ -117,7 +117,7 @@ public sealed class ScopeTreeView : MailienWidgetBase
     }
 }
 
-public sealed class QueryThreadListView : MailienWidgetBase
+public sealed partial class QueryThreadListView : MailienWidgetBase
 {
     MailienAwAuiHost? host;
     IReadOnlyList<UiThreadSummary> threads = [];
@@ -322,27 +322,30 @@ public sealed class QueryThreadListView : MailienWidgetBase
                 };
 
                 var contextChildren = new List<Node>();
-                foreach (var item in menuItems)
+                for (int i = 0; i < menuItems.Count; i++)
                 {
+                    var item = menuItems[i];
                     if (item.SeparatorBefore)
-                        contextChildren.Add(new ContextMenuSeparator());
+                        contextChildren.Add(new ContextMenuSeparator { Key = $"sep-{thread.Id}-{i}" });
 
                     string label = ResolveMenuLabel(item, thread);
                     var itemNodes = new List<Node> { new UIText(label) };
                     if (!string.IsNullOrWhiteSpace(item.Shortcut))
-                        itemNodes.Add(new ContextMenuShortcut { Children = [new UIText(item.Shortcut)] });
+                        itemNodes.Add(new ContextMenuShortcut { Key = $"shortcut-{thread.Id}-{i}", Children = [new UIText(item.Shortcut)] });
 
                     contextChildren.Add(new ContextMenuItem
                     {
+                        Key = $"item-{thread.Id}-{i}",
                         Destructive = item.Danger,
                         OnSelect = ev => _ = ExecuteContextItemAsync(host, thread, item),
                         Children = [.. itemNodes]
                     });
                 }
 
-                contextChildren.Add(new ContextMenuSeparator());
+                contextChildren.Add(new ContextMenuSeparator { Key = $"sep-ai-{thread.Id}" });
                 contextChildren.Add(new ContextMenuItem
                 {
+                    Key = $"item-ai-{thread.Id}",
                     OnSelect = _ => host.State.OpenSculptorWithPrompt("Customize the thread row right-click context menu (contextMenus.threadRow): "),
                     Children = [new UIText("Customize context menu with AI…")]
                 });
@@ -352,8 +355,8 @@ public sealed class QueryThreadListView : MailienWidgetBase
                     Key = thread.Id,
                     Children =
                     [
-                        new ContextMenuTrigger { AsChild = true, Children = [rowDiv] },
-                        new ContextMenuContent { Children = [.. contextChildren] }
+                        new ContextMenuTrigger { Key = $"trigger-{thread.Id}", AsChild = true, Children = [rowDiv] },
+                        new ContextMenuContent { Key = $"content-{thread.Id}", Children = [.. contextChildren] }
                     ]
                 });
             }
@@ -410,11 +413,10 @@ public sealed class QueryThreadListView : MailienWidgetBase
     }
 }
 
-public sealed class ThreadReaderView : MailienWidgetBase
+public sealed partial class ThreadReaderView : MailienWidgetBase
 {
     enum EmailViewMode
     {
-        Starling,
         Native,
         PlainText
     }
@@ -580,16 +582,6 @@ public sealed class ThreadReaderView : MailienWidgetBase
             if (msg.HasHtmlBody)
             {
                 headActions.Add(UiHelpers.Btn(
-                    "Starling",
-                    () =>
-                    {
-                        viewModeByMessageId[msg.Id] = EmailViewMode.Starling;
-                        Invalidate();
-                    },
-                    mode == EmailViewMode.Starling ? ButtonVariant.Secondary : ButtonVariant.Ghost,
-                    ButtonSize.Xs));
-
-                headActions.Add(UiHelpers.Btn(
                     "Native",
                     () =>
                     {
@@ -656,25 +648,7 @@ public sealed class ThreadReaderView : MailienWidgetBase
                         }, Invalidate), ButtonVariant.Outline, ButtonSize.Xs))));
             }
 
-            if (msg.HasHtmlBody && mode == EmailViewMode.Starling)
-            {
-                msgNodes.Add(new StarlingEmailView
-                {
-                    Key = $"starling-{msg.Id}",
-                    Html = !string.IsNullOrWhiteSpace(msg.RichHtmlDocument) ? msg.RichHtmlDocument! : msg.SanitizedHtml,
-                    FallbackNativeHtml = msg.SanitizedHtml,
-                    AllowRemoteImages = !msg.HasBlockedRemoteImages,
-                    PaperSurface = !darkCanvasMode,
-                    Renderer = host.StarlingRenderer,
-                    FallbackImageLoader = host.ImageLoader,
-                    OnOpenLink = url =>
-                    {
-                        if (!HtmlEmailView.TryOpenExternalUrl(url, out string? err))
-                            host.ShowToast("Could not open link", err ?? "Blocked URL scheme.", ToastVariant.Error);
-                    }
-                });
-            }
-            else if (msg.HasHtmlBody && mode == EmailViewMode.Native && !string.IsNullOrWhiteSpace(msg.SanitizedHtml))
+            if (msg.HasHtmlBody && mode == EmailViewMode.Native && !string.IsNullOrWhiteSpace(msg.SanitizedHtml))
             {
                 msgNodes.Add(new HtmlEmailView
                 {
@@ -795,7 +769,7 @@ public sealed class ThreadReaderView : MailienWidgetBase
     }
 }
 
-public sealed class ContactsPaneView : MailienWidgetBase
+public sealed partial class ContactsPaneView : MailienWidgetBase
 {
     IReadOnlyList<UiContactView> contacts = [];
     MailienAwAuiHost? host;
@@ -844,7 +818,7 @@ public sealed class ContactsPaneView : MailienWidgetBase
     }
 }
 
-public sealed class CorrespondentDossierView : MailienWidgetBase
+public sealed partial class CorrespondentDossierView : MailienWidgetBase
 {
     MailienAwAuiHost? host;
     UiDossierView? dossier;
@@ -905,7 +879,7 @@ public sealed class CorrespondentDossierView : MailienWidgetBase
     }
 }
 
-public sealed class KanbanBoardView : MailienWidgetBase
+public sealed partial class KanbanBoardView : MailienWidgetBase
 {
     MailienAwAuiHost? host;
     List<(string Title, string Query, IReadOnlyList<UiThreadSummary> Threads)> columns = [];
@@ -1081,7 +1055,7 @@ public sealed class KanbanBoardView : MailienWidgetBase
     }
 }
 
-public sealed class AnnotationTableView : MailienWidgetBase
+public sealed partial class AnnotationTableView : MailienWidgetBase
 {
     MailienAwAuiHost? host;
     IReadOnlyList<UiAnnotationRow> rows = [];
@@ -1170,7 +1144,7 @@ public sealed class AnnotationTableView : MailienWidgetBase
     }
 }
 
-public sealed class DigestPanelView : MailienWidgetBase
+public sealed partial class DigestPanelView : MailienWidgetBase
 {
     MailienAwAuiHost? host;
     IReadOnlyList<UiThreadSummary> threads = [];
@@ -1217,7 +1191,7 @@ public sealed class DigestPanelView : MailienWidgetBase
     }
 }
 
-public sealed class CardRailView : MailienWidgetBase
+public sealed partial class CardRailView : MailienWidgetBase
 {
     MailienAwAuiHost? host;
     IReadOnlyList<UiLensCardView> cards = [];
@@ -1252,7 +1226,7 @@ public sealed class CardRailView : MailienWidgetBase
     }
 }
 
-public sealed class ScamFeedView : MailienWidgetBase
+public sealed partial class ScamFeedView : MailienWidgetBase
 {
     MailienAwAuiHost? host;
     IReadOnlyList<UiScamAlertView> alerts = [];
@@ -1302,7 +1276,7 @@ public sealed class ScamFeedView : MailienWidgetBase
     }
 }
 
-public sealed class ComposePaneView : MailienWidgetBase
+public sealed partial class ComposePaneView : MailienWidgetBase
 {
     protected override Node Build() => UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Compose")),

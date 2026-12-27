@@ -149,20 +149,12 @@ public sealed partial class LocalCoreUiDataAdapter(
             bool hasHtml = !string.IsNullOrWhiteSpace(m.BodyHtml) || HtmlTagRegex().IsMatch(m.BodyText);
             string rawHtml = !string.IsNullOrWhiteSpace(m.BodyHtml) ? m.BodyHtml! : FormatMessageHtml(m.BodyText);
             var sanitized = this.sanitizer.Sanitize(rawHtml, allow);
-            var rich = hasHtml ? HtmlEmailSanitizer.SanitizeForWebEngine(rawHtml, allow) : null;
-
-            bool hasBlocked = sanitized.HasBlockedRemoteImages || (rich?.HasBlockedRemoteImages ?? false);
-            var blockedUrls = rich is { BlockedImageUrls.Count: > 0 }
-                ? [.. sanitized.BlockedImageUrls
-                    .Concat(rich.BlockedImageUrls)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)]
-                : sanitized.BlockedImageUrls;
 
             result.Add(new UiMessageView(
                 m.Id, m.ThreadId, m.From, m.To, m.Cc, m.Subject, m.BodyText,
                 sanitized.Html, m.Date, m.IsRead, m.IsStarred, m.HasListUnsubscribe,
-                m.AuthResults, hasBlocked, blockedUrls,
-                m.Attachments, m.Labels, m.LocalScamScore, hasHtml, rich?.Html,
+                m.AuthResults, sanitized.HasBlockedRemoteImages, sanitized.BlockedImageUrls,
+                m.Attachments, m.Labels, m.LocalScamScore, hasHtml, RichHtmlDocument: null,
                 AccountId: m.AccountId));
         }
 

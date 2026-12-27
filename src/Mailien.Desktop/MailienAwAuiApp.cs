@@ -49,7 +49,7 @@ public static class MailienAppIcon
     }
 }
 
-public sealed class MailienBrandIcon : Component
+public sealed partial class MailienBrandIcon : Component
 {
     protected override Node Build()
     {

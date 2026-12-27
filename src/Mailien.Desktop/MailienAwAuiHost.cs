@@ -9,7 +9,6 @@ using Mailien.Providers;
 using Mailien.UI.Services;
 using Microsoft.Extensions.AI;
 using Microsoft.Extensions.DependencyInjection;
-using Starling.Engine;
 
 namespace Mailien.Desktop;
 
@@ -28,7 +27,6 @@ public sealed class MailienAwAuiHost(IServiceProvider services, DesktopLaunchOpt
     public DesktopNotificationCoordinator? Notifications { get; } = services.GetService<DesktopNotificationCoordinator>();
     public DesktopLaunchOptions Options { get; } = options ?? throw new ArgumentNullException(nameof(options));
     public EmailImageLoader ImageLoader { get; } = services.GetService<EmailImageLoader>() ?? new EmailImageLoader();
-    public StarlingEmailRenderer StarlingRenderer { get; } = services.GetService<StarlingEmailRenderer>() ?? new StarlingEmailRenderer(services.GetService<StarlingEngine>());
     public ToastStore Toasts { get; } = new();
     int startupSyncClaimed;
 

@@ -10,7 +10,6 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using AwAUI;
-using AwAUI.Graphics;
 using AwAUI.Headless;
 using AwAUI.Platform;
 using AwAUI.Render;
@@ -509,25 +508,6 @@ public sealed class MailienAwAuiSmokeTests
         Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-link", StringComparison.Ordinal));
         Assert.Contains("Critical OUTAGE", CollectAllText(root), StringComparison.Ordinal);
 
-        // Switch to Starling mode and verify bitmap image renders.
-        var starlingBtn = WalkAll(root)
-            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
-                        && string.Equals((e.TextContent ?? string.Empty).Trim(), "Starling", StringComparison.Ordinal));
-        _ = root.Input.DispatchClick(starlingBtn);
-        for (int i = 0; i < 80; i++)
-        {
-            await Task.Delay(50);
-            PumpFrames(root, 2);
-            var starling = WalkAll(root).FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-starling-surface", StringComparison.Ordinal));
-            if (starling is not null && Walk(starling).Any(e => string.Equals(e.Tag, "img", StringComparison.OrdinalIgnoreCase)))
-                break;
-        }
-
-        var starlingSurface = WalkAll(root)
-            .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-starling-surface", StringComparison.Ordinal));
-        Assert.NotNull(starlingSurface);
-        Assert.Contains(Walk(starlingSurface!), e => string.Equals(e.Tag, "img", StringComparison.OrdinalIgnoreCase));
-
         // Toggle to Plain Text mode.
         var plainBtn = WalkAll(root)
             .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
@@ -537,7 +517,6 @@ public sealed class MailienAwAuiSmokeTests
         PumpFrames(root);
 
         Assert.DoesNotContain(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-surface", StringComparison.Ordinal));
-        Assert.DoesNotContain(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-starling-surface", StringComparison.Ordinal));
         Assert.Contains(WalkAll(root), e => (e.ClassName ?? string.Empty).Contains("mln-aw-message-body", StringComparison.Ordinal));
 
         // Switch back to Native.
@@ -624,46 +603,7 @@ public sealed class MailienAwAuiSmokeTests
     }
 
     [Fact]
-    public async Task StarlingEmailRenderer_RendersHtmlDocument_MeasuresHeight_AndHitTestsLinks()
-    {
-        using var renderer = new StarlingEmailRenderer();
-        const string html = """
-            <html>
-              <head>
-                <title>SAFE_ORDER</title>
-                <style>
-                  body { margin: 0; padding: 0; font-family: sans-serif; }
-                  a.cta { display: block; width: 220px; height: 60px; background: #f59e0b; color: #111; }
-                </style>
-              </head>
-              <body>
-                <script>document.title = 'PWNED';</script>
-                <a class="cta" href="https://example.org/order">Track Order</a>
-                <table>
-                  <tr><th>Item</th><th>Qty</th></tr>
-                  <tr><td>Widget</td><td>2</td></tr>
-                </table>
-              </body>
-            </html>
-            """;
-
-        var (doc, error) = await renderer.RenderAsync(html, allowRemoteImages: false, paperSurface: true, viewportWidth: 640);
-        try
-        {
-            Assert.Null(error);
-            Assert.NotNull(doc);
-            Assert.True(doc!.CssHeight >= 120);
-            Assert.NotEqual("PWNED", doc.Page.Title);
-            Assert.Equal("https://example.org/order", StarlingEmailRenderer.HitTestLinkHref(doc.Page, 60, 30));
-        }
-        finally
-        {
-            doc?.Dispose();
-        }
-    }
-
-    [Fact]
-    public void ReaderPane_TallStarlingAndNativeEmails_HaveScrollableVerticalOverflow()
+    public void ReaderPane_TallNativeEmail_HasScrollableVerticalOverflow()
     {
         string cssPath = Path.GetFullPath(Path.Combine(
             AppContext.BaseDirectory, "..", "..", "..", "..", "..",
@@ -734,18 +674,6 @@ public sealed class MailienAwAuiSmokeTests
             .ToArray();
         var nativeSurface = new Div { Class = "mln-aw-html-surface", Children = [with(paragraphs)] };
         AssertScrollable("Native", nativeSurface, minContentHeight: 700);
-
-        // 2. Starling rendered email image (720x1800)
-        byte[] pngRgba = new byte[720 * 1800 * 4];
-        var bmp = Bitmap.FromRgbaUnpremultiplied(pngRgba, new PixelSize(720, 1800), PixelFormat.Rgba8888);
-        var starlingImg = new Image
-        {
-            Source = ImageSource.FromBitmap(bmp),
-            Class = "mln-aw-starling-img",
-            Style = "width:100%;max-width:720px;height:auto;flex-shrink:0;"
-        };
-        var starlingSurface = new Div { Class = "mln-aw-starling-surface", Children = [with([starlingImg])] };
-        AssertScrollable("Starling", starlingSurface, minContentHeight: 1000);
     }
 
     sealed class StubHttpMessageHandler(Func<HttpRequestMessage, HttpResponseMessage> responder) : HttpMessageHandler

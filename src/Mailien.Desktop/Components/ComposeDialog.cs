@@ -17,7 +17,7 @@ using UIText = AwAUI.UI.Text;
 
 namespace Mailien.Desktop.Components;
 
-public sealed class ComposeDialog : Component
+public sealed partial class ComposeDialog : Component
 {
     bool expanded;
     EmailComposerView? composer;
@@ -190,7 +190,6 @@ public sealed class EmailComposerView : Component
     bool sourceIsAuthoritative;
     string fontFamily = ComposeHtmlHelper.DefaultFontFamily;
     string fontSize = ComposeHtmlHelper.DefaultFontSize;
-    bool useStarlingPreview;
     bool paperPreview = true;
     readonly Ref<Element> bodyRef = new();
     int lastSelStart;
@@ -700,6 +699,7 @@ public sealed class EmailComposerView : Component
                                 : id.Formatted;
                             return (Node)new SelectItem
                             {
+                                Key = $"identity-{id.Key}",
                                 Value = id.Key,
                                 TextValue = id.Formatted,
                                 Children = [new UIText(label)]
@@ -1509,10 +1509,6 @@ public sealed class EmailComposerView : Component
         var header = UiHelpers.Box("mln-aw-compose-preview-head",
             UiHelpers.Label("Live Preview", "mln-aw-section-label"),
             UiHelpers.Box("mln-aw-row",
-                UiHelpers.Btn("Native", () => { useStarlingPreview = false; Invalidate(); },
-                    !useStarlingPreview ? ButtonVariant.Secondary : ButtonVariant.Ghost, ButtonSize.Xs),
-                UiHelpers.Btn("Starling", () => { useStarlingPreview = true; Invalidate(); },
-                    useStarlingPreview ? ButtonVariant.Secondary : ButtonVariant.Ghost, ButtonSize.Xs),
                 UiHelpers.Btn(paperPreview ? "Paper" : "Dark", () => { paperPreview = !paperPreview; Invalidate(); },
                     ButtonVariant.Ghost, ButtonSize.Xs)));
 
@@ -1520,22 +1516,6 @@ public sealed class EmailComposerView : Component
         if (string.IsNullOrWhiteSpace(previewHtml))
         {
             rendered = UiHelpers.Box("mln-aw-empty", new UIText("Preview updates live as you type HTML or formatted text."));
-        }
-        else if (useStarlingPreview)
-        {
-            var rich = HtmlEmailSanitizer.SanitizeForWebEngine(previewHtml, allowRemoteImages: true);
-            var nativeFallback = sanitizer.Sanitize(previewHtml, allowRemoteImages: true);
-            rendered = new StarlingEmailView
-            {
-                Key = "compose-preview-starling",
-                Html = rich.Html,
-                FallbackNativeHtml = nativeFallback.Html,
-                AllowRemoteImages = true,
-                PaperSurface = paperPreview,
-                Renderer = host.StarlingRenderer,
-                FallbackImageLoader = host.ImageLoader,
-                OnOpenLink = url => HtmlEmailView.TryOpenExternalUrl(url, out _)
-            };
         }
         else
         {
