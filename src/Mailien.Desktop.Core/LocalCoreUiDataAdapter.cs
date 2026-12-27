@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -34,6 +35,7 @@ public sealed partial class LocalCoreUiDataAdapter(
     readonly LensRuntime lensRuntime = lensRuntime ?? throw new ArgumentNullException(nameof(lensRuntime));
     readonly DesktopLaunchOptions options = options ?? throw new ArgumentNullException(nameof(options));
     readonly SemaphoreSlim initGate = new(1, 1);
+    readonly ConcurrentDictionary<(string MessageId, long DateTicks, int LocalScamScore, bool HasListUnsubscribe), IReadOnlyList<string>> lensChipCache = new();
     bool initialized;
 
     public void Dispose() => initGate.Dispose();
@@ -79,7 +81,7 @@ public sealed partial class LocalCoreUiDataAdapter(
             new("sent", "Mailboxes", "Sent", "in:sent", 0, "send"),
             new("archive", "Mailboxes", "Archive", "in:archive", 0, "archive"),
             new("trash", "Mailboxes", "Trash", "in:trash", 0, "trash"),
-            new("lbl-scam", "Security", "Scam Review", "scam.score:>=25", await CountHighRiskThreadsAsync(threads, ct).ConfigureAwait(false), "shield")
+            new("lbl-scam", "Security", "Scam Review", "scam.score:>=25", await this.store.CountHighRiskThreadsAsync(25, ct).ConfigureAwait(false), "shield")
         };
 
         var customLabels = threads
@@ -112,17 +114,20 @@ public sealed partial class LocalCoreUiDataAdapter(
             contacts.SelectMany(c => c.Emails).Select(e => e.Trim()),
             StringComparer.OrdinalIgnoreCase);
 
+        var threadIds = threads.Select(static t => t.Id).ToList();
+        var briefsByThread = await this.store.GetThreadMessageBriefsAsync(threadIds, ct).ConfigureAwait(false);
+
         var summaries = new List<UiThreadSummary>(threads.Count);
         foreach (var th in threads)
         {
-            var msgs = await this.store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false);
-            var latest = msgs.OrderByDescending(m => m.Date).FirstOrDefault();
-            string senderName = latest?.From.Name ?? string.Empty;
-            string senderEmail = latest?.From.Email ?? string.Empty;
-            bool hasUnsub = msgs.Any(m => m.HasListUnsubscribe);
+            _ = briefsByThread.TryGetValue(th.Id, out var briefs);
+            var latest = briefs is { Count: > 0 } ? briefs[0] : null;
+            string senderName = latest?.FromName ?? string.Empty;
+            string senderEmail = latest?.FromEmail ?? string.Empty;
+            bool hasUnsub = briefs is { Count: > 0 } && briefs.Any(static m => m.HasListUnsubscribe);
             bool inContacts = !string.IsNullOrEmpty(senderEmail) && contactEmails.Contains(senderEmail);
-            int scamScore = msgs.Count > 0 ? msgs.Max(m => m.LocalScamScore) : 0;
-            var chips = latest is null ? [] : BuildLensChips(latest);
+            int scamScore = briefs is { Count: > 0 } ? briefs.Max(static m => m.LocalScamScore) : 0;
+            var chips = latest is null ? [] : GetOrBuildLensChips(latest);
 
             summaries.Add(new UiThreadSummary(
                 th.Id, th.AccountId, th.Subject, th.Snippet,
@@ -477,24 +482,35 @@ public sealed partial class LocalCoreUiDataAdapter(
     public async Task ApplyThreadActionAsync(string threadId, string action, string? value = null, CancellationToken ct = default)
     {
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
-        var msgs = await this.store.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false);
-        if (msgs.Count == 0)
+        string normalized = action.ToLowerInvariant();
+        if (normalized == "scam_check")
+        {
+            var fullMsgs = await this.store.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false);
+            if (fullMsgs.Count == 0)
+                return;
+            var latest = fullMsgs.OrderByDescending(static m => m.Date).First();
+            _ = await this.scamShield.AssessMessageAsync(latest, allowRemoteAi: true, ct: ct).ConfigureAwait(false);
+            return;
+        }
+
+        var meta = await this.store.GetThreadMessageMetadataAsync(threadId, ct).ConfigureAwait(false);
+        if (meta.Count == 0)
             return;
 
-        string accountId = msgs[0].AccountId;
-        var ids = msgs.Select(m => m.Id).ToList();
+        string accountId = meta[0].AccountId;
+        var ids = meta.Select(static m => m.MessageId).ToList();
 
-        MailMutationRequest? req = action.ToLowerInvariant() switch
+        MailMutationRequest? req = normalized switch
         {
             "archive" => new(accountId, MailMutationKind.Archive, ids, ThreadId: threadId),
             "trash" => new(accountId, MailMutationKind.Trash, ids, ThreadId: threadId),
             "purge" => new(accountId, MailMutationKind.PermanentDelete, ids, ThreadId: threadId),
             "mark_read" => new(accountId, MailMutationKind.MarkRead, ids, ThreadId: threadId),
             "mark_unread" => new(accountId, MailMutationKind.MarkUnread, ids, ThreadId: threadId),
-            "toggle_read" => new(accountId, msgs.Any(m => !m.IsRead) ? MailMutationKind.MarkRead : MailMutationKind.MarkUnread, ids, ThreadId: threadId),
+            "toggle_read" => new(accountId, meta.Any(static m => !m.IsRead) ? MailMutationKind.MarkRead : MailMutationKind.MarkUnread, ids, ThreadId: threadId),
             "star" => new(accountId, MailMutationKind.Star, ids, ThreadId: threadId),
             "unstar" => new(accountId, MailMutationKind.Unstar, ids, ThreadId: threadId),
-            "toggle_star" => new(accountId, msgs.Any(m => !m.IsStarred) ? MailMutationKind.Star : MailMutationKind.Unstar, ids, ThreadId: threadId),
+            "toggle_star" => new(accountId, meta.Any(static m => !m.IsStarred) ? MailMutationKind.Star : MailMutationKind.Unstar, ids, ThreadId: threadId),
             "label" or "add_label" when !string.IsNullOrWhiteSpace(value) => new(accountId, MailMutationKind.AddLabel, ids, Label: value.Trim(), ThreadId: threadId),
             "remove_label" when !string.IsNullOrWhiteSpace(value) => new(accountId, MailMutationKind.RemoveLabel, ids, Label: value.Trim(), ThreadId: threadId),
             _ => null
@@ -524,11 +540,6 @@ public sealed partial class LocalCoreUiDataAdapter(
                 "mailien.snooze",
                 JsonSerializer.Serialize(new { until = until.ToString("O") }),
                 DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
-        }
-        else if (string.Equals(action, "scam_check", StringComparison.OrdinalIgnoreCase))
-        {
-            var latest = msgs.OrderByDescending(m => m.Date).First();
-            _ = await this.scamShield.AssessMessageAsync(latest, allowRemoteAi: true, ct: ct).ConfigureAwait(false);
         }
     }
 
@@ -1044,9 +1055,9 @@ public sealed partial class LocalCoreUiDataAdapter(
                     return new UiMailboxActionResult(false, "No text available to copy.");
                 if (normalized == "copy_and_trash")
                 {
-                    var threadMsgs = await this.store.GetMessagesByThreadAsync(card.ThreadId, ct).ConfigureAwait(false);
-                    bool alreadyInTrash = threadMsgs.Count > 0
-                        && threadMsgs.All(m => m.Labels.Contains("trash", StringComparer.OrdinalIgnoreCase));
+                    var threadMeta = await this.store.GetThreadMessageMetadataAsync(card.ThreadId, ct).ConfigureAwait(false);
+                    bool alreadyInTrash = threadMeta.Count > 0
+                        && threadMeta.All(static m => m.Labels.Contains("trash", StringComparer.OrdinalIgnoreCase));
                     await ApplyThreadActionAsync(card.ThreadId, alreadyInTrash ? "purge" : "trash", ct: ct).ConfigureAwait(false);
                     return new UiMailboxActionResult(
                         true,
@@ -1117,6 +1128,40 @@ public sealed partial class LocalCoreUiDataAdapter(
         return string.Empty;
     }
 
+    IReadOnlyList<string> GetOrBuildLensChips(ThreadMessageBrief brief)
+    {
+        var key = (brief.MessageId, brief.Date.UtcTicks, brief.LocalScamScore, brief.HasListUnsubscribe);
+        if (lensChipCache.TryGetValue(key, out var cached))
+            return cached;
+
+        if (lensChipCache.Count > 4096)
+            lensChipCache.Clear();
+
+        var lightweight = new MessageRecord(
+            Id: brief.MessageId,
+            AccountId: brief.AccountId,
+            ThreadId: brief.ThreadId,
+            From: new EmailAddress(brief.FromName, brief.FromEmail),
+            To: [],
+            Cc: [],
+            Subject: brief.Subject,
+            Snippet: brief.Snippet,
+            BodyText: brief.BodyTextPrefix,
+            Date: brief.Date,
+            IsRead: brief.IsRead,
+            IsStarred: brief.IsStarred,
+            HasListUnsubscribe: brief.HasListUnsubscribe,
+            AuthResults: brief.AuthResults,
+            Labels: brief.Labels,
+            Attachments: brief.Attachments,
+            LinkHosts: [],
+            LocalScamScore: brief.LocalScamScore,
+            BodyHtml: brief.BodyHtmlPrefix);
+        var chips = BuildLensChips(lightweight);
+        lensChipCache[key] = chips;
+        return chips;
+    }
+
     List<string> BuildLensChips(MessageRecord msg)
     {
         var chips = new List<string>();
@@ -1134,18 +1179,6 @@ public sealed partial class LocalCoreUiDataAdapter(
             });
         }
         return chips;
-    }
-
-    async Task<int> CountHighRiskThreadsAsync(IReadOnlyList<ThreadRecord> threads, CancellationToken ct)
-    {
-        int count = 0;
-        foreach (var th in threads)
-        {
-            var msgs = await this.store.GetMessagesByThreadAsync(th.Id, ct).ConfigureAwait(false);
-            if (msgs.Any(m => m.LocalScamScore >= 25))
-                count++;
-        }
-        return count;
     }
 
     static string FormatMessageHtml(string bodyText)

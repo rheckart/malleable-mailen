@@ -51,10 +51,12 @@ public sealed partial class ScopeTreeView : MailienWidgetBase
 {
     MailienAwAuiHost? host;
     IReadOnlyList<UiScopeItem> scopes = [];
+    string? lastSearchQuery;
 
     protected override void OnMount()
     {
         host = Use<MailienAwAuiHost>();
+        lastSearchQuery = host.State.SearchQuery;
         host.State.Changed += OnChanged;
         host.State.DataChanged += OnDataChanged;
         _ = LoadAsync(host);
@@ -74,7 +76,16 @@ public sealed partial class ScopeTreeView : MailienWidgetBase
         if (host is not null) _ = LoadAsync(host);
     }
 
-    void OnChanged() => MailienAwAuiHost.PostToUi(Root, Invalidate);
+    void OnChanged()
+    {
+        if (host is null)
+            return;
+        string current = host.State.SearchQuery;
+        if (string.Equals(lastSearchQuery, current, StringComparison.Ordinal))
+            return;
+        lastSearchQuery = current;
+        MailienAwAuiHost.PostToUi(Root, Invalidate);
+    }
     void OnDataChanged() { if (host is not null) _ = LoadAsync(host); }
 
     async Task LoadAsync(MailienAwAuiHost host)
@@ -113,7 +124,124 @@ public sealed partial class ScopeTreeView : MailienWidgetBase
 
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Scopes")),
-            UiHelpers.Box("mln-aw-pane-body", body));
+            UiHelpers.ScrollBox("mln-aw-pane-body", body));
+    }
+}
+
+sealed partial class ThreadRowItem : Component
+{
+    public required UiThreadSummary Thread { get; set; }
+    public bool Selected { get; set; }
+    public bool ShowChips { get; set; }
+    public required IReadOnlyList<ContextMenuItemSpec> MenuItems { get; set; }
+    public required Action<string> OnSelectThread { get; set; }
+    public required Func<UiThreadSummary, ContextMenuItemSpec, Task> OnExecuteContextItem { get; set; }
+    public required Action OnCustomizeMenu { get; set; }
+
+    protected override bool PropsEqual(Component other) =>
+        other is ThreadRowItem o
+        && Thread == o.Thread
+        && Selected == o.Selected
+        && ShowChips == o.ShowChips
+        && ReferenceEquals(MenuItems, o.MenuItems);
+
+    protected override void AdoptProps(Component other)
+    {
+        if (other is not ThreadRowItem o)
+            return;
+        Thread = o.Thread;
+        Selected = o.Selected;
+        ShowChips = o.ShowChips;
+        MenuItems = o.MenuItems;
+        OnSelectThread = o.OnSelectThread;
+        OnExecuteContextItem = o.OnExecuteContextItem;
+        OnCustomizeMenu = o.OnCustomizeMenu;
+    }
+
+    protected override Node Build()
+    {
+        var thread = Thread;
+        bool unread = thread.UnreadCount > 0;
+        string rowClass = $"mln-aw-thread-row{(Selected ? " selected" : "")}";
+
+        var rowChildren = new List<Node>
+        {
+            UiHelpers.Box("mln-aw-thread-top",
+                UiHelpers.Label(thread.SenderName, "mln-aw-thread-sender"),
+                UiHelpers.Label(UiHelpers.FormatRelativeTime(thread.LastMessageAt), "mln-aw-thread-time")),
+            UiHelpers.Box("mln-aw-row",
+                thread.IsStarred ? UiHelpers.Label("★", "mln-aw-star") : UiHelpers.Box(),
+                UiHelpers.Label(thread.Subject, unread ? "mln-aw-thread-subject unread" : "mln-aw-thread-subject")),
+            UiHelpers.Label(thread.Snippet, "mln-aw-thread-snippet")
+        };
+
+        var userLabels = thread.Labels
+            .Where(UserLabelResolver.IsUserLabel)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+        if (userLabels.Count > 0 || (ShowChips && (thread.Chips.Count > 0 || thread.LocalScamScore >= 25 || thread.HasAttachments)))
+        {
+            var chips = new List<Node>();
+            foreach (string? lbl in userLabels)
+                chips.Add(UiHelpers.Chip(lbl, BadgeVariant.Outline, "mln-aw-label-chip"));
+            if (ShowChips)
+            {
+                foreach (string chip in thread.Chips)
+                    chips.Add(UiHelpers.Chip(chip, BadgeVariant.Secondary));
+                if (thread.LocalScamScore >= 25)
+                    chips.Add(UiHelpers.Chip($"Risk {thread.LocalScamScore}", BadgeVariant.Destructive));
+                if (thread.HasAttachments)
+                    chips.Add(UiHelpers.Chip("Attachment", BadgeVariant.Outline));
+            }
+            rowChildren.Add(UiHelpers.Box("mln-aw-tag-row", chips));
+        }
+
+        var rowDiv = new Div
+        {
+            Class = rowClass,
+            OnClick = _ => OnSelectThread(thread.Id),
+            Children = [.. rowChildren]
+        };
+
+        var contextChildren = new List<Node>();
+        for (int i = 0; i < MenuItems.Count; i++)
+        {
+            var item = MenuItems[i];
+            if (item.SeparatorBefore)
+                contextChildren.Add(new ContextMenuSeparator { Key = $"sep-{thread.Id}-{i}" });
+
+            string label = QueryThreadListView.ResolveMenuLabel(item, thread);
+            var itemNodes = new List<Node> { new UIText(label) };
+            if (!string.IsNullOrWhiteSpace(item.Shortcut))
+                itemNodes.Add(new ContextMenuShortcut { Key = $"shortcut-{thread.Id}-{i}", Children = [new UIText(item.Shortcut)] });
+
+            contextChildren.Add(new ContextMenuItem
+            {
+                Key = $"item-{thread.Id}-{i}",
+                Destructive = item.Danger,
+                OnSelect = ev => _ = OnExecuteContextItem(thread, item),
+                Children = [.. itemNodes]
+            });
+        }
+
+        contextChildren.Add(new ContextMenuSeparator { Key = $"sep-ai-{thread.Id}" });
+        contextChildren.Add(new ContextMenuItem
+        {
+            Key = $"item-ai-{thread.Id}",
+            OnSelect = _ => OnCustomizeMenu(),
+            Children = [new UIText("Customize context menu with AI…")]
+        });
+
+        return new ContextMenu
+        {
+            Key = thread.Id,
+            Children =
+            [
+                new ContextMenuTrigger { Key = $"trigger-{thread.Id}", AsChild = true, Children = [rowDiv] },
+                new ContextMenuContent { Key = $"content-{thread.Id}", Children = [.. contextChildren] }
+            ]
+        };
     }
 }
 
@@ -122,6 +250,8 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
     MailienAwAuiHost? host;
     IReadOnlyList<UiThreadSummary> threads = [];
     string? lastQuery;
+    string? lastRenderedSelectedThreadId;
+    WorkspaceSpec? lastRenderedSpec;
     int lastOwnedThreadIndex = -1;
     int loadGeneration;
 
@@ -136,6 +266,8 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
     protected override void OnMount()
     {
         host = Use<MailienAwAuiHost>();
+        lastRenderedSelectedThreadId = host.State.SelectedThreadId;
+        lastRenderedSpec = host.State.ActiveSpec;
         host.State.Changed += OnStateChanged;
         host.State.DataChanged += OnDataChanged;
         _ = LoadAsync(host);
@@ -161,9 +293,14 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
             return;
         TrackOwnedSelection(host.State.SelectedThreadId, threads);
         if (!string.Equals(lastQuery, EffectiveQuery(host), StringComparison.Ordinal))
+        {
             _ = LoadAsync(host);
-        else
+        }
+        else if (!string.Equals(lastRenderedSelectedThreadId, host.State.SelectedThreadId, StringComparison.Ordinal)
+                 || !ReferenceEquals(lastRenderedSpec, host.State.ActiveSpec))
+        {
             MailienAwAuiHost.PostToUi(Root, Invalidate);
+        }
     }
 
     void OnDataChanged()
@@ -260,13 +397,17 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
         });
     }
 
+    static readonly IReadOnlyList<ContextMenuItemSpec> DefaultThreadRowMenu = ContextMenuDefaults.ThreadRow();
+
     protected override Node Build()
     {
         var host = this.host ?? Use<MailienAwAuiHost>();
         string query = EffectiveQuery(host);
+        lastRenderedSelectedThreadId = host.State.SelectedThreadId;
+        lastRenderedSpec = host.State.ActiveSpec;
         var menuItems = host.State.ActiveSpec.ContextMenus.TryGetValue(ContextMenuDefaults.ThreadRowMenuKey, out var custom) && custom.Count > 0
             ? custom
-            : ContextMenuDefaults.ThreadRow();
+            : DefaultThreadRowMenu;
 
         var body = new List<Node>();
         if (threads.Count == 0)
@@ -275,89 +416,23 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
         }
         else
         {
+            void SelectThread(string id) => host.State.SelectThread(id);
+            Task ExecuteItem(UiThreadSummary t, ContextMenuItemSpec item) => ExecuteContextItemAsync(host, t, item);
+            void CustomizeMenu() => host.State.OpenSculptorWithPrompt("Customize the thread row right-click context menu (contextMenus.threadRow): ");
+
             foreach (var thread in threads)
             {
                 bool selected = string.Equals(thread.Id, host.State.SelectedThreadId, StringComparison.Ordinal);
-                bool unread = thread.UnreadCount > 0;
-                string rowClass = $"mln-aw-thread-row{(selected ? " selected" : "")}";
-
-                var rowChildren = new List<Node>
-                {
-                    UiHelpers.Box("mln-aw-thread-top",
-                        UiHelpers.Label(thread.SenderName, "mln-aw-thread-sender"),
-                        UiHelpers.Label(UiHelpers.FormatRelativeTime(thread.LastMessageAt), "mln-aw-thread-time")),
-                    UiHelpers.Box("mln-aw-row",
-                        thread.IsStarred ? UiHelpers.Label("★", "mln-aw-star") : UiHelpers.Box(),
-                        UiHelpers.Label(thread.Subject, unread ? "mln-aw-thread-subject unread" : "mln-aw-thread-subject")),
-                    UiHelpers.Label(thread.Snippet, "mln-aw-thread-snippet")
-                };
-
-                var userLabels = thread.Labels
-                    .Where(UserLabelResolver.IsUserLabel)
-                    .Distinct(StringComparer.OrdinalIgnoreCase)
-                    .ToList();
-
-                if (userLabels.Count > 0 || (ShowChips && (thread.Chips.Count > 0 || thread.LocalScamScore >= 25 || thread.HasAttachments)))
-                {
-                    var chips = new List<Node>();
-                    foreach (string? lbl in userLabels)
-                        chips.Add(UiHelpers.Chip(lbl, BadgeVariant.Outline, "mln-aw-label-chip"));
-                    if (ShowChips)
-                    {
-                        foreach (string chip in thread.Chips)
-                            chips.Add(UiHelpers.Chip(chip, BadgeVariant.Secondary));
-                        if (thread.LocalScamScore >= 25)
-                            chips.Add(UiHelpers.Chip($"Risk {thread.LocalScamScore}", BadgeVariant.Destructive));
-                        if (thread.HasAttachments)
-                            chips.Add(UiHelpers.Chip("Attachment", BadgeVariant.Outline));
-                    }
-                    rowChildren.Add(UiHelpers.Box("mln-aw-tag-row", chips));
-                }
-
-                var rowDiv = new Div
-                {
-                    Class = rowClass,
-                    OnClick = _ => host.State.SelectThread(thread.Id),
-                    Children = [.. rowChildren]
-                };
-
-                var contextChildren = new List<Node>();
-                for (int i = 0; i < menuItems.Count; i++)
-                {
-                    var item = menuItems[i];
-                    if (item.SeparatorBefore)
-                        contextChildren.Add(new ContextMenuSeparator { Key = $"sep-{thread.Id}-{i}" });
-
-                    string label = ResolveMenuLabel(item, thread);
-                    var itemNodes = new List<Node> { new UIText(label) };
-                    if (!string.IsNullOrWhiteSpace(item.Shortcut))
-                        itemNodes.Add(new ContextMenuShortcut { Key = $"shortcut-{thread.Id}-{i}", Children = [new UIText(item.Shortcut)] });
-
-                    contextChildren.Add(new ContextMenuItem
-                    {
-                        Key = $"item-{thread.Id}-{i}",
-                        Destructive = item.Danger,
-                        OnSelect = ev => _ = ExecuteContextItemAsync(host, thread, item),
-                        Children = [.. itemNodes]
-                    });
-                }
-
-                contextChildren.Add(new ContextMenuSeparator { Key = $"sep-ai-{thread.Id}" });
-                contextChildren.Add(new ContextMenuItem
-                {
-                    Key = $"item-ai-{thread.Id}",
-                    OnSelect = _ => host.State.OpenSculptorWithPrompt("Customize the thread row right-click context menu (contextMenus.threadRow): "),
-                    Children = [new UIText("Customize context menu with AI…")]
-                });
-
-                body.Add(new ContextMenu
+                body.Add(new ThreadRowItem
                 {
                     Key = thread.Id,
-                    Children =
-                    [
-                        new ContextMenuTrigger { Key = $"trigger-{thread.Id}", AsChild = true, Children = [rowDiv] },
-                        new ContextMenuContent { Key = $"content-{thread.Id}", Children = [.. contextChildren] }
-                    ]
+                    Thread = thread,
+                    Selected = selected,
+                    ShowChips = ShowChips,
+                    MenuItems = menuItems,
+                    OnSelectThread = SelectThread,
+                    OnExecuteContextItem = ExecuteItem,
+                    OnCustomizeMenu = CustomizeMenu
                 });
             }
         }
@@ -366,10 +441,10 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
             UiHelpers.Box("mln-aw-pane-header",
                 UiHelpers.Label(Title),
                 UiHelpers.Label(threads.Count.ToString(CultureInfo.InvariantCulture), "mln-aw-muted")),
-            UiHelpers.Box("mln-aw-pane-body", body));
+            UiHelpers.ScrollBox("mln-aw-pane-body", body));
     }
 
-    static string ResolveMenuLabel(ContextMenuItemSpec item, UiThreadSummary thread) => string.IsNullOrWhiteSpace(item.AltLabel)
+    internal static string ResolveMenuLabel(ContextMenuItemSpec item, UiThreadSummary thread) => string.IsNullOrWhiteSpace(item.AltLabel)
             ? item.Label
             : item.Action.ToLowerInvariant() switch
             {
@@ -386,10 +461,7 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
         {
             _ = await host.Keymaps.ExecuteActionsAsync(item.MacroSteps).ConfigureAwait(false);
             MailienAwAuiHost.PostToUi(Root, () =>
-            {
-                host.State.RaiseDataChanged();
-                host.ShowToast($"Ran '{item.Label}'", thread.Subject, ToastVariant.Info);
-            });
+                host.ShowToast($"Ran '{item.Label}'", thread.Subject, ToastVariant.Info));
             return;
         }
 
@@ -406,10 +478,7 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
 
         _ = await host.Keymaps.ExecuteActionsAsync([effectiveAction]).ConfigureAwait(false);
         MailienAwAuiHost.PostToUi(Root, () =>
-        {
-            host.State.RaiseDataChanged();
-            host.ShowToast(ResolveMenuLabel(item, thread), thread.Subject, ToastVariant.Info);
-        });
+            host.ShowToast(ResolveMenuLabel(item, thread), thread.Subject, ToastVariant.Info));
     }
 }
 
@@ -427,6 +496,7 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
     bool allowRemoteImagesOnce;
     bool darkCanvasMode;
     readonly Dictionary<string, EmailViewMode> viewModeByMessageId = [with(StringComparer.Ordinal)];
+    Dictionary<string, IReadOnlyList<HtmlEmailNode>> preParsedAstByMessageId = [with(StringComparer.Ordinal)];
     IReadOnlyList<UiMessageView> messages = [];
     IReadOnlyList<UiLensCardView> lensCards = [];
 
@@ -458,8 +528,6 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
             return;
         if (!string.Equals(loadedThreadId, host.State.SelectedThreadId, StringComparison.Ordinal))
             _ = LoadAsync(host);
-        else
-            MailienAwAuiHost.PostToUi(Root, Invalidate);
     }
 
     void OnDataChanged() { if (host is not null) _ = LoadAsync(host); }
@@ -474,12 +542,14 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
             loadedThreadId = nextThreadId;
             messages = [];
             lensCards = [];
+            preParsedAstByMessageId = [with(StringComparer.Ordinal)];
         }
 
         if (string.IsNullOrWhiteSpace(nextThreadId))
         {
             messages = [];
             lensCards = [];
+            preParsedAstByMessageId = [with(StringComparer.Ordinal)];
             MailienAwAuiHost.PostToUi(Root, Invalidate);
             return;
         }
@@ -489,6 +559,13 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
             ? await host.Data.GetLensCardsAsync(nextThreadId).ConfigureAwait(false)
             : [];
 
+        var parsedAsts = new Dictionary<string, IReadOnlyList<HtmlEmailNode>>(StringComparer.Ordinal);
+        foreach (var msg in loadedMessages)
+        {
+            if (msg.HasHtmlBody && !string.IsNullOrWhiteSpace(msg.SanitizedHtml))
+                parsedAsts[msg.Id] = HtmlEmailDocumentParser.Parse(msg.SanitizedHtml);
+        }
+
         if (generation != System.Threading.Volatile.Read(ref loadGeneration)
             || !string.Equals(host.State.SelectedThreadId, nextThreadId, StringComparison.Ordinal))
         {
@@ -497,6 +574,7 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
 
         messages = loadedMessages;
         lensCards = loadedCards;
+        preParsedAstByMessageId = parsedAsts;
         MailienAwAuiHost.PostToUi(Root, Invalidate);
     }
 
@@ -508,7 +586,7 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
             || !string.Equals(loadedThreadId, threadId, StringComparison.Ordinal)
             || messages.Count == 0)
         {
-            var emptyBody = UiHelpers.Box("mln-aw-pane-body", UiHelpers.Box("mln-aw-empty", new UIText("Select a conversation to read.")));
+            var emptyBody = UiHelpers.ScrollBox("mln-aw-pane-body", UiHelpers.Box("mln-aw-empty", new UIText("Select a conversation to read.")));
             emptyBody.Key = "reader-body-empty";
             return UiHelpers.Box("mln-aw-pane",
                 UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Reader")),
@@ -650,10 +728,12 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
 
             if (msg.HasHtmlBody && mode == EmailViewMode.Native && !string.IsNullOrWhiteSpace(msg.SanitizedHtml))
             {
+                _ = preParsedAstByMessageId.TryGetValue(msg.Id, out var preParsed);
                 msgNodes.Add(new HtmlEmailView
                 {
                     Key = $"html-{msg.Id}",
                     Html = msg.SanitizedHtml,
+                    PreParsedAst = preParsed,
                     PaperSurface = !darkCanvasMode,
                     ImageLoader = host.ImageLoader,
                     OnOpenLink = url =>
@@ -679,7 +759,7 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
             body.Add(UiHelpers.Box("mln-aw-message-card", msgNodes));
         }
 
-        var paneBody = UiHelpers.Box("mln-aw-pane-body", body);
+        var paneBody = UiHelpers.ScrollBox("mln-aw-pane-body", body);
         paneBody.Key = $"reader-body-{threadId}";
 
         return UiHelpers.Box("mln-aw-pane",
@@ -713,19 +793,36 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
 
     async Task ThreadActionAsync(MailienAwAuiHost host, string threadId, string action)
     {
-        await host.Data.ApplyThreadActionAsync(threadId, action).ConfigureAwait(false);
         bool clearSelection = IsListRemovingAction(action)
             && string.Equals(host.State.SelectedThreadId, threadId, StringComparison.Ordinal);
-
-        MailienAwAuiHost.PostToUi(Root, () =>
+        if (clearSelection)
         {
-            if (clearSelection)
+            MailienAwAuiHost.PostToUi(Root, () =>
             {
                 loadedThreadId = null;
                 messages = [];
                 lensCards = [];
+                preParsedAstByMessageId = [with(StringComparer.Ordinal)];
                 host.State.SelectThread(null);
-            }
+            });
+        }
+
+        try
+        {
+            await host.Data.ApplyThreadActionAsync(threadId, action).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            MailienAwAuiHost.PostToUi(Root, () =>
+            {
+                host.State.RaiseDataChanged();
+                host.ShowToast($"Failed to apply '{action}'", ex.Message, ToastVariant.Error);
+            });
+            return;
+        }
+
+        MailienAwAuiHost.PostToUi(Root, () =>
+        {
             host.State.RaiseDataChanged();
             host.ShowToast($"Applied '{action}'", null, ToastVariant.Info);
         });
@@ -733,11 +830,53 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
 
     async Task RunLensActionAsync(MailienAwAuiHost host, UiLensCardView card, CardActionSpec action)
     {
-        var res = await host.Data.ExecuteLensCardActionAsync(card, action.Action, action.Params).ConfigureAwait(false);
+        bool isCopyAndTrash = string.Equals(action.Action, "copy_and_trash", StringComparison.OrdinalIgnoreCase);
+        bool clearOptimistic = isCopyAndTrash
+            && string.Equals(host.State.SelectedThreadId, card.ThreadId, StringComparison.Ordinal);
+
+        if (isCopyAndTrash && card.Fields.TryGetValue("code", out string? otpCode) && !string.IsNullOrWhiteSpace(otpCode))
+        {
+            bool isSensitive = string.Equals(card.Namespace, "otp", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(card.LensId, OtpLens.LensId, StringComparison.OrdinalIgnoreCase);
+            if (!DesktopClipboard.TryCopyText(otpCode.Trim(), out string? clipErr, sensitive: isSensitive))
+            {
+                MailienAwAuiHost.PostToUi(Root, () =>
+                    host.ShowToast(action.Label, string.IsNullOrWhiteSpace(clipErr) ? "Could not write to system clipboard." : $"Clipboard copy failed: {clipErr}", ToastVariant.Error));
+                return;
+            }
+        }
+
+        if (clearOptimistic)
+        {
+            MailienAwAuiHost.PostToUi(Root, () =>
+            {
+                loadedThreadId = null;
+                messages = [];
+                lensCards = [];
+                preParsedAstByMessageId = [with(StringComparer.Ordinal)];
+                host.State.SelectThread(null);
+            });
+        }
+
+        UiMailboxActionResult res;
+        try
+        {
+            res = await host.Data.ExecuteLensCardActionAsync(card, action.Action, action.Params).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            MailienAwAuiHost.PostToUi(Root, () =>
+            {
+                host.State.RaiseDataChanged();
+                host.ShowToast(action.Label, ex.Message, ToastVariant.Error);
+            });
+            return;
+        }
+
         bool ok = res.Ok;
         string message = res.Message;
 
-        if (!string.IsNullOrEmpty(res.ClipboardText))
+        if (!isCopyAndTrash && !string.IsNullOrEmpty(res.ClipboardText))
         {
             bool isSensitive = string.Equals(card.Namespace, "otp", StringComparison.OrdinalIgnoreCase)
                 || string.Equals(card.LensId, OtpLens.LensId, StringComparison.OrdinalIgnoreCase);
@@ -751,6 +890,7 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
         }
 
         bool clearSelection = ok
+            && !clearOptimistic
             && IsListRemovingAction(action.Action)
             && string.Equals(host.State.SelectedThreadId, card.ThreadId, StringComparison.Ordinal);
 
@@ -761,6 +901,7 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
                 loadedThreadId = null;
                 messages = [];
                 lensCards = [];
+                preParsedAstByMessageId = [with(StringComparer.Ordinal)];
                 host.State.SelectThread(null);
             }
             host.State.RaiseDataChanged();
@@ -814,7 +955,7 @@ public sealed partial class ContactsPaneView : MailienWidgetBase
 
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Contacts")),
-            UiHelpers.Box("mln-aw-pane-body", body));
+            UiHelpers.ScrollBox("mln-aw-pane-body", body));
     }
 }
 
@@ -875,7 +1016,7 @@ public sealed partial class CorrespondentDossierView : MailienWidgetBase
         }
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Correspondent Dossier")),
-            UiHelpers.Box("mln-aw-pane-body", body));
+            UiHelpers.ScrollBox("mln-aw-pane-body", body));
     }
 }
 
@@ -1042,7 +1183,7 @@ public sealed partial class KanbanBoardView : MailienWidgetBase
                     UiHelpers.Box("mln-aw-kanban-col-head",
                         UiHelpers.Label(col.Title, "mln-aw-thread-sender"),
                         UiHelpers.Box("mln-aw-row", headerBadges)),
-                    UiHelpers.Box("mln-aw-kanban-col-body", cardNodes)
+                    UiHelpers.ScrollBox("mln-aw-kanban-col-body", cardNodes)
                 ]
             });
         }
@@ -1051,7 +1192,7 @@ public sealed partial class KanbanBoardView : MailienWidgetBase
             UiHelpers.Box("mln-aw-pane-header",
                 UiHelpers.Label(BoardTitle),
                 UiHelpers.Label($"{columns.Count} lanes", "mln-aw-muted")),
-            UiHelpers.Box("mln-aw-kanban-body", cols));
+            UiHelpers.ScrollBox("mln-aw-kanban-body", cols));
     }
 }
 
@@ -1140,7 +1281,7 @@ public sealed partial class AnnotationTableView : MailienWidgetBase
             UiHelpers.Box("mln-aw-pane-header",
                 UiHelpers.Label($"Annotations ({ns})"),
                 UiHelpers.Label(rows.Count.ToString(CultureInfo.InvariantCulture), "mln-aw-muted")),
-            UiHelpers.Box("mln-aw-pane-body", body));
+            UiHelpers.ScrollBox("mln-aw-pane-body", body));
     }
 }
 
@@ -1187,7 +1328,7 @@ public sealed partial class DigestPanelView : MailienWidgetBase
             UiHelpers.Box("mln-aw-pane-header",
                 UiHelpers.Label(title),
                 UiHelpers.Label(threads.Count.ToString(CultureInfo.InvariantCulture), "mln-aw-muted")),
-            UiHelpers.Box("mln-aw-pane-body", body));
+            UiHelpers.ScrollBox("mln-aw-pane-body", body));
     }
 }
 
@@ -1222,7 +1363,7 @@ public sealed partial class CardRailView : MailienWidgetBase
                 UiHelpers.Label(c.Subtitle ?? string.Empty, "mln-aw-muted")))];
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Active Cards")),
-            UiHelpers.Box("mln-aw-pane-body", body));
+            UiHelpers.ScrollBox("mln-aw-pane-body", body));
     }
 }
 
@@ -1272,7 +1413,7 @@ public sealed partial class ScamFeedView : MailienWidgetBase
                     }, Invalidate), ButtonVariant.Outline, ButtonSize.Xs))))];
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Scam Shield Feed")),
-            UiHelpers.Box("mln-aw-pane-body", body));
+            UiHelpers.ScrollBox("mln-aw-pane-body", body));
     }
 }
 
@@ -1280,7 +1421,7 @@ public sealed partial class ComposePaneView : MailienWidgetBase
 {
     protected override Node Build() => UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Compose")),
-            UiHelpers.Box("mln-aw-pane-body",
+            UiHelpers.ScrollBox("mln-aw-pane-body",
                 new EmailComposerView
                 {
                     Key = "pane-email-composer",

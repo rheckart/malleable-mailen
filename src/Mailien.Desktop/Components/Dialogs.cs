@@ -415,7 +415,7 @@ public sealed partial class SettingsDialog : Component
         if (!string.IsNullOrWhiteSpace(error))
             nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(error)));
 
-        return UiHelpers.Box("mln-aw-col mln-aw-dialog-scroll", nodes);
+        return UiHelpers.ScrollBox("mln-aw-col mln-aw-dialog-scroll", nodes);
     }
 
     Div BuildCloudTab(MailienAwAuiHost host)
@@ -475,7 +475,7 @@ public sealed partial class SettingsDialog : Component
             nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(feedback)));
         if (!string.IsNullOrWhiteSpace(error))
             nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(error)));
-        return UiHelpers.Box("mln-aw-col mln-aw-dialog-scroll", nodes);
+        return UiHelpers.ScrollBox("mln-aw-col mln-aw-dialog-scroll", nodes);
     }
 
     Div BuildSpecTab(MailienAwAuiHost host)
@@ -576,8 +576,8 @@ public sealed partial class SettingsDialog : Component
                 UiHelpers.Btn("Restore", () => RestoreRevision(host, capturedIndex, capturedSummary), ButtonVariant.Outline, ButtonSize.Xs, disabled: isActive || busy)));
         }
 
-        nodes.Add(UiHelpers.Box("mln-aw-rev-list", revItems));
-        return UiHelpers.Box("mln-aw-col mln-aw-dialog-scroll", nodes);
+        nodes.Add(UiHelpers.ScrollBox("mln-aw-rev-list", revItems));
+        return UiHelpers.ScrollBox("mln-aw-col mln-aw-dialog-scroll", nodes);
     }
 
     static (bool IsValid, string? ParseError, SpecValidationResult? Result, WorkspaceSpec? Spec) ValidateDraftYaml(string draft)
@@ -877,7 +877,7 @@ public sealed partial class SettingsDialog : Component
         if (!string.IsNullOrWhiteSpace(error))
             nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(error)));
 
-        return UiHelpers.Box("mln-aw-col mln-aw-dialog-scroll", nodes);
+        return UiHelpers.ScrollBox("mln-aw-col mln-aw-dialog-scroll", nodes);
     }
 
     void BeginEditCredentials(string accountId)
@@ -1877,7 +1877,7 @@ public sealed partial class PackPickerDialog : Component
                             ]
                         },
                         topControls,
-                        UiHelpers.Box("mln-aw-dialog-scroll", UiHelpers.Box("mln-aw-col", dialogBody))
+                        UiHelpers.ScrollBox("mln-aw-dialog-scroll", UiHelpers.Box("mln-aw-col", dialogBody))
                     ]
                 }
             ]

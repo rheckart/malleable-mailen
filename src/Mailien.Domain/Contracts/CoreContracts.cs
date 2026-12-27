@@ -22,6 +22,13 @@ public sealed record MailMutationRequest(
     string? Label = null,
     string? ThreadId = null);
 
+public sealed record MessageMetadataUpdate(
+    string MessageId,
+    string ThreadId,
+    bool IsRead,
+    bool IsStarred,
+    IReadOnlyList<string> Labels);
+
 public sealed record OutgoingAttachment(
     string Filename,
     string MimeType,
@@ -120,6 +127,48 @@ public interface ILocalStore
     Task<IReadOnlyList<MessageRecord>> GetMessagesByThreadAsync(string threadId, CancellationToken ct = default);
     Task UpsertMessagesAsync(IReadOnlyList<MessageRecord> messages, CancellationToken ct = default);
     Task DeleteMessageAsync(string messageId, CancellationToken ct = default);
+
+    async Task<IReadOnlyList<MessageMetadataUpdate>> GetMessageMetadataAsync(
+        IReadOnlyList<string> messageIds,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(messageIds);
+        var results = new List<MessageMetadataUpdate>(messageIds.Count);
+        foreach (string id in messageIds)
+        {
+            var msg = await GetMessageAsync(id, ct).ConfigureAwait(false);
+            if (msg is not null)
+                results.Add(new MessageMetadataUpdate(msg.Id, msg.ThreadId, msg.IsRead, msg.IsStarred, msg.Labels));
+        }
+        return results;
+    }
+
+    async Task UpdateMessagesMetadataAsync(
+        IReadOnlyList<MessageMetadataUpdate> updates,
+        IReadOnlyList<ThreadRecord>? threadFallbacks = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(updates);
+        var updatedMessages = new List<MessageRecord>(updates.Count);
+        foreach (var update in updates)
+        {
+            var msg = await GetMessageAsync(update.MessageId, ct).ConfigureAwait(false);
+            if (msg is null)
+                continue;
+            updatedMessages.Add(msg with
+            {
+                IsRead = update.IsRead,
+                IsStarred = update.IsStarred,
+                Labels = update.Labels
+            });
+        }
+
+        if (updatedMessages.Count > 0)
+            await UpsertMessagesAsync(updatedMessages, ct).ConfigureAwait(false);
+
+        if (threadFallbacks is { Count: > 0 })
+            await UpsertThreadsAsync(threadFallbacks, ct).ConfigureAwait(false);
+    }
 
     // Threads
     Task<ThreadRecord?> GetThreadAsync(string threadId, CancellationToken ct = default);

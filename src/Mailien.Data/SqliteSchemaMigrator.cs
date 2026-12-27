@@ -6,7 +6,7 @@ namespace Mailien.Data;
 
 static class SqliteSchemaMigrator
 {
-    public const int CurrentSchemaVersion = 5;
+    public const int CurrentSchemaVersion = 6;
 
     const string CanonicalTablesSql = """
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -338,7 +338,7 @@ static class SqliteSchemaMigrator
             await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
             await ExecAsync(conn, tx, CanonicalTablesSql, ct).ConfigureAwait(false);
             await ExecAsync(conn, tx, CanonicalIndexesAndTriggersSql, ct).ConfigureAwait(false);
-            await RecordMigrationAsync(conn, tx, "Initial canonical schema v5", nowMs, ct).ConfigureAwait(false);
+            await RecordMigrationAsync(conn, tx, "Initial canonical schema v6", nowMs, ct).ConfigureAwait(false);
             await SetUserVersionAsync(conn, tx, CurrentSchemaVersion, ct).ConfigureAwait(false);
             await tx.CommitAsync(ct).ConfigureAwait(false);
             return;
@@ -365,12 +365,25 @@ static class SqliteSchemaMigrator
             await ReconcileLegacyCalendarIdsAsync(conn, tx, ct).ConfigureAwait(false);
             if (userVersion < 5)
                 await ResetUnscopedSyncedCalendarEventsAsync(conn, tx, ct).ConfigureAwait(false);
+            if (userVersion < 6)
+                await RebuildAlignedMessagesFtsAsync(conn, tx, ct).ConfigureAwait(false);
             await ExecAsync(conn, tx, CanonicalIndexesAndTriggersSql, ct).ConfigureAwait(false);
-            await RecordMigrationAsync(conn, tx, "Upgrade canonical schema to v5", nowMs, ct).ConfigureAwait(false);
+            await RecordMigrationAsync(conn, tx, "Upgrade canonical schema to v6", nowMs, ct).ConfigureAwait(false);
             await SetUserVersionAsync(conn, tx, CurrentSchemaVersion, ct).ConfigureAwait(false);
             await tx.CommitAsync(ct).ConfigureAwait(false);
         }
     }
+
+    static Task RebuildAlignedMessagesFtsAsync(
+        SqliteConnection conn,
+        SqliteTransaction tx,
+        CancellationToken ct) =>
+        ExecAsync(conn, tx, """
+            DELETE FROM messages_fts;
+            INSERT INTO messages_fts(rowid, message_id, thread_id, subject, from_text, snippet, body_text)
+            SELECT rowid, id, thread_id, subject, trim(from_name || ' ' || from_email), snippet, body_text
+            FROM messages;
+            """, ct);
 
     static async Task CreateOneTimeBackupAsync(
         SqliteConnection conn,
@@ -526,15 +539,11 @@ static class SqliteSchemaMigrator
             await MigrateLegacyBlocklistAsync(conn, tx, tables, nowMs, ct).ConfigureAwait(false);
             await MigrateLegacySyncCursorsAsync(conn, tx, tables, ct).ConfigureAwait(false);
 
-            // Bulk-populate canonical messages_fts from rebuilt messages table.
-            await ExecAsync(conn, tx, """
-                INSERT INTO messages_fts(message_id, thread_id, subject, from_text, snippet, body_text)
-                SELECT id, thread_id, subject, trim(from_name || ' ' || from_email), snippet, body_text
-                FROM messages;
-                """, ct).ConfigureAwait(false);
+            // Bulk-populate canonical messages_fts aligned with messages.rowid for O(log N) deletes.
+            await RebuildAlignedMessagesFtsAsync(conn, tx, ct).ConfigureAwait(false);
 
             await ExecAsync(conn, tx, CanonicalIndexesAndTriggersSql, ct).ConfigureAwait(false);
-            await RecordMigrationAsync(conn, tx, "Migrate legacy v0 schema to canonical v5", nowMs, ct).ConfigureAwait(false);
+            await RecordMigrationAsync(conn, tx, "Migrate legacy v0 schema to canonical v6", nowMs, ct).ConfigureAwait(false);
             await SetUserVersionAsync(conn, tx, CurrentSchemaVersion, ct).ConfigureAwait(false);
 
             await tx.CommitAsync(ct).ConfigureAwait(false);

@@ -211,7 +211,7 @@ public sealed class AiSculptorPanel : Component
 
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header", headerNodes),
-            UiHelpers.Box("mln-aw-pane-body", body));
+            UiHelpers.ScrollBox("mln-aw-pane-body", body));
     }
 
     async Task ProposeAsync(MailienAwAuiHost host)

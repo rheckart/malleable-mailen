@@ -52,7 +52,6 @@ public static class Program
             {
                 onSyncEvent = (_, _) => workspaceState.RaiseDataChanged();
                 syncEngine.DataChanged += onSyncEvent;
-                syncEngine.SyncCompleted += onSyncEvent;
             }
 
             var desktopBridge = provider.GetRequiredService<LinuxDesktopBridge>();
@@ -126,7 +125,6 @@ public static class Program
             if (syncEngine is not null && onSyncEvent is not null)
             {
                 syncEngine.DataChanged -= onSyncEvent;
-                syncEngine.SyncCompleted -= onSyncEvent;
             }
             provider.DisposeAsync().AsTask().GetAwaiter().GetResult();
         }

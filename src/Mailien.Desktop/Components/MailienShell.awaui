@@ -1,4 +1,4 @@
-<div class="mln-aw-root" tabindex="0" @onkeydown="HandleKeyDown">
+<div class="mln-aw-root" tabindex="0" @onkeydown="HandleKeyDown" @onwheel="HandleWheel">
     <div @key='"topbar"' class="mln-aw-topbar">
         <div class="mln-aw-brand">
             <MailienBrandIcon />

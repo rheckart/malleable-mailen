@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
@@ -16,6 +17,8 @@ namespace Mailien.Desktop.Components;
 
 public sealed class HtmlEmailView : Component
 {
+    static readonly ConcurrentDictionary<string, (ImageSource Source, int Width, int Height)?> DataImageCache = new(StringComparer.Ordinal);
+
     string? lastHtml;
     IReadOnlyList<HtmlEmailNode> cachedAst = [];
     readonly HashSet<int> expandedQuotes = [];
@@ -24,6 +27,7 @@ public sealed class HtmlEmailView : Component
     bool unmounted;
 
     public string Html { get; set; } = string.Empty;
+    public IReadOnlyList<HtmlEmailNode>? PreParsedAst { get; set; }
     public bool PaperSurface { get; set; } = true;
     public EmailImageLoader? ImageLoader { get; set; }
     public Action<string>? OnOpenLink { get; set; }
@@ -33,7 +37,8 @@ public sealed class HtmlEmailView : Component
     protected override bool PropsEqual(Component other) => other is HtmlEmailView o
             && string.Equals(Html, o.Html, StringComparison.Ordinal)
             && PaperSurface == o.PaperSurface
-            && ReferenceEquals(ImageLoader, o.ImageLoader);
+            && ReferenceEquals(ImageLoader, o.ImageLoader)
+            && ReferenceEquals(PreParsedAst, o.PreParsedAst);
 
     protected override void AdoptProps(Component other)
     {
@@ -41,6 +46,7 @@ public sealed class HtmlEmailView : Component
             return;
         bool htmlChanged = !string.Equals(Html, o.Html, StringComparison.Ordinal);
         Html = o.Html;
+        PreParsedAst = o.PreParsedAst;
         PaperSurface = o.PaperSurface;
         ImageLoader = o.ImageLoader;
         OnOpenLink = o.OnOpenLink;
@@ -56,7 +62,7 @@ public sealed class HtmlEmailView : Component
         if (!string.Equals(lastHtml, Html, StringComparison.Ordinal))
         {
             lastHtml = Html;
-            cachedAst = HtmlEmailDocumentParser.Parse(Html);
+            cachedAst = PreParsedAst ?? HtmlEmailDocumentParser.Parse(Html);
         }
 
         quoteCounter = 0;
@@ -593,12 +599,24 @@ public sealed class HtmlEmailView : Component
 
         try
         {
-            byte[] bytes = Convert.FromBase64String(dataUri[(comma + 1)..]);
+            string base64 = dataUri[(comma + 1)..];
+            string hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(base64)));
+            if (DataImageCache.TryGetValue(hash, out var cached))
+                return cached;
+
+            if (DataImageCache.Count > 256)
+                DataImageCache.Clear();
+
+            byte[] bytes = Convert.FromBase64String(base64);
             if (bytes.Length == 0 || ImageDecoder.DetectFormat(bytes) == ImageFormat.Unknown)
+            {
+                DataImageCache[hash] = null;
                 return null;
-            string hash = Convert.ToHexString(SHA256.HashData(bytes));
+            }
             _ = EmailImageLoader.TryReadImageDimensions(bytes, out int w, out int h);
-            return (ImageSource.FromBytes(bytes, $"email-img-{hash}"), w, h);
+            (ImageSource Source, int Width, int Height)? decoded = (ImageSource.FromBytes(bytes, $"email-img-{hash}"), w, h);
+            DataImageCache[hash] = decoded;
+            return decoded;
         }
         catch (FormatException)
         {

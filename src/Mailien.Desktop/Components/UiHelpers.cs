@@ -29,6 +29,27 @@ static class UiHelpers
         return div;
     }
 
+    public static Div ScrollBox(string? className = null, params Node[] children)
+    {
+        var div = new Div
+        {
+            Class = string.IsNullOrWhiteSpace(className) ? "mln-aw-scroll-region" : $"{className} mln-aw-scroll-region",
+            TabIndex = -1,
+            OnWheel = DesktopScrollHelper.HandleWheel
+        };
+        if (children.Length > 0)
+            div.Children = [with(children)];
+        return div;
+    }
+
+    public static Div ScrollBox(string? className, IEnumerable<Node> children) => new()
+    {
+        Class = string.IsNullOrWhiteSpace(className) ? "mln-aw-scroll-region" : $"{className} mln-aw-scroll-region",
+        TabIndex = -1,
+        OnWheel = DesktopScrollHelper.HandleWheel,
+        Children = [.. children]
+    };
+
     public static UIText Label(string text, string? className = null)
     {
         var t = new UIText(text);

@@ -62,10 +62,10 @@ public sealed class SchemaMigrationTests
             await store.InitializeAsync();
 
             long userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
-            Assert.Equal(5L, userVersion);
+            Assert.Equal(6L, userVersion);
 
             long migrationCount = await store.ExecuteReadAsync((conn, _) =>
-                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 5;"));
+                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 6;"));
             Assert.Equal(1L, migrationCount);
 
             Assert.False(File.Exists($"{dbPath}.pre-migration-v0.bak"));
@@ -192,7 +192,7 @@ public sealed class SchemaMigrationTests
             await store.InitializeAsync();
 
             long userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
-            Assert.Equal(5L, userVersion);
+            Assert.Equal(6L, userVersion);
 
             var acc = await store.GetAccountAsync("acc-v1");
             Assert.NotNull(acc);
@@ -581,8 +581,8 @@ public sealed class SchemaMigrationTests
                     Assert.Equal(2L, await QueryLongAsync(bakConn, "SELECT COUNT(*) FROM accounts;"));
                 }
 
-                // Migrated DB must be v5 with foreign_keys ON and zero FK violations.
-                Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+                // Migrated DB must be v6 with foreign_keys ON and zero FK violations.
+                Assert.Equal(6L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
                 Assert.Equal(1L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA foreign_keys;")));
                 int fkErrors = await store.ExecuteReadAsync(async (conn, ct) =>
                 {
@@ -787,7 +787,7 @@ public sealed class SchemaMigrationTests
             // Re-opening a second time is idempotent and leaves backup untouched.
             await using var reopened = new LocalDbStore(dbPath);
             await reopened.InitializeAsync();
-            Assert.Equal(5L, await reopened.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(6L, await reopened.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
             Assert.Equal(backupSizeBefore, new FileInfo(backupPath).Length);
             Assert.Equal(backupWriteBefore, File.GetLastWriteTimeUtc(backupPath));
             Assert.Equal(2, (await reopened.GetAccountsAsync()).Count);
@@ -942,10 +942,10 @@ public sealed class SchemaMigrationTests
                 Assert.True(File.Exists(backupPath));
 
                 long userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
-                Assert.Equal(5L, userVersion);
+                Assert.Equal(6L, userVersion);
 
                 long migrationCount = await store.ExecuteReadAsync((conn, _) =>
-                    QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 5;"));
+                    QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 6;"));
                 Assert.Equal(1L, migrationCount);
 
                 // spec_revisions table exists and is queryable.
@@ -966,7 +966,7 @@ public sealed class SchemaMigrationTests
             await using var reopened = new LocalDbStore(dbPath);
             await reopened.InitializeAsync();
             Assert.Equal(1L, await reopened.ExecuteReadAsync((conn, _) =>
-                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 5;")));
+                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 6;")));
             Assert.Empty(await reopened.ListSpecRevisionsAsync());
         }
         finally
@@ -1025,7 +1025,7 @@ public sealed class SchemaMigrationTests
 
             await using var store = new LocalDbStore(dbPath);
             await store.InitializeAsync();
-            Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(6L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
             var rich = await store.GetMessageAsync("m-rich");
             Assert.NotNull(rich);
@@ -1117,11 +1117,11 @@ public sealed class SchemaMigrationTests
 
             await using var store = new LocalDbStore(dbPath);
             await store.InitializeAsync();
-            Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(6L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
-            string? v5Desc = await store.ExecuteReadAsync((conn, _) =>
-                QueryStringAsync(conn, "SELECT description FROM schema_migrations WHERE version = 5;"));
-            Assert.Equal("Upgrade canonical schema to v5", v5Desc);
+            string? v6Desc = await store.ExecuteReadAsync((conn, _) =>
+                QueryStringAsync(conn, "SELECT description FROM schema_migrations WHERE version = 6;"));
+            Assert.Equal("Upgrade canonical schema to v6", v6Desc);
 
             var msg = await store.GetMessageAsync("m-html-1");
             Assert.NotNull(msg);
@@ -1183,7 +1183,7 @@ public sealed class SchemaMigrationTests
 
             await using var store = new LocalDbStore(dbPath);
             await store.InitializeAsync();
-            Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(6L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
             var calendars = await store.GetCalendarsAsync("gm_1");
             Assert.Equal(2, calendars.Count);
@@ -1259,7 +1259,7 @@ public sealed class SchemaMigrationTests
 
             await using var store = new LocalDbStore(dbPath);
             await store.InitializeAsync();
-            Assert.Equal(5L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(6L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
             Assert.Null(await store.GetSyncCursorAsync("gm_1", "calendar"));
             Assert.Equal("mail-hist-1", await store.GetSyncCursorAsync("gm_1", "mail"));
@@ -1272,6 +1272,79 @@ public sealed class SchemaMigrationTests
             Assert.Equal(
                 ["ev-local-1", "raw-local-1", "rob@gmail.com::ev::already", "school_cal::ev::keep"],
                 ids);
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task CanonicalV5_UpgradesToV6_AlignsFtsRowIdsWithMessages()
+    {
+        string dir = CreateTempDir();
+        string dbPath = Path.Combine(dir, "mailien-v5.db");
+        try
+        {
+            await using (var seed = new LocalDbStore(dbPath))
+            {
+                await seed.InitializeAsync();
+                await seed.UpsertAccountAsync(new AccountRecord(
+                    "acc-1", "alice@example.com", "Alice", "fastmail",
+                    null, "alice@example.com", true, T0, T0));
+                await seed.UpsertMessagesAsync([
+                    new MessageRecord(
+                        "m1", "acc-1", "t1",
+                        new EmailAddress("Bob", "bob@example.com"), [], [],
+                        "Quarterly Plan", "Q1 roadmap", "Alpha roadmap details",
+                        T0, false, false, false, "", ["inbox"], [], []),
+                    new MessageRecord(
+                        "m2", "acc-1", "t2",
+                        new EmailAddress("Carol", "carol@example.com"), [], [],
+                        "Lunch", "Tacos", "Meet at noon for tacos",
+                        T0.AddMinutes(5), false, false, false, "", ["inbox"], [], [])
+                ]);
+            }
+
+            // Simulate canonical v5 DB with misaligned messages_fts.rowid values.
+            await using (var raw = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString()))
+            {
+                await raw.OpenAsync();
+                await ExecAsync(raw, """
+                    DELETE FROM messages_fts;
+                    INSERT INTO messages_fts(rowid, message_id, thread_id, subject, from_text, snippet, body_text)
+                    SELECT rowid + 500, id, thread_id, subject, trim(from_name || ' ' || from_email), snippet, body_text
+                    FROM messages;
+                    DELETE FROM schema_migrations WHERE version >= 6;
+                    INSERT OR REPLACE INTO schema_migrations(version, description, applied_at) VALUES (5, 'Canonical v5', 1700000000000);
+                    PRAGMA user_version = 5;
+                    """);
+            }
+
+            await using var store = new LocalDbStore(dbPath);
+            await store.InitializeAsync();
+
+            Assert.Equal(6L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(1L, await store.ExecuteReadAsync((conn, _) =>
+                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 6;")));
+
+            long misaligned = await store.ExecuteReadAsync((conn, _) =>
+                QueryLongAsync(conn, """
+                    SELECT COUNT(*)
+                    FROM messages m
+                    LEFT JOIN messages_fts f ON f.rowid = m.rowid AND f.message_id = m.id
+                    WHERE f.message_id IS NULL;
+                    """));
+            Assert.Equal(0L, misaligned);
+
+            long matchCount = await store.ExecuteReadAsync((conn, _) =>
+                QueryLongAsync(conn, "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH '\"roadmap\"*';"));
+            Assert.Equal(1L, matchCount);
+
+            await store.DeleteMessageAsync("m1");
+            long remainingFts = await store.ExecuteReadAsync((conn, _) =>
+                QueryLongAsync(conn, "SELECT COUNT(*) FROM messages_fts;"));
+            Assert.Equal(1L, remainingFts);
         }
         finally
         {

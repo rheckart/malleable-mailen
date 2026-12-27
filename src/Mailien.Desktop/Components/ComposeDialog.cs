@@ -870,7 +870,7 @@ public sealed class EmailComposerView : Component
                     });
                 }
 
-                fieldWrap.Add(UiHelpers.Box("mln-aw-contact-dropdown", optionNodes));
+                fieldWrap.Add(UiHelpers.ScrollBox("mln-aw-contact-dropdown", optionNodes));
             }
         }
 
@@ -1162,7 +1162,7 @@ public sealed class EmailComposerView : Component
             }
         }
 
-        return UiHelpers.Box("mln-aw-contact-browser",
+        return UiHelpers.ScrollBox("mln-aw-contact-browser",
             UiHelpers.Box("mln-aw-row",
                 new Input
                 {
@@ -1198,7 +1198,7 @@ public sealed class EmailComposerView : Component
             }
         }
 
-        return UiHelpers.Box("mln-aw-compose-drafts-panel",
+        return UiHelpers.ScrollBox("mln-aw-compose-drafts-panel",
             UiHelpers.Box("mln-aw-thread-top",
                 UiHelpers.Label("Saved Drafts", "mln-aw-section-label"),
                 UiHelpers.Btn("Close", () => { showDraftsPanel = false; Invalidate(); }, ButtonVariant.Ghost, ButtonSize.Xs)),
@@ -1532,7 +1532,7 @@ public sealed class EmailComposerView : Component
 
         return UiHelpers.Box("mln-aw-compose-preview-pane",
             header,
-            UiHelpers.Box("mln-aw-compose-preview-body", rendered));
+            UiHelpers.ScrollBox("mln-aw-compose-preview-body", rendered));
     }
 
     Div BuildAttachmentsStrip()

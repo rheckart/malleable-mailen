@@ -536,7 +536,7 @@ public sealed partial class CalendarPaneView : MailienWidgetBase
             BuildCalendarsList()
         };
 
-        return UiHelpers.Box("mln-aw-cal-sidebar", nodes);
+        return UiHelpers.ScrollBox("mln-aw-cal-sidebar", nodes);
     }
 
     Div BuildMiniMonth()
@@ -655,7 +655,7 @@ public sealed partial class CalendarPaneView : MailienWidgetBase
             rows.Add(UiHelpers.Box("mln-aw-cal-item", rowChildren));
         }
 
-        return UiHelpers.Box("mln-aw-cal-list", rows);
+        return UiHelpers.ScrollBox("mln-aw-cal-list", rows);
     }
 
     Div BuildToolbar()
@@ -812,7 +812,7 @@ public sealed partial class CalendarPaneView : MailienWidgetBase
         return UiHelpers.Box("mln-aw-cal-workweek",
             UiHelpers.Box("mln-aw-cal-col-hdr-row", hdrCells),
             anyAllDay ? UiHelpers.Box("mln-aw-cal-allday-wrap", bodyRows) : UiHelpers.Box(),
-            UiHelpers.Box("mln-aw-cal-scroll-body", hourRows));
+            UiHelpers.ScrollBox("mln-aw-cal-scroll-body", hourRows));
     }
 
     Div BuildWeekView()
@@ -862,7 +862,7 @@ public sealed partial class CalendarPaneView : MailienWidgetBase
         return UiHelpers.Box("mln-aw-cal-week",
             UiHelpers.Box("mln-aw-cal-col-hdr-row", hdrCells),
             allDayRow,
-            UiHelpers.Box("mln-aw-cal-week-scroll",
+            UiHelpers.ScrollBox("mln-aw-cal-week-scroll",
                 UiHelpers.Box("mln-aw-cal-week-cols", cols)));
     }
 
@@ -915,7 +915,7 @@ public sealed partial class CalendarPaneView : MailienWidgetBase
                 UiHelpers.Box("mln-aw-cal-day-hour-body", contentNodes)));
         }
 
-        timelineNodes.Add(UiHelpers.Box("mln-aw-cal-scroll-body", hourRows));
+        timelineNodes.Add(UiHelpers.ScrollBox("mln-aw-cal-scroll-body", hourRows));
 
         var splitChildren = new List<Node>
         {
@@ -974,7 +974,7 @@ public sealed partial class CalendarPaneView : MailienWidgetBase
             UiHelpers.Box("mln-aw-cal-subhdr",
                 UiHelpers.Label("Day Details", "mln-aw-cal-subhdr-title"),
                 dayEvents.Count > 0 ? UiHelpers.Chip(dayEvents.Count.ToString(CultureInfo.InvariantCulture), BadgeVariant.Secondary, "mln-aw-cal-mini-badge") : UiHelpers.Box()),
-            UiHelpers.Box("mln-aw-cal-details-body", bodyNodes));
+            UiHelpers.ScrollBox("mln-aw-cal-details-body", bodyNodes));
     }
 
     Div BuildAgendaView()
@@ -986,7 +986,7 @@ public sealed partial class CalendarPaneView : MailienWidgetBase
 
         if (orderedDates.Count == 0)
         {
-            return UiHelpers.Box("mln-aw-cal-scroll-body",
+            return UiHelpers.ScrollBox("mln-aw-cal-scroll-body",
                 UiHelpers.Box("mln-aw-empty",
                     UiHelpers.Label("No upcoming events in this range."),
                     UiHelpers.Btn("+ New Event", () => OpenNewEvent(anchorDate, 9), ButtonVariant.Default, ButtonSize.Sm)));
@@ -1038,7 +1038,7 @@ public sealed partial class CalendarPaneView : MailienWidgetBase
             }
         }
 
-        return UiHelpers.Box("mln-aw-cal-scroll-body mln-aw-cal-agenda-body", nodes);
+        return UiHelpers.ScrollBox("mln-aw-cal-scroll-body mln-aw-cal-agenda-body", nodes);
     }
 
     UIButton BuildColumnDayHeader(CalendarDayCell day, bool switchToDayOnClick)
@@ -1264,7 +1264,7 @@ public sealed partial class CalendarPaneView : MailienWidgetBase
                                 new DialogDescription { Children = [new UIText(editingReadOnly ? "This calendar is read-only." : "Changes save to your local calendar store.")] }
                             ]
                         },
-                        UiHelpers.Box("mln-aw-col mln-aw-dialog-scroll", formNodes)
+                        UiHelpers.ScrollBox("mln-aw-col mln-aw-dialog-scroll", formNodes)
                     ]
                 }
             ]

@@ -48,6 +48,11 @@
   overflow: hidden;
 }
 
+.mln-aw-root:focus,
+.mln-aw-scroll-region:focus {
+  outline: none;
+}
+
 .mln-aw-topbar {
   display: flex;
   flex-direction: row;

@@ -100,7 +100,7 @@ public static class DesktopClipboard
             proc.StandardInput.Flush();
             proc.StandardInput.Close();
 
-            if (!proc.WaitForExit(1500))
+            if (!proc.WaitForExit(250))
             {
                 error = null;
                 return true;

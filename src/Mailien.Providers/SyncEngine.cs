@@ -8,7 +8,8 @@ namespace Mailien.Providers;
 public sealed record OutboxMutationPayload(
     MailMutationRequest Request,
     IReadOnlyList<MessageRecord> PreviousMessages,
-    IReadOnlyList<ThreadRecord> PreviousThreads);
+    IReadOnlyList<ThreadRecord> PreviousThreads,
+    IReadOnlyList<MessageMetadataUpdate>? PreviousMessageMetadata = null);
 
 public sealed class SyncEngineEventArgs(string accountId, string kind, string? detail = null) : EventArgs
 {
@@ -333,34 +334,70 @@ public sealed class SyncEngine : ISyncEngine
             return;
 
         // Snapshot prior state for deterministic rollback if the server rejects the mutation.
-        var prevMessages = new List<MessageRecord>();
         var affectedThreadIds = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string msgId in request.MessageIds)
+        OutboxMutationPayload payload;
+
+        if (request.Kind == MailMutationKind.PermanentDelete)
         {
-            var msg = await store.GetMessageAsync(msgId, ct).ConfigureAwait(false);
-            if (msg is not null)
+            var prevMessages = new List<MessageRecord>();
+            foreach (string msgId in request.MessageIds)
             {
-                prevMessages.Add(msg);
-                if (!string.IsNullOrEmpty(msg.ThreadId))
-                    _ = affectedThreadIds.Add(msg.ThreadId);
+                var msg = await store.GetMessageAsync(msgId, ct).ConfigureAwait(false);
+                if (msg is not null)
+                {
+                    prevMessages.Add(msg);
+                    if (!string.IsNullOrEmpty(msg.ThreadId))
+                        _ = affectedThreadIds.Add(msg.ThreadId);
+                }
             }
-        }
-        if (!string.IsNullOrEmpty(request.ThreadId))
-            _ = affectedThreadIds.Add(request.ThreadId);
+            if (!string.IsNullOrEmpty(request.ThreadId))
+                _ = affectedThreadIds.Add(request.ThreadId);
 
-        var prevThreads = new List<ThreadRecord>();
-        foreach (string tid in affectedThreadIds)
+            var prevThreads = new List<ThreadRecord>();
+            foreach (string tid in affectedThreadIds)
+            {
+                var th = await store.GetThreadAsync(tid, ct).ConfigureAwait(false);
+                if (th is not null)
+                    prevThreads.Add(th);
+            }
+
+            await ApplyOptimisticLocalAsync(request, prevMessages, prevThreads, ct).ConfigureAwait(false);
+            payload = new OutboxMutationPayload(request, prevMessages, prevThreads);
+        }
+        else
         {
-            var th = await store.GetThreadAsync(tid, ct).ConfigureAwait(false);
-            if (th is not null)
-                prevThreads.Add(th);
-        }
+            var prevMeta = await store.GetMessageMetadataAsync(request.MessageIds, ct).ConfigureAwait(false);
+            var threadsWithMessages = new HashSet<string>(StringComparer.Ordinal);
+            foreach (var meta in prevMeta)
+            {
+                if (!string.IsNullOrEmpty(meta.ThreadId))
+                {
+                    _ = affectedThreadIds.Add(meta.ThreadId);
+                    _ = threadsWithMessages.Add(meta.ThreadId);
+                }
+            }
+            if (!string.IsNullOrEmpty(request.ThreadId))
+                _ = affectedThreadIds.Add(request.ThreadId);
 
-        // Apply optimistic local mutation immediately.
-        await ApplyOptimisticLocalAsync(request, prevMessages, prevThreads, ct).ConfigureAwait(false);
+            var prevThreads = new List<ThreadRecord>();
+            var fallbackThreads = new List<ThreadRecord>();
+            foreach (string tid in affectedThreadIds)
+            {
+                var th = await store.GetThreadAsync(tid, ct).ConfigureAwait(false);
+                if (th is not null)
+                {
+                    prevThreads.Add(th);
+                    if (!threadsWithMessages.Contains(tid))
+                        fallbackThreads.Add(MutateThreadFallback(th, request));
+                }
+            }
+
+            var updatedMeta = prevMeta.Select(m => MutateMetadataLocal(m, request)).ToList();
+            await store.UpdateMessagesMetadataAsync(updatedMeta, fallbackThreads, ct).ConfigureAwait(false);
+            payload = new OutboxMutationPayload(request, [], prevThreads, prevMeta);
+        }
 
         var now = time.GetUtcNow();
-        var payload = new OutboxMutationPayload(request, prevMessages, prevThreads);
         var op = new OutboxOpRecord(
             Id: Guid.NewGuid().ToString("N"),
             AccountId: request.AccountId,
@@ -549,6 +586,41 @@ public sealed class SyncEngine : ISyncEngine
         }
     }
 
+    static MessageMetadataUpdate MutateMetadataLocal(MessageMetadataUpdate meta, MailMutationRequest req)
+    {
+        var labels = meta.Labels.ToList();
+        switch (req.Kind)
+        {
+            case MailMutationKind.MarkRead:
+                return meta with { IsRead = true };
+            case MailMutationKind.MarkUnread:
+                return meta with { IsRead = false };
+            case MailMutationKind.Star:
+                return meta with { IsStarred = true };
+            case MailMutationKind.Unstar:
+                return meta with { IsStarred = false };
+            case MailMutationKind.AddLabel:
+                if (!string.IsNullOrWhiteSpace(req.Label) && !labels.Contains(req.Label, StringComparer.OrdinalIgnoreCase))
+                    labels.Add(req.Label);
+                return meta with { Labels = labels };
+            case MailMutationKind.RemoveLabel:
+                if (!string.IsNullOrWhiteSpace(req.Label))
+                    _ = labels.RemoveAll(l => string.Equals(l, req.Label, StringComparison.OrdinalIgnoreCase));
+                return meta with { Labels = labels };
+            case MailMutationKind.Archive:
+                _ = labels.RemoveAll(l => string.Equals(l, "inbox", StringComparison.OrdinalIgnoreCase));
+                if (labels.Count == 0)
+                    labels.Add("archive");
+                return meta with { Labels = labels };
+            case MailMutationKind.Trash:
+                return meta with { Labels = ["trash"] };
+            case MailMutationKind.MoveToMailbox:
+                return meta with { Labels = !string.IsNullOrWhiteSpace(req.MailboxId) ? [req.MailboxId] : labels };
+            default:
+                return meta;
+        }
+    }
+
     static ThreadRecord MutateThreadFallback(ThreadRecord th, MailMutationRequest req)
     {
         var labels = th.Labels.ToList();
@@ -576,6 +648,8 @@ public sealed class SyncEngine : ISyncEngine
         // Restore prior messages and threads captured before optimistic mutation.
         if (payload.PreviousMessages.Count > 0)
             await store.UpsertMessagesAsync(payload.PreviousMessages, ct).ConfigureAwait(false);
+        else if (payload.PreviousMessageMetadata is { Count: > 0 })
+            await store.UpdateMessagesMetadataAsync(payload.PreviousMessageMetadata, payload.PreviousThreads, ct).ConfigureAwait(false);
         if (payload.PreviousThreads.Count > 0)
             await store.UpsertThreadsAsync(payload.PreviousThreads, ct).ConfigureAwait(false);
 

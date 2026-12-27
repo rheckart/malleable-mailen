@@ -1030,6 +1030,54 @@ public sealed class ProvidersTests
         Assert.Equal(TimeSpan.FromHours(1), e3.End - e3.Start);
     }
 
+    [Fact]
+    public async Task SyncEngine_MetadataMutation_UsesLightweightOutboxPayload_AndRollsBackCleanly()
+    {
+        var store = new FakeLocalStore();
+        var acc = new AccountRecord("acc-light", "rob@example.org", "Rob", "fake_mail", null, "rob@example.org", true, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+        await store.UpsertAccountAsync(acc);
+
+        string hugeBodyHtml = "<div>" + new string('X', 50_000) + "</div>";
+        var msg = new MessageRecord(
+            "m-huge", acc.Id, "t-huge",
+            new EmailAddress("Alice", "alice@example.org"), [], [],
+            "Big HTML", "Snippet", "Plain text", DateTimeOffset.UtcNow,
+            IsRead: false, IsStarred: false, HasListUnsubscribe: false,
+            AuthResults: string.Empty, Labels: ["inbox"], Attachments: [], LinkHosts: [],
+            BodyHtml: hugeBodyHtml);
+        await store.UpsertMessagesAsync([msg]);
+        await store.UpsertThreadsAsync([new ThreadRecord("t-huge", acc.Id, "Big HTML", "Snippet", 1, 1, false, false, msg.Date, ["inbox"])]);
+
+        var provider = new FakeMailProvider("fake_mail")
+        {
+            OnMutate = (_, req, _) => throw new ProviderRejectedException($"403 rejected {req.Kind}")
+        };
+        var engine = new SyncEngine(store, [provider], new ManualTimeProvider(DateTimeOffset.UtcNow));
+
+        await engine.EnqueueMutationAsync(new MailMutationRequest(acc.Id, MailMutationKind.Trash, ["m-huge"], ThreadId: "t-huge"));
+        var trashOp = Assert.Single(await store.GetPendingOutboxOpsAsync(acc.Id));
+        Assert.DoesNotContain(new string('X', 100), trashOp.PayloadJson, StringComparison.Ordinal);
+        Assert.Contains("previousMessageMetadata", trashOp.PayloadJson, StringComparison.OrdinalIgnoreCase);
+        Assert.Equal(["trash"], (await store.GetMessageAsync("m-huge"))!.Labels);
+
+        var flushTrash = await engine.FlushOutboxAsync(acc.Id);
+        Assert.Equal(1, flushTrash.Failed);
+        Assert.Equal(["inbox"], (await store.GetMessageAsync("m-huge"))!.Labels);
+        Assert.Equal(["inbox"], (await store.GetThreadAsync("t-huge"))!.Labels);
+        Assert.Equal(hugeBodyHtml, (await store.GetMessageAsync("m-huge"))!.BodyHtml);
+
+        // PermanentDelete must still snapshot full PreviousMessages and roll back completely.
+        await engine.EnqueueMutationAsync(new MailMutationRequest(acc.Id, MailMutationKind.PermanentDelete, ["m-huge"], ThreadId: "t-huge"));
+        var purgeOp = Assert.Single(await store.GetPendingOutboxOpsAsync(acc.Id));
+        Assert.Contains(new string('X', 100), purgeOp.PayloadJson, StringComparison.Ordinal);
+        Assert.Null(await store.GetMessageAsync("m-huge"));
+
+        var flushPurge = await engine.FlushOutboxAsync(acc.Id);
+        Assert.Equal(1, flushPurge.Failed);
+        Assert.NotNull(await store.GetMessageAsync("m-huge"));
+        Assert.Equal(hugeBodyHtml, (await store.GetMessageAsync("m-huge"))!.BodyHtml);
+    }
+
     sealed class ManualTimeProvider(DateTimeOffset initial) : TimeProvider
     {
         DateTimeOffset now = initial;

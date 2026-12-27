@@ -387,4 +387,110 @@ public sealed class LocalDbStoreTests
         _ = await Assert.ThrowsAsync<InvalidDataException>(() =>
             store.MergeSyncableStateAsync(newer with { SchemaVersion = 99 }));
     }
+
+    [Fact]
+    public async Task UpdateMessagesMetadataAsync_UpdatesRollupWithoutCorruptingBodyOrFts()
+    {
+        await using var store = new LocalDbStore(":memory:");
+        await store.UpsertAccountAsync(MakeAccount());
+        await store.UpsertMessagesAsync([
+            MakeMessage("m1", "t1", subject: "Huge Email", body: "UniqueTokenAlpha body content", isRead: false, isStarred: false, labels: ["inbox"]) with
+            {
+                BodyHtml = "<p>Rich HTML payload</p>"
+            }
+        ]);
+
+        var meta = Assert.Single(await store.GetMessageMetadataAsync(["m1"]));
+        Assert.False(meta.IsRead);
+        Assert.False(meta.IsStarred);
+        Assert.Equal(["inbox"], meta.Labels);
+
+        await store.UpdateMessagesMetadataAsync([
+            meta with { IsRead = true, IsStarred = true, Labels = ["trash"] }
+        ]);
+
+        var updatedMsg = await store.GetMessageAsync("m1");
+        Assert.NotNull(updatedMsg);
+        Assert.True(updatedMsg.IsRead);
+        Assert.True(updatedMsg.IsStarred);
+        Assert.Equal(["trash"], updatedMsg.Labels);
+        Assert.Equal("UniqueTokenAlpha body content", updatedMsg.BodyText);
+        Assert.Equal("<p>Rich HTML payload</p>", updatedMsg.BodyHtml);
+
+        var updatedThread = await store.GetThreadAsync("t1");
+        Assert.NotNull(updatedThread);
+        Assert.Equal(0, updatedThread.UnreadCount);
+        Assert.True(updatedThread.IsStarred);
+        Assert.Equal(["trash"], updatedThread.Labels);
+
+        long ftsMatches = await store.ExecuteReadAsync(async (conn, ct) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM messages_fts WHERE messages_fts MATCH '\"UniqueTokenAlpha\"*';";
+            return (long)(await cmd.ExecuteScalarAsync(ct) ?? 0L);
+        });
+        Assert.Equal(1L, ftsMatches);
+    }
+
+    [Fact]
+    public async Task DeleteMessageAndThread_RemoveAlignedFtsRowsCleanly()
+    {
+        await using var store = new LocalDbStore(":memory:");
+        await store.UpsertAccountAsync(MakeAccount());
+        await store.UpsertMessagesAsync([
+            MakeMessage("m1", "t1", subject: "One", body: "Body one"),
+            MakeMessage("m2", "t2", subject: "Two", body: "Body two"),
+            MakeMessage("m3", "t2", subject: "Three", body: "Body three")
+        ]);
+
+        await store.DeleteMessageAsync("m1");
+        long afterMsgDelete = await store.ExecuteReadAsync(async (conn, ct) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM messages_fts;";
+            return (long)(await cmd.ExecuteScalarAsync(ct) ?? 0L);
+        });
+        Assert.Equal(2L, afterMsgDelete);
+
+        await store.DeleteThreadAsync("t2");
+        long afterThreadDelete = await store.ExecuteReadAsync(async (conn, ct) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM messages_fts;";
+            return (long)(await cmd.ExecuteScalarAsync(ct) ?? 0L);
+        });
+        Assert.Equal(0L, afterThreadDelete);
+    }
+
+    [Fact]
+    public async Task CountHighRiskThreads_And_GetThreadMessageBriefs_LoadOnlyNeededPrefixes()
+    {
+        await using var store = new LocalDbStore(":memory:");
+        await store.UpsertAccountAsync(MakeAccount());
+        await store.UpsertMessagesAsync([
+            MakeMessage("m-text", "t-text", subject: "Plain text", body: "Hello plain world") with
+            {
+                BodyHtml = "<p>Should not be loaded for text message</p>",
+                LocalScamScore = 40
+            },
+            MakeMessage("m-html-only", "t-html-only", subject: "Verification code", body: "   ") with
+            {
+                BodyHtml = "<p>Your verification code is 654321</p>",
+                LocalScamScore = 10
+            }
+        ]);
+
+        Assert.Equal(1, await store.CountHighRiskThreadsAsync(25));
+        Assert.Equal(2, await store.CountHighRiskThreadsAsync(10));
+
+        var briefs = await store.GetThreadMessageBriefsAsync(["t-text", "t-html-only"]);
+        Assert.Equal(2, briefs.Count);
+
+        var textBrief = Assert.Single(briefs["t-text"]);
+        Assert.Equal("Hello plain world", textBrief.BodyTextPrefix);
+        Assert.Null(textBrief.BodyHtmlPrefix);
+
+        var htmlBrief = Assert.Single(briefs["t-html-only"]);
+        Assert.Equal("<p>Your verification code is 654321</p>", htmlBrief.BodyHtmlPrefix);
+    }
 }

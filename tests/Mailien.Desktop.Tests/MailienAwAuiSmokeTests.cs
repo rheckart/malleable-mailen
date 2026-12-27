@@ -1976,4 +1976,344 @@ public sealed class MailienAwAuiSmokeTests
         Assert.Equal(expectedNextId, host.State.SelectedThreadId);
         Assert.NotEqual(targetThreadId, host.State.SelectedThreadId);
     }
+
+    static string LoadMailienAwAuiCss()
+    {
+        string cssPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "src", "Mailien.Desktop", "Styles", "mailien-awaui.css"));
+        Assert.True(File.Exists(cssPath), $"Missing stylesheet: {cssPath}");
+        return File.ReadAllText(cssPath)
+            .Replace("@import \"tailwindcss\";", string.Empty, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void FastWheelScrolling_ScalesWheelAndTouchpadAndDisablesSmoothScrollingOnSoftwareBackend()
+    {
+        string css = LoadMailienAwAuiCss();
+        var plat = new HeadlessPlatform();
+        var disp = new ImmediateDispatcher();
+        Reactive.DefaultDispatcher = disp;
+        var textEngine = new DefaultTextEngine(new FontCollection(), new OpenTypeShaper());
+        var win = plat.CreateWindow(new WindowOptions { Size = new Size(800f, 500f) });
+        using var uiHost = new UIHost(win, new SoftwareRenderBackend(), textEngine, disp);
+        uiHost.AddStyleSheet(css, "mailien-awaui.css");
+
+        var sc = new ScrollController();
+        var paragraphs = Enumerable.Range(1, 80)
+            .Select(i => (Node)new Paragraph { Class = "mln-aw-html-p", Children = [with([new Text($"Scrollable line {i}")])] })
+            .ToArray();
+        var paneBody = UiHelpers.ScrollBox("mln-aw-pane-body", paragraphs);
+        paneBody.ScrollController = sc;
+        var pane = new Div
+        {
+            Class = "mln-aw-pane",
+            Style = "width:800px;height:500px;",
+            Children = [with([paneBody])]
+        };
+
+        DesktopScrollHelper.ConfigurePipeline(uiHost.Root);
+        var pipeline = Assert.IsType<RenderPipeline>(uiHost.Root.Pipeline);
+        Assert.False(pipeline.SmoothScrolling);
+        Assert.False(pipeline.InterpolatePreciseWheel);
+        Assert.Equal(ScrollAnimation.Instant, pipeline.WheelAnimation);
+
+        uiHost.Mount(pane);
+        for (int i = 0; i < 4; i++)
+            uiHost.RunFrame();
+
+        Assert.True(sc.MaxOffset.Y > 600);
+        var target = uiHost.Root.RootElement.Children[0].Children[0].Children[0];
+
+        // 1. Discrete mouse wheel notch (100px raw delta -> 180px immediate jump in 1 frame).
+        var mouseWheel = new RawPointerEvent(
+            RawPointerEventType.Wheel,
+            PointerType.Mouse,
+            1L,
+            new Point(300f, 250f),
+            PointerButtons.None,
+            PointerButtons.None,
+            KeyModifiers.None,
+            TimeSpan.FromMilliseconds(20),
+            0f,
+            0f,
+            -100f,
+            false);
+        uiHost.Root.Input.DispatchPointer(in mouseWheel, target);
+        uiHost.RunFrame();
+        Assert.Equal(180.0, sc.OffsetY, precision: 1);
+
+        // 2. Precise touchpad delta (50px raw -> 80px jump at 1.6x).
+        var touchpadWheel = new RawPointerEvent(
+            RawPointerEventType.Wheel,
+            PointerType.Mouse,
+            1L,
+            new Point(300f, 250f),
+            PointerButtons.None,
+            PointerButtons.None,
+            KeyModifiers.None,
+            TimeSpan.FromMilliseconds(40),
+            0f,
+            0f,
+            -50f,
+            true);
+        uiHost.Root.Input.DispatchPointer(in touchpadWheel, target);
+        uiHost.RunFrame();
+        Assert.Equal(260.0, sc.OffsetY, precision: 1);
+    }
+
+    [Fact]
+    public async Task PageUpAndPageDown_ScrollActiveScrollablePane_AndOpenDialog_WithoutStealingSingleLineInput()
+    {
+        await using var store = new LocalDbStore(":memory:");
+        await store.InitializeAsync();
+        var now = DateTimeOffset.UtcNow;
+        await store.UpsertAccountAsync(new AccountRecord("acc-1", "rob@example.com", "Rob", "demo", null, "rob@example.com", true, now, now));
+
+        var msgs = new List<MessageRecord>();
+        for (int i = 0; i < 40; i++)
+        {
+            string body = i == 0
+                ? string.Join("\n\n", Enumerable.Range(1, 80).Select(n => $"Paragraph {n}: Long message body line for scrolling."))
+                : $"Message body {i}";
+            msgs.Add(new MessageRecord(
+                $"msg-{i}", "acc-1", $"thr-{i}",
+                new EmailAddress($"Sender {i}", $"s{i}@example.com"),
+                [new EmailAddress("Rob", "rob@example.com")],
+                [],
+                $"Subject {i}",
+                $"Snippet {i}",
+                body,
+                now.AddMinutes(-i),
+                IsRead: false,
+                IsStarred: false,
+                HasListUnsubscribe: false,
+                AuthResults: string.Empty,
+                Labels: ["inbox"],
+                Attachments: [],
+                LinkHosts: []));
+        }
+        await store.UpsertMessagesAsync(msgs);
+
+        var syncEngine = new SyncEngine(store, []);
+        var query = new ReactiveQueryService(store);
+        using var chat = new ConfigurableChatClient();
+        using var http = new HttpClient();
+        var scam = new ScamShieldEngine(store, new DomainIntelChecker(store, http), new ScamShieldAiAnalyzer(chat));
+        var adapter = new LocalCoreUiDataAdapter(store, query, syncEngine, scam, new HtmlEmailSanitizer(), new LensRuntime(), new DesktopLaunchOptions(Demo: false, Mcp: false, Background: false));
+
+        string css = LoadMailienAwAuiCss();
+        var plat = new HeadlessPlatform();
+        var services = new ServiceCollection();
+        _ = services.AddMailienUiServices();
+        _ = services.AddSingleton<IMailienUiDataAdapter>(adapter);
+        var provider = services.BuildServiceProvider();
+        var host = new MailienAwAuiHost(provider, new DesktopLaunchOptions(Demo: false, Mcp: false, Background: false));
+        var disp = new ImmediateDispatcher();
+        Reactive.DefaultDispatcher = disp;
+        var textEngine = new DefaultTextEngine(new FontCollection(), new OpenTypeShaper());
+        var win = plat.CreateWindow(new WindowOptions { Size = new Size(1280f, 600f) });
+        using var uiHost = new UIHost(win, new SoftwareRenderBackend(), textEngine, disp);
+        uiHost.AddStyleSheet(css, "mailien-awaui.css");
+        uiHost.Mount(Context.Provide(host, new MailienShell()));
+
+        await Task.Delay(150);
+        for (int i = 0; i < 6; i++)
+            uiHost.RunFrame();
+
+        var scrollablePanes = Walk(uiHost.Root.RootElement)
+            .Where(e => (e.ClassName ?? string.Empty).Contains("mln-aw-pane-body", StringComparison.Ordinal))
+            .ToList();
+        Assert.True(scrollablePanes.Count >= 3);
+
+        var threadListPane = scrollablePanes[1];
+        var readerPane = scrollablePanes[2];
+        Assert.True(threadListPane.ScrollController.MaxOffset.Y > 200);
+        Assert.True(readerPane.ScrollController.MaxOffset.Y > 200);
+
+        void PressKey(PhysicalKey pk, string key)
+        {
+            var raw = new RawKeyEvent(RawKeyEventType.Down, pk, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(10), key);
+            uiHost.Root.Input.DispatchKey(in raw, null);
+            uiHost.RunFrame();
+        }
+
+        // 1. Clicking inside thread list focuses it and PageDown/PageUp scroll it.
+        Assert.True(threadListPane.Focus());
+        uiHost.RunFrame();
+        PressKey(PhysicalKey.PageDown, "PageDown");
+        Assert.True(threadListPane.ScrollController.OffsetY > 100);
+        double afterDown = threadListPane.ScrollController.OffsetY;
+        PressKey(PhysicalKey.PageUp, "PageUp");
+        Assert.True(threadListPane.ScrollController.OffsetY < afterDown);
+
+        // 2. Hovering reader pane and pressing PageDown scrolls the hovered reader pane.
+        var readerCenter = readerPane.BoundingRect;
+        var move = new RawPointerEvent(
+            RawPointerEventType.Move,
+            PointerType.Mouse,
+            1L,
+            new Point(readerCenter.X + 40f, readerCenter.Y + 40f),
+            PointerButtons.None,
+            PointerButtons.None,
+            KeyModifiers.None,
+            TimeSpan.FromMilliseconds(20),
+            0f,
+            0f,
+            0f,
+            false);
+        uiHost.Root.Input.DispatchPointer(in move, readerPane);
+        uiHost.RunFrame();
+        PressKey(PhysicalKey.PageDown, "PageDown");
+        Assert.True(readerPane.ScrollController.OffsetY > 100);
+
+        // 3. Focusing single-line topbar search input must NOT hijack PageDown.
+        var searchInput = Walk(uiHost.Root.RootElement)
+            .OfType<InputElement>()
+            .First(e => (e.Placeholder ?? string.Empty).Contains("Search mail", StringComparison.Ordinal));
+        Assert.True(searchInput.Focus());
+        uiHost.RunFrame();
+        double readerBeforeSearchKey = readerPane.ScrollController.OffsetY;
+        PressKey(PhysicalKey.PageDown, "PageDown");
+        Assert.Equal(readerBeforeSearchKey, readerPane.ScrollController.OffsetY, precision: 2);
+
+        // 4. Opening Settings -> Accounts (in OverlayRoot) and pressing PageDown scrolls the dialog, not workspace behind it.
+        host.State.OpenSettings("accounts");
+        await Task.Delay(120);
+        for (int i = 0; i < 6; i++)
+            uiHost.RunFrame();
+
+        var dialogScroll = WalkAll(uiHost.Root)
+            .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-dialog-scroll", StringComparison.Ordinal)
+                                 && e.ScrollController.MaxOffset.Y > 20);
+        Assert.NotNull(dialogScroll);
+        Assert.True(dialogScroll!.Focus());
+        uiHost.RunFrame();
+        double readerBeforeDialogKey = readerPane.ScrollController.OffsetY;
+        PressKey(PhysicalKey.PageDown, "PageDown");
+        Assert.True(dialogScroll.ScrollController.OffsetY > 0);
+        Assert.Equal(readerBeforeDialogKey, readerPane.ScrollController.OffsetY, precision: 2);
+    }
+
+    [Fact]
+    public async Task DeletingMultiMessageLargeHtmlThread_InPopulatedLocalDb_CompletesQuicklyAndUpdatesSelection()
+    {
+        await using var store = new LocalDbStore(":memory:");
+        await store.InitializeAsync();
+        var now = DateTimeOffset.UtcNow;
+        await store.UpsertAccountAsync(new AccountRecord("acc-1", "rob@example.com", "Rob", "demo", null, "rob@example.com", true, now, now));
+
+        string largeHtml = "<div>" + string.Join("", Enumerable.Range(1, 2000).Select(i => $"<p>Large newsletter block {i} with repeated details.</p>")) + "</div>";
+        Assert.True(largeHtml.Length > 100_000);
+
+        var msgs = new List<MessageRecord>();
+        for (int i = 0; i < 150; i++)
+        {
+            if (i == 0)
+            {
+                msgs.Add(new MessageRecord(
+                    "big-m1", "acc-1", "thr-big",
+                    new EmailAddress("Big Newsletter", "news@example.com"),
+                    [new EmailAddress("Rob", "rob@example.com")],
+                    [],
+                    "Huge Multi-Message Thread",
+                    "Snippet big 1",
+                    "Plain text big 1",
+                    now.AddMinutes(-1),
+                    IsRead: false,
+                    IsStarred: false,
+                    HasListUnsubscribe: true,
+                    AuthResults: string.Empty,
+                    Labels: ["inbox"],
+                    Attachments: [],
+                    LinkHosts: [],
+                    BodyHtml: largeHtml));
+                msgs.Add(new MessageRecord(
+                    "big-m2", "acc-1", "thr-big",
+                    new EmailAddress("Big Newsletter", "news@example.com"),
+                    [new EmailAddress("Rob", "rob@example.com")],
+                    [],
+                    "Re: Huge Multi-Message Thread",
+                    "Snippet big 2",
+                    "Plain text big 2",
+                    now,
+                    IsRead: false,
+                    IsStarred: false,
+                    HasListUnsubscribe: true,
+                    AuthResults: string.Empty,
+                    Labels: ["inbox"],
+                    Attachments: [],
+                    LinkHosts: [],
+                    BodyHtml: largeHtml));
+            }
+            else
+            {
+                msgs.Add(new MessageRecord(
+                    $"msg-{i}", "acc-1", $"thr-{i}",
+                    new EmailAddress($"Sender {i}", $"s{i}@example.com"),
+                    [new EmailAddress("Rob", "rob@example.com")],
+                    [],
+                    $"Subject {i}",
+                    $"Snippet {i}",
+                    $"Body {i}",
+                    now.AddMinutes(-(i + 2)),
+                    IsRead: false,
+                    IsStarred: false,
+                    HasListUnsubscribe: false,
+                    AuthResults: string.Empty,
+                    Labels: ["inbox"],
+                    Attachments: [],
+                    LinkHosts: []));
+            }
+        }
+        await store.UpsertMessagesAsync(msgs);
+
+        var syncEngine = new SyncEngine(store, []);
+        var query = new ReactiveQueryService(store);
+        using var chat = new ConfigurableChatClient();
+        using var http = new HttpClient();
+        var scam = new ScamShieldEngine(store, new DomainIntelChecker(store, http), new ScamShieldAiAnalyzer(chat));
+        var options = new DesktopLaunchOptions(Demo: true, Mcp: false, Background: false);
+        var adapter = new LocalCoreUiDataAdapter(store, query, syncEngine, scam, new HtmlEmailSanitizer(), new LensRuntime(), options);
+
+        _ = new HeadlessPlatform();
+        var services = new ServiceCollection();
+        _ = services.AddMailienUiServices();
+        _ = services.AddSingleton<IMailienUiDataAdapter>(adapter);
+        var provider = services.BuildServiceProvider();
+        var host = new MailienAwAuiHost(provider, options);
+
+        var dispatcher = new ImmediateDispatcher();
+        Reactive.DefaultDispatcher = dispatcher;
+        var root = new UIRoot(dispatcher);
+        root.Mount(Context.Provide(host, new MailienShell()));
+        await Task.Delay(150);
+        PumpFrames(root);
+
+        Assert.Equal("thr-big", host.State.SelectedThreadId);
+
+        var trashButton = Walk(root.RootElement)
+            .FirstOrDefault(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                && !(e.ClassName ?? string.Empty).Contains("mln-aw-scope-item", StringComparison.Ordinal)
+                && string.Equals((e.TextContent ?? string.Empty).Trim(), "Trash", StringComparison.Ordinal));
+        Assert.NotNull(trashButton);
+
+        _ = root.Input.DispatchClick(trashButton);
+        await Task.Delay(200);
+        PumpFrames(root);
+
+        Assert.Equal("thr-1", host.State.SelectedThreadId);
+
+        var pending = await store.GetPendingOutboxOpsAsync("acc-1");
+        var op = Assert.Single(pending);
+        Assert.DoesNotContain("Large newsletter block", op.PayloadJson, StringComparison.Ordinal);
+
+        long ftsCount = await store.ExecuteReadAsync(async (conn, ct) =>
+        {
+            using var cmd = conn.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM messages_fts;";
+            return (long)(await cmd.ExecuteScalarAsync(ct) ?? 0L);
+        });
+        Assert.Equal(151L, ftsCount);
+    }
 }

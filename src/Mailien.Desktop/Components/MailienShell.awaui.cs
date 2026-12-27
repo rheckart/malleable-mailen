@@ -12,6 +12,8 @@ public partial class MailienShell : Component
 {
     MailienAwAuiHost? host;
     UiThreadSummary? labelThread;
+    Element? lastPointerTarget;
+    string? lastThemeSignature;
     bool syncing;
     int syncErrorCount;
     string? firstSyncError;
@@ -45,7 +47,13 @@ public partial class MailienShell : Component
             notifications.OtpCopiedAndTrashedFromNotification += OnOtpCopiedAndTrashedFromNotification;
             notifications.OpenThreadFromNotification += OnOpenThreadFromNotification;
         }
-        UiHelpers.ApplyOmarchyTheme(Root, host.State);
+        DesktopScrollHelper.ConfigurePipeline(Root);
+        if (Root is not null)
+        {
+            Root.Input.PreviewPointerDown += OnPreviewPointerDown;
+            Root.Input.PreviewKeyDown += OnPreviewKeyDown;
+        }
+        ApplyThemeIfChanged();
         _ = RefreshSyncErrorsAsync(notifyOnInitialErrors: true);
         if (!host.Options.Demo && host.SyncEngine is not null && host.TryClaimStartupSync())
             SyncAll();
@@ -53,6 +61,11 @@ public partial class MailienShell : Component
 
     protected override void OnUnmount()
     {
+        if (Root is not null)
+        {
+            Root.Input.PreviewPointerDown -= OnPreviewPointerDown;
+            Root.Input.PreviewKeyDown -= OnPreviewKeyDown;
+        }
         if (host is not null)
         {
             host.State.Changed -= OnStateChanged;
@@ -165,10 +178,32 @@ public partial class MailienShell : Component
         }
     }
 
+    void OnPreviewPointerDown(PointerEvent e) => lastPointerTarget = e.Target;
+
+    void OnPreviewKeyDown(KeyEvent e) => _ = DesktopScrollHelper.TryHandlePageKey(Root, e, lastPointerTarget);
+
+    static void HandleWheel(WheelEvent e) => DesktopScrollHelper.HandleWheel(e);
+
+    void ApplyThemeIfChanged()
+    {
+        if (host is null || Root is null)
+            return;
+
+        var tokens = host.State.EffectiveThemeTokens;
+        var sb = new System.Text.StringBuilder(host.State.ThemePalette.Mode ?? string.Empty);
+        foreach (var (k, v) in tokens.OrderBy(static kv => kv.Key, StringComparer.Ordinal))
+            _ = sb.Append('|').Append(k).Append('=').Append(v);
+        string sig = sb.ToString();
+        if (string.Equals(lastThemeSignature, sig, StringComparison.Ordinal))
+            return;
+
+        lastThemeSignature = sig;
+        UiHelpers.ApplyOmarchyTheme(Root, host.State);
+    }
+
     void OnStateChanged() => MailienAwAuiHost.PostToUi(Root, () =>
                                   {
-                                      if (host is not null)
-                                          UiHelpers.ApplyOmarchyTheme(Root, host.State);
+                                      ApplyThemeIfChanged();
                                       Invalidate();
                                   });
 
@@ -238,6 +273,9 @@ public partial class MailienShell : Component
 
     void HandleKeyDown(KeyEvent e)
     {
+        if (e.DefaultPrevented)
+            return;
+
         if (string.Equals(e.Key, "Escape", StringComparison.Ordinal))
         {
             if (labelThread is not null) { CloseLabelPrompt(); e.PreventDefault(); return; }

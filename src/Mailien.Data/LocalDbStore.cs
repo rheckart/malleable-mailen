@@ -6,6 +6,32 @@ using Microsoft.Data.Sqlite;
 
 namespace Mailien.Data;
 
+public sealed record ThreadMessageBrief(
+    string MessageId,
+    string ThreadId,
+    string AccountId,
+    string FromName,
+    string FromEmail,
+    string Subject,
+    string Snippet,
+    DateTimeOffset Date,
+    bool IsRead,
+    bool IsStarred,
+    bool HasListUnsubscribe,
+    string AuthResults,
+    IReadOnlyList<string> Labels,
+    IReadOnlyList<AttachmentRecord> Attachments,
+    int LocalScamScore,
+    string BodyTextPrefix,
+    string? BodyHtmlPrefix);
+
+public sealed record ThreadMessageMetadata(
+    string MessageId,
+    string AccountId,
+    bool IsRead,
+    bool IsStarred,
+    IReadOnlyList<string> Labels);
+
 public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
 {
     const int MaxErrorLogs = 500;
@@ -224,13 +250,32 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
 
     public async Task DeleteAccountAsync(string accountId, CancellationToken ct = default) => await WriteAsync(async (conn, tx, token) =>
                                                                                                    {
-                                                                                                       using (var ftsCmd = CreateCmd(conn, tx, """
+                                                                                                       var rows = new List<(long RowId, string MessageId)>();
+                                                                                                       using (var findCmd = CreateCmd(conn, tx, "SELECT rowid, id FROM messages WHERE account_id = @id;"))
+                                                                                                       {
+                                                                                                           _ = findCmd.Parameters.AddWithValue("@id", accountId);
+                                                                                                           using var reader = await findCmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+                                                                                                           while (await reader.ReadAsync(token).ConfigureAwait(false))
+                                                                                                               rows.Add((reader.GetInt64(0), reader.GetString(1)));
+                                                                                                       }
+
+                                                                                                       int deletedFts = 0;
+                                                                                                       foreach (var (rowId, messageId) in rows)
+                                                                                                       {
+                                                                                                           using var ftsCmd = CreateCmd(conn, tx, "DELETE FROM messages_fts WHERE rowid = @rowid AND message_id = @msg_id;");
+                                                                                                           _ = ftsCmd.Parameters.AddWithValue("@rowid", rowId);
+                                                                                                           _ = ftsCmd.Parameters.AddWithValue("@msg_id", messageId);
+                                                                                                           deletedFts += await ftsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                                                                                                       }
+
+                                                                                                       if (deletedFts < rows.Count)
+                                                                                                       {
+                                                                                                           using var fallbackCmd = CreateCmd(conn, tx, """
                 DELETE FROM messages_fts
                 WHERE message_id IN (SELECT id FROM messages WHERE account_id = @id);
-                """))
-                                                                                                       {
-                                                                                                           _ = ftsCmd.Parameters.AddWithValue("@id", accountId);
-                                                                                                           _ = await ftsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                """);
+                                                                                                           _ = fallbackCmd.Parameters.AddWithValue("@id", accountId);
+                                                                                                           _ = await fallbackCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                                                                                                        }
 
                                                                                                        using (var curCmd = CreateCmd(conn, tx, "DELETE FROM sync_cursors WHERE account_id = @id;"))
@@ -490,13 +535,35 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     _ = await tCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }
 
-                // Track old thread_id if message moved across threads.
-                using (var prevCmd = CreateCmd(conn, tx, "SELECT thread_id FROM messages WHERE id = @id;"))
+                // Check existing row and FTS-indexed fields before upserting.
+                long? existingRowId = null;
+                bool ftsChanged = true;
+                using (var prevCmd = CreateCmd(conn, tx, """
+                    SELECT rowid, thread_id, subject, from_name, from_email, snippet, body_text
+                    FROM messages WHERE id = @id;
+                    """))
                 {
                     _ = prevCmd.Parameters.AddWithValue("@id", m.Id);
-                    string? prev = await prevCmd.ExecuteScalarAsync(token).ConfigureAwait(false) as string;
-                    if (!string.IsNullOrEmpty(prev))
-                        _ = touchedThreads.Add(prev);
+                    using var prevReader = await prevCmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+                    if (await prevReader.ReadAsync(token).ConfigureAwait(false))
+                    {
+                        existingRowId = prevReader.GetInt64(0);
+                        string prevThreadId = prevReader.GetString(1);
+                        string prevSubject = prevReader.GetString(2);
+                        string prevFromName = prevReader.GetString(3);
+                        string prevFromEmail = prevReader.GetString(4);
+                        string prevSnippet = prevReader.GetString(5);
+                        string prevBodyText = prevReader.GetString(6);
+                        if (!string.IsNullOrEmpty(prevThreadId))
+                            _ = touchedThreads.Add(prevThreadId);
+
+                        ftsChanged = !string.Equals(prevThreadId, m.ThreadId, StringComparison.Ordinal)
+                            || !string.Equals(prevSubject, m.Subject, StringComparison.Ordinal)
+                            || !string.Equals(prevFromName, m.From.Name, StringComparison.Ordinal)
+                            || !string.Equals(prevFromEmail, m.From.Email, StringComparison.Ordinal)
+                            || !string.Equals(prevSnippet, m.Snippet, StringComparison.Ordinal)
+                            || !string.Equals(prevBodyText, m.BodyText, StringComparison.Ordinal);
+                    }
                 }
 
                 using (var mCmd = CreateCmd(conn, tx, upsertMsgSql))
@@ -525,17 +592,39 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     _ = await mCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }
 
-                // Keep FTS5 table strictly synchronized.
-                using (var delFts = CreateCmd(conn, tx, "DELETE FROM messages_fts WHERE message_id = @id;"))
+                // Keep FTS5 table strictly synchronized with messages.rowid, skipping unchanged text rows.
+                if (ftsChanged)
                 {
-                    _ = delFts.Parameters.AddWithValue("@id", m.Id);
-                    _ = await delFts.ExecuteNonQueryAsync(token).ConfigureAwait(false);
-                }
-                using (var insFts = CreateCmd(conn, tx, """
-                    INSERT INTO messages_fts(message_id, thread_id, subject, from_text, snippet, body_text)
-                    VALUES (@message_id, @thread_id, @subject, @from_text, @snippet, @body_text);
-                    """))
-                {
+                    long rowId;
+                    if (existingRowId.HasValue)
+                    {
+                        rowId = existingRowId.Value;
+                        int deleted;
+                        using (var delFts = CreateCmd(conn, tx, "DELETE FROM messages_fts WHERE rowid = @rowid AND message_id = @id;"))
+                        {
+                            _ = delFts.Parameters.AddWithValue("@rowid", rowId);
+                            _ = delFts.Parameters.AddWithValue("@id", m.Id);
+                            deleted = await delFts.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                        }
+                        if (deleted == 0)
+                        {
+                            using var fallbackDel = CreateCmd(conn, tx, "DELETE FROM messages_fts WHERE message_id = @id;");
+                            _ = fallbackDel.Parameters.AddWithValue("@id", m.Id);
+                            _ = await fallbackDel.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                        }
+                    }
+                    else
+                    {
+                        using var rowIdCmd = CreateCmd(conn, tx, "SELECT rowid FROM messages WHERE id = @id;");
+                        _ = rowIdCmd.Parameters.AddWithValue("@id", m.Id);
+                        rowId = Convert.ToInt64(await rowIdCmd.ExecuteScalarAsync(token).ConfigureAwait(false), System.Globalization.CultureInfo.InvariantCulture);
+                    }
+
+                    using var insFts = CreateCmd(conn, tx, """
+                        INSERT INTO messages_fts(rowid, message_id, thread_id, subject, from_text, snippet, body_text)
+                        VALUES (@rowid, @message_id, @thread_id, @subject, @from_text, @snippet, @body_text);
+                        """);
+                    _ = insFts.Parameters.AddWithValue("@rowid", rowId);
                     _ = insFts.Parameters.AddWithValue("@message_id", m.Id);
                     _ = insFts.Parameters.AddWithValue("@thread_id", m.ThreadId);
                     _ = insFts.Parameters.AddWithValue("@subject", m.Subject);
@@ -553,20 +642,285 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
         }, ct).ConfigureAwait(false);
     }
 
+    public async Task<IReadOnlyList<MessageMetadataUpdate>> GetMessageMetadataAsync(
+        IReadOnlyList<string> messageIds,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(messageIds);
+        if (messageIds.Count == 0)
+            return [];
+
+        return await ReadAsync(async (conn, token) =>
+        {
+            var results = new List<MessageMetadataUpdate>(messageIds.Count);
+            const int chunkSize = 500;
+            for (int offset = 0; offset < messageIds.Count; offset += chunkSize)
+            {
+                int count = Math.Min(chunkSize, messageIds.Count - offset);
+                using var cmd = conn.CreateCommand();
+                string[] paramNames = new string[count];
+                for (int i = 0; i < count; i++)
+                {
+                    string name = $"@p{i}";
+                    paramNames[i] = name;
+                    _ = cmd.Parameters.AddWithValue(name, messageIds[offset + i]);
+                }
+
+                cmd.CommandText = $"""
+                    SELECT id, thread_id, is_read, is_starred, labels_json
+                    FROM messages
+                    WHERE id IN ({string.Join(", ", paramNames)});
+                    """;
+                using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+                while (await reader.ReadAsync(token).ConfigureAwait(false))
+                {
+                    results.Add(new MessageMetadataUpdate(
+                        reader.GetString(0),
+                        reader.GetString(1),
+                        reader.GetInt64(2) != 0,
+                        reader.GetInt64(3) != 0,
+                        DeserializeStrings(reader.GetString(4))));
+                }
+            }
+            return (IReadOnlyList<MessageMetadataUpdate>)results;
+        }, ct).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<ThreadMessageMetadata>> GetThreadMessageMetadataAsync(
+        string threadId,
+        CancellationToken ct = default)
+        => await ReadAsync(async (conn, token) =>
+        {
+            const string sql = """
+                SELECT id, account_id, is_read, is_starred, labels_json
+                FROM messages
+                WHERE thread_id = @thread_id
+                ORDER BY date_ms ASC, id ASC;
+                """;
+            using var cmd = CreateCmd(conn, null, sql);
+            _ = cmd.Parameters.AddWithValue("@thread_id", threadId);
+            using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+            var list = new List<ThreadMessageMetadata>();
+            while (await reader.ReadAsync(token).ConfigureAwait(false))
+            {
+                list.Add(new ThreadMessageMetadata(
+                    reader.GetString(0),
+                    reader.GetString(1),
+                    reader.GetInt64(2) != 0,
+                    reader.GetInt64(3) != 0,
+                    DeserializeStrings(reader.GetString(4))));
+            }
+            return (IReadOnlyList<ThreadMessageMetadata>)list;
+        }, ct).ConfigureAwait(false);
+
+    public async Task UpdateMessagesMetadataAsync(
+        IReadOnlyList<MessageMetadataUpdate> updates,
+        IReadOnlyList<ThreadRecord>? threadFallbacks = null,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(updates);
+        if (updates.Count == 0 && (threadFallbacks is null || threadFallbacks.Count == 0))
+            return;
+
+        await WriteAsync(async (conn, tx, token) =>
+        {
+            var touchedThreads = new HashSet<string>(StringComparer.Ordinal);
+            if (updates.Count > 0)
+            {
+                const string updateSql = """
+                    UPDATE messages
+                    SET is_read = @is_read,
+                        is_starred = @is_starred,
+                        labels_json = @labels_json
+                    WHERE id = @id;
+                    """;
+                using var cmd = CreateCmd(conn, tx, updateSql);
+                foreach (var update in updates)
+                {
+                    cmd.Parameters.Clear();
+                    _ = cmd.Parameters.AddWithValue("@id", update.MessageId);
+                    _ = cmd.Parameters.AddWithValue("@is_read", update.IsRead ? 1 : 0);
+                    _ = cmd.Parameters.AddWithValue("@is_starred", update.IsStarred ? 1 : 0);
+                    _ = cmd.Parameters.AddWithValue("@labels_json", SerializeStrings(update.Labels));
+                    _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                    if (!string.IsNullOrEmpty(update.ThreadId))
+                        _ = touchedThreads.Add(update.ThreadId);
+                }
+            }
+
+            var fallbackById = new Dictionary<string, ThreadRecord>(StringComparer.Ordinal);
+            if (threadFallbacks is { Count: > 0 })
+            {
+                foreach (var fallback in threadFallbacks)
+                {
+                    fallbackById[fallback.Id] = fallback;
+                    _ = touchedThreads.Add(fallback.Id);
+                }
+            }
+
+            foreach (string threadId in touchedThreads)
+            {
+                bool hasMessages;
+                using (var existsCmd = CreateCmd(conn, tx, "SELECT 1 FROM messages WHERE thread_id = @id LIMIT 1;"))
+                {
+                    _ = existsCmd.Parameters.AddWithValue("@id", threadId);
+                    hasMessages = await existsCmd.ExecuteScalarAsync(token).ConfigureAwait(false) is not null;
+                }
+
+                if (hasMessages)
+                {
+                    await RecalculateThreadRollupAsync(conn, tx, threadId, token).ConfigureAwait(false);
+                }
+                else if (fallbackById.TryGetValue(threadId, out var fallback))
+                {
+                    const string threadSql = """
+                        INSERT INTO threads(
+                            id, account_id, subject, snippet, message_count, unread_count,
+                            is_starred, has_attachments, last_message_at, labels_json)
+                        VALUES (
+                            @id, @account_id, @subject, @snippet, @message_count, @unread_count,
+                            @is_starred, @has_attachments, @last_message_at, @labels_json)
+                        ON CONFLICT(id) DO UPDATE SET
+                            account_id = excluded.account_id,
+                            subject = excluded.subject,
+                            snippet = excluded.snippet,
+                            message_count = excluded.message_count,
+                            unread_count = excluded.unread_count,
+                            is_starred = excluded.is_starred,
+                            has_attachments = excluded.has_attachments,
+                            last_message_at = excluded.last_message_at,
+                            labels_json = excluded.labels_json;
+                        """;
+                    using var tCmd = CreateCmd(conn, tx, threadSql);
+                    _ = tCmd.Parameters.AddWithValue("@id", fallback.Id);
+                    _ = tCmd.Parameters.AddWithValue("@account_id", fallback.AccountId);
+                    _ = tCmd.Parameters.AddWithValue("@subject", fallback.Subject);
+                    _ = tCmd.Parameters.AddWithValue("@snippet", fallback.Snippet);
+                    _ = tCmd.Parameters.AddWithValue("@message_count", fallback.MessageCount);
+                    _ = tCmd.Parameters.AddWithValue("@unread_count", fallback.UnreadCount);
+                    _ = tCmd.Parameters.AddWithValue("@is_starred", fallback.IsStarred ? 1 : 0);
+                    _ = tCmd.Parameters.AddWithValue("@has_attachments", fallback.HasAttachments ? 1 : 0);
+                    _ = tCmd.Parameters.AddWithValue("@last_message_at", fallback.LastMessageAt.ToUnixTimeMilliseconds());
+                    _ = tCmd.Parameters.AddWithValue("@labels_json", SerializeStrings(fallback.Labels));
+                    _ = await tCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
+            }
+        }, ct).ConfigureAwait(false);
+    }
+
+    public async Task<int> CountHighRiskThreadsAsync(int minScore = 25, CancellationToken ct = default)
+        => await ReadAsync(async (conn, token) =>
+        {
+            using var cmd = CreateCmd(conn, null, """
+                SELECT COUNT(DISTINCT thread_id)
+                FROM messages
+                WHERE local_scam_score >= @min_score;
+                """);
+            _ = cmd.Parameters.AddWithValue("@min_score", minScore);
+            object? scalar = await cmd.ExecuteScalarAsync(token).ConfigureAwait(false);
+            return scalar is null or DBNull
+                ? 0
+                : Convert.ToInt32(scalar, System.Globalization.CultureInfo.InvariantCulture);
+        }, ct).ConfigureAwait(false);
+
+    public async Task<Dictionary<string, List<ThreadMessageBrief>>> GetThreadMessageBriefsAsync(
+        IReadOnlyList<string> threadIds,
+        CancellationToken ct = default)
+    {
+        ArgumentNullException.ThrowIfNull(threadIds);
+        var map = new Dictionary<string, List<ThreadMessageBrief>>(StringComparer.Ordinal);
+        if (threadIds.Count == 0)
+            return map;
+
+        return await ReadAsync(async (conn, token) =>
+        {
+            const int chunkSize = 500;
+            for (int offset = 0; offset < threadIds.Count; offset += chunkSize)
+            {
+                int count = Math.Min(chunkSize, threadIds.Count - offset);
+                using var cmd = conn.CreateCommand();
+                string[] paramNames = new string[count];
+                for (int i = 0; i < count; i++)
+                {
+                    string name = $"@t{i}";
+                    paramNames[i] = name;
+                    _ = cmd.Parameters.AddWithValue(name, threadIds[offset + i]);
+                }
+
+                cmd.CommandText = $"""
+                    SELECT id, thread_id, account_id, from_name, from_email, subject, snippet,
+                           date_ms, is_read, is_starred, has_list_unsubscribe, auth_results,
+                           labels_json, attachments_json, local_scam_score,
+                           substr(body_text, 1, 32768),
+                           CASE WHEN length(trim(body_text)) = 0 THEN substr(COALESCE(body_html, ''), 1, 32768) ELSE NULL END
+                    FROM messages
+                    WHERE thread_id IN ({string.Join(", ", paramNames)})
+                    ORDER BY thread_id ASC, date_ms DESC, id DESC;
+                    """;
+                using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+                while (await reader.ReadAsync(token).ConfigureAwait(false))
+                {
+                    var brief = new ThreadMessageBrief(
+                        MessageId: reader.GetString(0),
+                        ThreadId: reader.GetString(1),
+                        AccountId: reader.GetString(2),
+                        FromName: reader.GetString(3),
+                        FromEmail: reader.GetString(4),
+                        Subject: reader.GetString(5),
+                        Snippet: reader.GetString(6),
+                        Date: DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(7)),
+                        IsRead: reader.GetInt64(8) != 0,
+                        IsStarred: reader.GetInt64(9) != 0,
+                        HasListUnsubscribe: reader.GetInt64(10) != 0,
+                        AuthResults: reader.GetString(11),
+                        Labels: DeserializeStrings(reader.GetString(12)),
+                        Attachments: JsonSerializer.Deserialize(reader.GetString(13), DataJsonContext.Default.IReadOnlyListAttachmentRecord) ?? [],
+                        LocalScamScore: (int)reader.GetInt64(14),
+                        BodyTextPrefix: reader.GetString(15),
+                        BodyHtmlPrefix: ReadOptString(reader, 16));
+                    if (!map.TryGetValue(brief.ThreadId, out var list))
+                    {
+                        list = [];
+                        map[brief.ThreadId] = list;
+                    }
+                    list.Add(brief);
+                }
+            }
+
+            return map;
+        }, ct).ConfigureAwait(false);
+    }
+
     public async Task DeleteMessageAsync(string messageId, CancellationToken ct = default)
         => await WriteAsync(async (conn, tx, token) =>
         {
-            string? threadId;
-            using (var findCmd = CreateCmd(conn, tx, "SELECT thread_id FROM messages WHERE id = @id;"))
+            long? rowId = null;
+            string? threadId = null;
+            using (var findCmd = CreateCmd(conn, tx, "SELECT rowid, thread_id FROM messages WHERE id = @id;"))
             {
                 _ = findCmd.Parameters.AddWithValue("@id", messageId);
-                threadId = await findCmd.ExecuteScalarAsync(token).ConfigureAwait(false) as string;
+                using var reader = await findCmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+                if (await reader.ReadAsync(token).ConfigureAwait(false))
+                {
+                    rowId = reader.GetInt64(0);
+                    threadId = reader.GetString(1);
+                }
             }
 
-            using (var ftsCmd = CreateCmd(conn, tx, "DELETE FROM messages_fts WHERE message_id = @id;"))
+            int deletedFts = 0;
+            if (rowId.HasValue)
             {
+                using var ftsCmd = CreateCmd(conn, tx, "DELETE FROM messages_fts WHERE rowid = @rowid AND message_id = @id;");
+                _ = ftsCmd.Parameters.AddWithValue("@rowid", rowId.Value);
                 _ = ftsCmd.Parameters.AddWithValue("@id", messageId);
-                _ = await ftsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                deletedFts = await ftsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            }
+
+            if (deletedFts == 0)
+            {
+                using var fallbackCmd = CreateCmd(conn, tx, "DELETE FROM messages_fts WHERE message_id = @id;");
+                _ = fallbackCmd.Parameters.AddWithValue("@id", messageId);
+                _ = await fallbackCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
             }
 
             using (var delCmd = CreateCmd(conn, tx, "DELETE FROM messages WHERE id = @id;"))
@@ -682,11 +1036,31 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
     public async Task DeleteThreadAsync(string threadId, CancellationToken ct = default)
         => await WriteAsync(async (conn, tx, token) =>
         {
-            using (var ftsCmd = CreateCmd(conn, tx, "DELETE FROM messages_fts WHERE thread_id = @id;"))
+            var rows = new List<(long RowId, string MessageId)>();
+            using (var findCmd = CreateCmd(conn, tx, "SELECT rowid, id FROM messages WHERE thread_id = @id;"))
             {
-                _ = ftsCmd.Parameters.AddWithValue("@id", threadId);
-                _ = await ftsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                _ = findCmd.Parameters.AddWithValue("@id", threadId);
+                using var reader = await findCmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+                while (await reader.ReadAsync(token).ConfigureAwait(false))
+                    rows.Add((reader.GetInt64(0), reader.GetString(1)));
             }
+
+            int deletedFts = 0;
+            foreach (var (rowId, messageId) in rows)
+            {
+                using var ftsCmd = CreateCmd(conn, tx, "DELETE FROM messages_fts WHERE rowid = @rowid AND message_id = @msg_id;");
+                _ = ftsCmd.Parameters.AddWithValue("@rowid", rowId);
+                _ = ftsCmd.Parameters.AddWithValue("@msg_id", messageId);
+                deletedFts += await ftsCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            }
+
+            if (rows.Count == 0 || deletedFts < rows.Count)
+            {
+                using var fallbackCmd = CreateCmd(conn, tx, "DELETE FROM messages_fts WHERE thread_id = @id;");
+                _ = fallbackCmd.Parameters.AddWithValue("@id", threadId);
+                _ = await fallbackCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+            }
+
             using var cmd = CreateCmd(conn, tx, "DELETE FROM threads WHERE id = @id;");
             _ = cmd.Parameters.AddWithValue("@id", threadId);
             _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
