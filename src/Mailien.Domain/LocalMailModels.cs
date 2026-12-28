@@ -214,12 +214,14 @@ public sealed record SyncableStateSnapshot
     public static bool IsSafePreferenceKey(string key) =>
         SafePreferenceKeys.Contains(key);
 
-    public static IReadOnlyDictionary<string, string> FilterSafePreferences(IReadOnlyDictionary<string, string> raw)
+    public static IReadOnlyDictionary<string, string> FilterSafePreferences(IReadOnlyDictionary<string, string>? raw)
     {
         var filtered = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (raw is null)
+            return filtered;
         foreach (var (key, value) in raw)
         {
-            if (SafePreferenceKeys.Contains(key))
+            if (SafePreferenceKeys.Contains(key) && value is not null)
                 filtered[key] = value;
         }
         return filtered;

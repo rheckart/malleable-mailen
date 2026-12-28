@@ -65,7 +65,7 @@ public static class AiProviderDefaults
         AiProviderKind.OpenRouter => "https://openrouter.ai/api/v1",
         AiProviderKind.Anthropic => "https://api.anthropic.com",
         AiProviderKind.Ollama => "http://localhost:11434/v1",
-        AiProviderKind.MailienCloud => "https://mailien.caballus.tech/v1",
+        AiProviderKind.MailienCloud => "https://mailien-api.caballus.tech/v1",
         _ => string.Empty
     };
 

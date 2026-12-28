@@ -28,8 +28,26 @@ public sealed record UiAddAccountRequest(
 public sealed record UiCloudSettings(
     string ServerUrl = UiCloudSettings.DefaultServerUrl)
 {
-    public const string DefaultServerUrl = "https://mailien.caballus.tech";
+    public const string DefaultServerUrl = "https://mailien-api.caballus.tech";
+    const string LegacyWebServerUrl = "https://mailien.caballus.tech";
+
+    public static string NormalizeServerUrl(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return DefaultServerUrl;
+
+        string trimmed = raw.Trim();
+        return string.Equals(trimmed.TrimEnd('/'), LegacyWebServerUrl, StringComparison.OrdinalIgnoreCase)
+            ? DefaultServerUrl
+            : trimmed;
+    }
 }
+
+public sealed record UiCloudAuthStartResult(
+    bool Ok,
+    string? ChallengeId = null,
+    int ExpiresInSec = 0,
+    string? Message = null);
 
 public sealed record UiCloudSyncStatus(
     bool Configured,
@@ -39,7 +57,10 @@ public sealed record UiCloudSyncStatus(
     int SpecRevisionCount,
     string? ActiveSpecName,
     string? Message = null,
-    bool Ok = true);
+    bool Ok = true,
+    bool SignedIn = false,
+    string? AccountEmail = null,
+    bool HasPassphrase = false);
 
 public sealed record UiSecurityMcpSettings(
     bool ScamShieldEnabled = true,

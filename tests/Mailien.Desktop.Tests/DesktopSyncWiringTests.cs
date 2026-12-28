@@ -4,12 +4,14 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Json;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Threading;
 using System.Threading.Tasks;
 using Mailien.AI;
+using Mailien.Crypto;
 using Mailien.Data;
 using Mailien.Domain;
 using Mailien.Domain.Contracts;
@@ -598,5 +600,99 @@ public sealed class DesktopSyncWiringTests
         Assert.Equal("<h1>Hello Jane</h1>", savedMsg!.BodyHtml);
         _ = Assert.Single(savedMsg.Attachments);
         Assert.Empty(await adapter.GetDraftsAsync());
+    }
+
+    [Fact]
+    public async Task LocalDesktopSettingsService_SyncAllAccountsDetailedAsync_RunsConfiguredCloudSyncAndSkipsUnconfigured()
+    {
+        int cloudRequests = 0;
+        long latestSeq = 0;
+        string kdfSaltB64 = string.Empty;
+        object? snapshot = null;
+
+        using var cloudHandler = new StubHttpHandler((req, body) =>
+        {
+            if (req.RequestUri?.AbsolutePath == "/v1/sync")
+            {
+                _ = Interlocked.Increment(ref cloudRequests);
+                if (req.Method == HttpMethod.Get)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = JsonContent.Create(new
+                        {
+                            latest_seq = latestSeq,
+                            key_version = 1,
+                            kdf_salt_b64 = kdfSaltB64,
+                            snapshot,
+                            deltas = Array.Empty<object>()
+                        })
+                    };
+                }
+
+                if (req.Method == HttpMethod.Post)
+                {
+                    using var doc = JsonDocument.Parse(body);
+                    var root = doc.RootElement;
+                    latestSeq++;
+                    kdfSaltB64 = root.GetProperty("kdf_salt_b64").GetString()!;
+                    snapshot = new
+                    {
+                        seq = latestSeq,
+                        schema_version = root.GetProperty("schema_version").GetInt16(),
+                        key_version = root.GetProperty("key_version").GetInt16(),
+                        alg = root.GetProperty("alg").GetString()!,
+                        nonce_b64 = root.GetProperty("nonce_b64").GetString()!,
+                        ciphertext_b64 = root.GetProperty("ciphertext_b64").GetString()!,
+                        updated_at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                    };
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = JsonContent.Create(new { new_seq = latestSeq, needs_compaction = false })
+                    };
+                }
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        await using var store = new LocalDbStore(":memory:");
+        await store.InitializeAsync();
+        await store.SetSettingAsync(DesktopCloudSyncService.KeyServerUrl, "https://sync.test.local");
+        var secrets = new InMemorySecretStore();
+        var workspaceState = new WorkspaceStateService(localStore: store);
+        await workspaceState.LoadPersistedRevisionsAsync();
+
+        var cloudSync = new DesktopCloudSyncService(store, secrets, workspaceState, KdfParams.FastForTests, cloudHandler);
+        var syncEngine = new SyncEngine(store, []);
+        using var chat = new ConfigurableChatClient();
+        var settings = new LocalDesktopSettingsService(store, secrets, chat, syncEngine, cloudSync, workspaceState: workspaceState);
+
+        // Unconfigured cloud sync is skipped cleanly.
+        var skipped = await settings.SyncAllAccountsDetailedAsync();
+        Assert.True(skipped.Ok);
+        Assert.Equal(0, cloudRequests);
+
+        // Once configured in ISecretStore, SyncAllAccountsDetailedAsync runs cloud sync automatically.
+        await secrets.SetAsync(DesktopCloudSyncService.SecretUserId, "11111111-2222-3333-4444-555555555555");
+        await secrets.SetAsync(DesktopCloudSyncService.SecretAuthToken, "bearer-token");
+        await secrets.SetAsync(DesktopCloudSyncService.SecretPassphrase, "vault-pass");
+
+        var synced = await settings.SyncAllAccountsDetailedAsync();
+        Assert.True(synced.Ok, synced.Summary);
+        Assert.Contains("Vault synced (seq 1)", synced.Summary, StringComparison.Ordinal);
+        Assert.True(cloudRequests >= 2);
+    }
+
+    [Fact]
+    public void UiCloudSettings_NormalizeServerUrl_MigratesLegacyWebHostToApiHost()
+    {
+        Assert.Equal("https://mailien-api.caballus.tech", UiCloudSettings.DefaultServerUrl);
+        Assert.Equal("https://mailien-api.caballus.tech", UiCloudSettings.NormalizeServerUrl(null));
+        Assert.Equal("https://mailien-api.caballus.tech", UiCloudSettings.NormalizeServerUrl("   "));
+        Assert.Equal("https://mailien-api.caballus.tech", UiCloudSettings.NormalizeServerUrl("https://mailien.caballus.tech"));
+        Assert.Equal("https://mailien-api.caballus.tech", UiCloudSettings.NormalizeServerUrl("https://mailien.caballus.tech/"));
+        Assert.Equal("https://mailien-api.caballus.tech", UiCloudSettings.NormalizeServerUrl("https://MAILIEN.CABALLUS.TECH/"));
+        Assert.Equal("https://sync.selfhost.example:8443", UiCloudSettings.NormalizeServerUrl("  https://sync.selfhost.example:8443  "));
     }
 }

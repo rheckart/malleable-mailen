@@ -380,8 +380,44 @@ public static class CloudCrypto
 
         return snapshot with
         {
+            ScamTrustedSenders = [.. (snapshot.ScamTrustedSenders ?? []).Select(t => t with { SenderEmail = t.SenderEmail ?? string.Empty })],
+            ScamBlockedEntries = [.. (snapshot.ScamBlockedEntries ?? []).Select(b => b with
+            {
+                Kind = b.Kind ?? string.Empty,
+                Value = b.Value ?? string.Empty,
+                Reason = b.Reason ?? string.Empty,
+                RemoteRuleId = null
+            })],
+            RemoteImageAllowlist = [.. (snapshot.RemoteImageAllowlist ?? []).Select(a => a with
+            {
+                Kind = a.Kind ?? string.Empty,
+                Value = a.Value ?? string.Empty
+            })],
+            ScamUserVerdicts = [.. (snapshot.ScamUserVerdicts ?? []).Select(v => v with
+            {
+                MessageId = v.MessageId ?? string.Empty,
+                ThreadId = v.ThreadId ?? string.Empty,
+                AccountId = v.AccountId ?? string.Empty,
+                UserVerdict = v.UserVerdict ?? string.Empty
+            })],
+            Preferences = SyncableStateSnapshot.FilterSafePreferences(snapshot.Preferences),
+            WorkspaceSpecs = snapshot.WorkspaceSpecs ?? [],
+            InstalledPacks = snapshot.InstalledPacks ?? [],
+            Keymaps = snapshot.Keymaps ?? new Dictionary<string, string>(StringComparer.Ordinal),
+            Annotations = snapshot.Annotations ?? []
+        };
+    }
+
+    public static string ComputeCanonicalContentHash(SyncableStateSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var normalized = snapshot with
+        {
+            ExportedAtMs = 0,
             Preferences = SyncableStateSnapshot.FilterSafePreferences(snapshot.Preferences),
             ScamBlockedEntries = [.. snapshot.ScamBlockedEntries.Select(b => b with { RemoteRuleId = null })]
         };
+        byte[] jsonBytes = JsonSerializer.SerializeToUtf8Bytes(normalized, CryptoJsonContext.Default.SyncableStateSnapshot);
+        return Convert.ToHexStringLower(SHA256.HashData(jsonBytes));
     }
 }

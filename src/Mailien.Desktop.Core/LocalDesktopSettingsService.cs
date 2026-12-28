@@ -335,23 +335,97 @@ public sealed class LocalDesktopSettingsService(
         await this.store.InitializeAsync(ct).ConfigureAwait(false);
         var accounts = await this.store.GetAccountsAsync(ct).ConfigureAwait(false);
         int enabledCount = accounts.Count(a => a.Enabled);
-        if (enabledCount == 0)
-            return new UiSyncSummary(true, 0, 0, "No enabled accounts to sync.");
 
+        bool ok = true;
+        int failedCount = 0;
+        string summary;
+        string? firstError = null;
+
+        if (enabledCount == 0)
+        {
+            summary = "No enabled accounts to sync.";
+        }
+        else
+        {
+            try
+            {
+                await this.syncEngine.SyncAllAccountsAsync(ct).ConfigureAwait(false);
+                string ruleSuffix = await TryRunRulesAfterSyncAsync(accountId: null, ct).ConfigureAwait(false);
+                var updated = await this.store.GetAccountsAsync(ct).ConfigureAwait(false);
+                var failing = updated.Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.LastError)).ToList();
+                ok = failing.Count == 0;
+                failedCount = failing.Count;
+                firstError = failing.FirstOrDefault()?.LastError;
+                summary = failing.Count == 0
+                    ? $"Synced {enabledCount} account(s).{ruleSuffix}"
+                    : $"Synced {enabledCount} account(s) ({failing.Count} with errors).{ruleSuffix}";
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                ok = false;
+                failedCount = enabledCount;
+                firstError = ex.Message;
+                summary = $"Sync failed: {ex.Message}";
+            }
+        }
+
+        if (this.cloudSync is not null && this.launchOptions?.Demo != true)
+        {
+            try
+            {
+                var status = await this.cloudSync.GetStatusAsync(ct).ConfigureAwait(false);
+                if (status.Configured)
+                {
+                    var cloudResult = await this.cloudSync.SyncNowAsync(ct: ct).ConfigureAwait(false);
+                    if (cloudResult.Ok)
+                    {
+                        string cloudNote = $"Vault synced (seq {cloudResult.LastSeq}).";
+                        summary = enabledCount == 0 ? cloudNote : $"{summary} {cloudNote}";
+                    }
+                    else
+                    {
+                        string errMsg = cloudResult.Message ?? "Cloud sync failed.";
+                        await TryLogCloudSyncErrorAsync(errMsg, detail: null, ct).ConfigureAwait(false);
+                        ok = false;
+                        firstError ??= $"Cloud sync: {errMsg}";
+                        string cloudNote = $"Cloud sync error: {errMsg}";
+                        summary = enabledCount == 0 ? cloudNote : $"{summary} {cloudNote}";
+                    }
+                }
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                await TryLogCloudSyncErrorAsync(ex.Message, ex.GetType().Name, ct).ConfigureAwait(false);
+                ok = false;
+                firstError ??= $"Cloud sync: {ex.Message}";
+                string cloudNote = $"Cloud sync error: {ex.Message}";
+                summary = enabledCount == 0 ? cloudNote : $"{summary} {cloudNote}";
+            }
+        }
+
+        return new UiSyncSummary(ok, enabledCount, failedCount, summary, firstError);
+    }
+
+    async Task TryLogCloudSyncErrorAsync(string message, string? detail, CancellationToken ct)
+    {
         try
         {
-            await this.syncEngine.SyncAllAccountsAsync(ct).ConfigureAwait(false);
-            string ruleSuffix = await TryRunRulesAfterSyncAsync(accountId: null, ct).ConfigureAwait(false);
-            var updated = await this.store.GetAccountsAsync(ct).ConfigureAwait(false);
-            var failing = updated.Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.LastError)).ToList();
-            string summary = failing.Count == 0
-                ? $"Synced {enabledCount} account(s).{ruleSuffix}"
-                : $"Synced {enabledCount} account(s) ({failing.Count} with errors).{ruleSuffix}";
-            return new UiSyncSummary(failing.Count == 0, enabledCount, failing.Count, summary, failing.FirstOrDefault()?.LastError);
+            await this.store.AddErrorLogAsync(new ErrorLogEntry(
+                Id: 0,
+                Scope: "cloud_sync",
+                Message: message,
+                Detail: detail,
+                CreatedAt: DateTimeOffset.UtcNow,
+                AccountId: null,
+                Severity: "error"), ct).ConfigureAwait(false);
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+        catch
         {
-            return new UiSyncSummary(false, enabledCount, enabledCount, $"Sync failed: {ex.Message}", ex.Message);
+            // Keep sync summary intact if secondary error logging fails.
         }
     }
 
@@ -603,14 +677,14 @@ public sealed class LocalDesktopSettingsService(
     {
         await this.store.InitializeAsync(ct).ConfigureAwait(false);
         string? url = await this.store.GetSettingAsync(KeyCloudServerUrl, ct).ConfigureAwait(false);
-        return new UiCloudSettings(string.IsNullOrWhiteSpace(url) ? UiCloudSettings.DefaultServerUrl : url);
+        return new UiCloudSettings(UiCloudSettings.NormalizeServerUrl(url));
     }
 
     public async Task SaveCloudSettingsAsync(UiCloudSettings settings, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(settings);
         await this.store.InitializeAsync(ct).ConfigureAwait(false);
-        string url = string.IsNullOrWhiteSpace(settings.ServerUrl) ? UiCloudSettings.DefaultServerUrl : settings.ServerUrl.Trim();
+        string url = UiCloudSettings.NormalizeServerUrl(settings.ServerUrl);
         await this.store.SetSettingAsync(KeyCloudServerUrl, url, ct).ConfigureAwait(false);
     }
 
@@ -618,6 +692,49 @@ public sealed class LocalDesktopSettingsService(
     {
         if (this.cloudSync is not null)
             return await this.cloudSync.GetStatusAsync(ct).ConfigureAwait(false);
+
+        var cloud = await GetCloudSettingsAsync(ct).ConfigureAwait(false);
+        return new UiCloudSyncStatus(false, cloud.ServerUrl, 0, null, 0, null, "Cloud sync service unavailable.", false);
+    }
+
+    public async Task<UiCloudAuthStartResult> StartCloudSignInAsync(
+        string email,
+        string? serverUrl = null,
+        CancellationToken ct = default)
+    {
+        if (this.cloudSync is not null)
+            return await this.cloudSync.StartSignInAsync(email, serverUrl, ct: ct).ConfigureAwait(false);
+
+        return new UiCloudAuthStartResult(false, Message: "Cloud sync service unavailable.");
+    }
+
+    public async Task<UiCloudSyncStatus> VerifyCloudSignInAsync(
+        string challengeId,
+        string code,
+        string? passphrase = null,
+        string? serverUrl = null,
+        CancellationToken ct = default)
+    {
+        if (this.cloudSync is not null)
+            return await this.cloudSync.VerifySignInAsync(challengeId, code, passphrase, serverUrl, ct: ct).ConfigureAwait(false);
+
+        var cloud = await GetCloudSettingsAsync(ct).ConfigureAwait(false);
+        return new UiCloudSyncStatus(false, cloud.ServerUrl, 0, null, 0, null, "Cloud sync service unavailable.", false);
+    }
+
+    public async Task<UiCloudSyncStatus> SignOutCloudAsync(CancellationToken ct = default)
+    {
+        if (this.cloudSync is not null)
+            return await this.cloudSync.SignOutAsync(ct: ct).ConfigureAwait(false);
+
+        var cloud = await GetCloudSettingsAsync(ct).ConfigureAwait(false);
+        return new UiCloudSyncStatus(false, cloud.ServerUrl, 0, null, 0, null, "Cloud sync service unavailable.", false);
+    }
+
+    public async Task<UiCloudSyncStatus> ResetCloudVaultAsync(CancellationToken ct = default)
+    {
+        if (this.cloudSync is not null)
+            return await this.cloudSync.ResetVaultAsync(ct: ct).ConfigureAwait(false);
 
         var cloud = await GetCloudSettingsAsync(ct).ConfigureAwait(false);
         return new UiCloudSyncStatus(false, cloud.ServerUrl, 0, null, 0, null, "Cloud sync service unavailable.", false);

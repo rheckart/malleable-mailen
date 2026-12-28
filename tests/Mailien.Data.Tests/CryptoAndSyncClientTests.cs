@@ -269,6 +269,155 @@ public sealed class CryptoAndSyncClientTests
         Assert.Contains(requests, r => r.Method == HttpMethod.Delete && r.Path == "/v1/sync");
     }
 
+    [Fact]
+    public async Task CloudSyncClient_AdoptsServerKdfSalt_OnPullAndConflict()
+    {
+        byte[] serverSalt = CloudCrypto.GenerateSalt();
+        byte[] wrongLocalSalt = CloudCrypto.GenerateSalt();
+        Assert.False(serverSalt.AsSpan().SequenceEqual(wrongLocalSalt));
+
+        const string passphrase = "shared-device-passphrase";
+        byte[] serverMsk = CloudCrypto.DeriveMasterKey(passphrase, serverSalt, KdfParams.FastForTests);
+        byte[] wrongLocalMsk = CloudCrypto.DeriveMasterKey(passphrase, wrongLocalSalt, KdfParams.FastForTests);
+        var deviceB = Guid.NewGuid();
+        var remoteSnap = SampleSnapshot("dark", T0.AddMinutes(10), packSlug: "label-deck");
+        var (remoteNonce, remoteCt) = CloudCrypto.EncryptSyncPayload(serverMsk, remoteSnap, TestUserId, 2, 1, "snapshot");
+
+        int postCount = 0;
+        using var handler = new StubHttpMessageHandler(req =>
+        {
+            if (req.Method == HttpMethod.Get && req.RequestUri!.AbsolutePath == "/v1/sync")
+            {
+                return Task.FromResult(JsonResponse(HttpStatusCode.OK, new
+                {
+                    latest_seq = 1,
+                    key_version = 1,
+                    kdf_salt_b64 = Convert.ToBase64String(serverSalt),
+                    snapshot = new
+                    {
+                        seq = 1,
+                        schema_version = 2,
+                        key_version = 1,
+                        alg = "xchacha20-poly1305",
+                        nonce_b64 = Convert.ToBase64String(remoteNonce),
+                        ciphertext_b64 = Convert.ToBase64String(remoteCt),
+                        updated_at = T0.AddMinutes(10).ToUnixTimeMilliseconds()
+                    },
+                    deltas = Array.Empty<object>()
+                }));
+            }
+
+            if (req.Method == HttpMethod.Post && req.RequestUri!.AbsolutePath == "/v1/sync")
+            {
+                postCount++;
+                if (postCount == 1)
+                {
+                    return Task.FromResult(JsonResponse(HttpStatusCode.Conflict, new
+                    {
+                        error = new { code = "sync_conflict", message = "behind" },
+                        latest_seq = 1,
+                        key_version = 1,
+                        kdf_salt_b64 = Convert.ToBase64String(serverSalt),
+                        snapshot = new
+                        {
+                            seq = 1,
+                            schema_version = 2,
+                            key_version = 1,
+                            alg = "xchacha20-poly1305",
+                            nonce_b64 = Convert.ToBase64String(remoteNonce),
+                            ciphertext_b64 = Convert.ToBase64String(remoteCt),
+                            updated_at = T0.AddMinutes(10).ToUnixTimeMilliseconds()
+                        },
+                        deltas = Array.Empty<object>()
+                    }));
+                }
+
+                return Task.FromResult(JsonResponse(HttpStatusCode.OK, new { new_seq = 2, needs_compaction = false }));
+            }
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+        });
+
+        using var http = new HttpClient(handler) { BaseAddress = new Uri("https://cloud.example.com") };
+        // Pull adopts server salt.
+        var pullClient = new CloudSyncClient(
+            http,
+            new CloudSyncOptions(
+                TestUserId,
+                deviceB,
+                wrongLocalMsk,
+                wrongLocalSalt,
+                DeriveMasterKeyForSalt: salt => CloudCrypto.DeriveMasterKey(passphrase, salt, KdfParams.FastForTests)));
+        var pulled = await pullClient.PullAsync(sinceSeq: 0, includeSnapshot: true);
+        Assert.True(pulled.Ok, pulled.Error);
+        Assert.Equal("label-deck", Assert.Single(pulled.MergedSnapshot!.InstalledPacks).Slug);
+        Assert.True(pullClient.GetActiveKdfSalt().AsSpan().SequenceEqual(serverSalt));
+        pullClient.ZeroKeys();
+
+        // 409 Conflict also adopts server salt and retries cleanly.
+        var pushClient = new CloudSyncClient(
+            http,
+            new CloudSyncOptions(
+                TestUserId,
+                deviceB,
+                wrongLocalMsk,
+                wrongLocalSalt,
+                DeriveMasterKeyForSalt: salt => CloudCrypto.DeriveMasterKey(passphrase, salt, KdfParams.FastForTests)));
+        var pushed = await pushClient.PushAsync(SampleSnapshot("light", T0, packSlug: "dev-triage"), baseSeq: 0);
+        Assert.True(pushed.Ok, pushed.Error);
+        Assert.Equal(2, pushed.LatestSeq);
+        Assert.True(pushClient.GetActiveKdfSalt().AsSpan().SequenceEqual(serverSalt));
+        Assert.Equal(2, pushed.MergedSnapshot!.InstalledPacks.Count);
+        pushClient.ZeroKeys();
+    }
+
+    [Fact]
+    public void DecryptSyncPayload_ReadsLegacySchemaV1UnixTimestampsAndNullSlices()
+    {
+        byte[] salt = CloudCrypto.GenerateSalt();
+        byte[] msk = CloudCrypto.DeriveMasterKey("legacy-passphrase", salt, KdfParams.FastForTests);
+
+        const string legacyJson = """
+            {
+              "schema_version": 1,
+              "exported_at": 1797553007083,
+              "scam_trusted_senders": [
+                { "sender_email": "alice@example.com", "created_at": 1797553007 }
+              ],
+              "scam_blocked_entries": null,
+              "remote_image_allowlist": [
+                { "kind": "sender", "value": "news@good.org", "created_at": 1797553007083 }
+              ],
+              "scam_user_verdicts": [
+                { "message_id": "m-1", "user_verdict": "safe", "checked_at": 0 }
+              ],
+              "preferences": null
+            }
+            """;
+
+        byte[] utf8 = Encoding.UTF8.GetBytes(legacyJson);
+        var (nonce, ct) = CloudCrypto.EncryptSyncPayloadJson(msk, utf8, TestUserId, 1, 1, "snapshot");
+        var dec = CloudCrypto.DecryptSyncPayload(msk, nonce, ct, TestUserId, 1, 1, "snapshot");
+
+        Assert.Equal(1, dec.SchemaVersion);
+        Assert.Equal(DateTimeOffset.FromUnixTimeSeconds(1797553007), Assert.Single(dec.ScamTrustedSenders).CreatedAt);
+        Assert.Empty(dec.ScamBlockedEntries);
+        Assert.Equal(DateTimeOffset.FromUnixTimeMilliseconds(1797553007083), Assert.Single(dec.RemoteImageAllowlist).CreatedAt);
+        var verdict = Assert.Single(dec.ScamUserVerdicts);
+        Assert.Equal(DateTimeOffset.UnixEpoch, verdict.CheckedAt);
+        Assert.Equal(string.Empty, verdict.ThreadId);
+        Assert.Equal(string.Empty, verdict.AccountId);
+        Assert.Empty(dec.Preferences);
+        Assert.Empty(dec.WorkspaceSpecs);
+        Assert.Empty(dec.InstalledPacks);
+        Assert.Empty(dec.Keymaps);
+        Assert.Empty(dec.Annotations);
+
+        var merged = CloudSyncMerger.Merge(new SyncableStateSnapshot(), dec);
+        _ = Assert.Single(merged.RemoteImageAllowlist);
+        _ = Assert.Single(merged.ScamTrustedSenders);
+    }
+
     static HttpResponseMessage JsonResponse(HttpStatusCode status, object payload) => new(status)
     {
         Content = JsonContent.Create(payload)

@@ -82,6 +82,11 @@ public sealed partial class SettingsDialog : Component
     string? yamlError;
 
     string cloudServerUrl = UiCloudSettings.DefaultServerUrl;
+    string cloudAuthEmail = string.Empty;
+    string cloudChallengeId = string.Empty;
+    string cloudOtpCode = string.Empty;
+    bool showManualCloudFields;
+    bool confirmResetVault;
     string cloudUserId = string.Empty;
     string cloudAuthToken = string.Empty;
     string cloudPassphrase = string.Empty;
@@ -146,6 +151,8 @@ public sealed partial class SettingsDialog : Component
         var cloud = await host.Settings.GetCloudSettingsAsync().ConfigureAwait(false);
         cloudServerUrl = cloud.ServerUrl;
         cloudStatus = await host.Settings.GetCloudSyncStatusAsync().ConfigureAwait(false);
+        if (string.IsNullOrWhiteSpace(cloudAuthEmail))
+            cloudAuthEmail = cloudStatus.AccountEmail ?? (accounts.Count > 0 ? accounts[0].Email : string.Empty);
         var sec = await host.Settings.GetSecurityMcpSettingsAsync().ConfigureAwait(false);
         scamShieldEnabled = sec.ScamShieldEnabled;
         scamAiEscalation = sec.ScamShieldAiEscalationEnabled;
@@ -422,6 +429,18 @@ public sealed partial class SettingsDialog : Component
     {
         var status = cloudStatus;
         bool configured = status?.Configured ?? false;
+        bool signedIn = status?.SignedIn ?? false;
+        bool hasPassphrase = status?.HasPassphrase ?? false;
+        string statusBadgeLabel = configured
+            ? "Ready to sync"
+            : signedIn
+                ? "Passphrase needed"
+                : "Not signed in";
+        var statusBadgeVariant = configured
+            ? BadgeVariant.Default
+            : signedIn
+                ? BadgeVariant.Secondary
+                : BadgeVariant.Outline;
         string lastSyncedLabel = status?.LastSyncedAt.HasValue == true
             ? status.LastSyncedAt.Value.ToLocalTime().ToString("g", CultureInfo.InvariantCulture)
             : "Never";
@@ -433,10 +452,12 @@ public sealed partial class SettingsDialog : Component
         {
             UiHelpers.Box("mln-aw-thread-top",
                 UiHelpers.Label("Vault Sync Status", "mln-aw-thread-sender"),
-                UiHelpers.Chip(configured ? "Configured" : "Not configured", configured ? BadgeVariant.Default : BadgeVariant.Outline)),
-            UiHelpers.Label($"Last sequence: {status?.LastSeq ?? 0} · Last synced: {lastSyncedLabel}", "mln-aw-muted"),
-            UiHelpers.Label($"Persisted spec revisions: {status?.SpecRevisionCount ?? host.State.History.Count} · Active spec: {activeSpecName}", "mln-aw-muted")
+                UiHelpers.Chip(statusBadgeLabel, statusBadgeVariant))
         };
+        if (signedIn && !string.IsNullOrWhiteSpace(status?.AccountEmail))
+            statusNodes.Add(UiHelpers.Label($"Signed in as {status.AccountEmail}", "mln-aw-muted"));
+        statusNodes.Add(UiHelpers.Label($"Last sequence: {status?.LastSeq ?? 0} · Last synced: {lastSyncedLabel}", "mln-aw-muted"));
+        statusNodes.Add(UiHelpers.Label($"Persisted spec revisions: {status?.SpecRevisionCount ?? host.State.History.Count} · Active spec: {activeSpecName}", "mln-aw-muted"));
         if (!string.IsNullOrWhiteSpace(status?.Message))
             statusNodes.Add(UiHelpers.Box(status.Ok ? "mln-aw-ok-box" : "mln-aw-error-box", new UIText(status.Message)));
 
@@ -445,35 +466,113 @@ public sealed partial class SettingsDialog : Component
             UiHelpers.Box("mln-aw-message-card", statusNodes),
             UiHelpers.Field("Cloud Sync Server URL", UiHelpers.Box("mln-aw-row",
                 new Input { Class = "flex-1", Value = cloudServerUrl, ValueChanged = v => cloudServerUrl = v },
-                UiHelpers.Btn("Reset Default", () => { cloudServerUrl = UiCloudSettings.DefaultServerUrl; Invalidate(); }))),
-            UiHelpers.Field("User ID / Email", new Input
+                UiHelpers.Btn("Reset Default", () => { cloudServerUrl = UiCloudSettings.DefaultServerUrl; Invalidate(); }),
+                UiHelpers.Btn("Save URL", () => _ = SaveCloudSettingsAsync(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: busy))),
+            UiHelpers.Label("Account Sign-In", "mln-aw-section-label")
+        };
+
+        if (!signedIn)
+        {
+            nodes.Add(UiHelpers.Field("Account Email", UiHelpers.Box("mln-aw-row",
+                new Input
+                {
+                    Class = "flex-1",
+                    Value = cloudAuthEmail,
+                    ValueChanged = v => cloudAuthEmail = v,
+                    Placeholder = "you@example.com"
+                },
+                UiHelpers.Btn(busy ? "Sending..." : "Send Sign-In Code", () => _ = SendCloudCodeAsync(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: busy))));
+
+            if (!string.IsNullOrWhiteSpace(cloudChallengeId))
+            {
+                nodes.Add(UiHelpers.Field("6-Digit Verification Code", UiHelpers.Box("mln-aw-row",
+                    new Input
+                    {
+                        Class = "flex-1",
+                        Value = cloudOtpCode,
+                        ValueChanged = v => cloudOtpCode = v,
+                        Placeholder = "123456"
+                    },
+                    UiHelpers.Btn(busy ? "Verifying..." : "Verify & Sign In", () => _ = VerifyCloudCodeAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: busy),
+                    UiHelpers.Btn("Cancel", () =>
+                    {
+                        cloudChallengeId = string.Empty;
+                        cloudOtpCode = string.Empty;
+                        Invalidate();
+                    }, ButtonVariant.Ghost, ButtonSize.Sm, disabled: busy))));
+            }
+        }
+        else
+        {
+            nodes.Add(UiHelpers.Box("mln-aw-row",
+                UiHelpers.Label($"Signed in as {status?.AccountEmail ?? "cloud account"}", "mln-aw-muted"),
+                UiHelpers.Btn("Sign Out", () => _ = SignOutCloudAsync(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: busy)));
+        }
+
+        nodes.Add(UiHelpers.Field("E2EE Vault Passphrase (Stored strictly in Secret Store)", new Input
+        {
+            IsSensitive = true,
+            Value = cloudPassphrase,
+            ValueChanged = v => cloudPassphrase = v,
+            Placeholder = hasPassphrase ? "Leave blank to keep stored passphrase" : "Enter vault passphrase..."
+        }));
+        nodes.Add(UiHelpers.Label(
+            "Use the same passphrase on every device — the encryption salt syncs automatically. Once configured, the top-bar Sync button also syncs your vault.",
+            "mln-aw-muted"));
+
+        nodes.Add(UiHelpers.Box("mln-aw-row",
+            UiHelpers.Btn(showManualCloudFields ? "Hide Manual Token" : "Advanced: Manual Token / User ID", () =>
+            {
+                showManualCloudFields = !showManualCloudFields;
+                Invalidate();
+            }, ButtonVariant.Ghost, ButtonSize.Xs)));
+
+        if (showManualCloudFields)
+        {
+            nodes.Add(UiHelpers.Field("User ID (UUID)", new Input
             {
                 Value = cloudUserId,
                 ValueChanged = v => cloudUserId = v,
-                Placeholder = "you@example.com"
-            }),
-            UiHelpers.Field("Auth Token (Stored strictly in Secret Store)", new Input
+                Placeholder = "00000000-0000-0000-0000-000000000000"
+            }));
+            nodes.Add(UiHelpers.Field("Auth Token (Stored strictly in Secret Store)", new Input
             {
                 IsSensitive = true,
                 Value = cloudAuthToken,
                 ValueChanged = v => cloudAuthToken = v,
                 Placeholder = "Optional bearer token (leave blank to keep stored)"
-            }),
-            UiHelpers.Field("E2EE Vault Passphrase (Stored strictly in Secret Store)", new Input
-            {
-                IsSensitive = true,
-                Value = cloudPassphrase,
-                ValueChanged = v => cloudPassphrase = v,
-                Placeholder = configured ? "Leave blank to keep stored passphrase" : "Enter vault passphrase..."
-            }),
-            UiHelpers.Label("Point to Mailien Cloud or your own self-hosted Mailien.Server. Sync blobs stay end-to-end encrypted; credentials are stored only in ISecretStore.", "mln-aw-muted"),
-            UiHelpers.Box("mln-aw-row",
-                UiHelpers.Btn("Save Cloud Settings", () => _ = SaveCloudSettingsAsync(host), ButtonVariant.Outline, ButtonSize.Sm, disabled: busy),
-                UiHelpers.Btn(busy ? "Syncing Vault..." : "Sync Vault Now", () => _ = SyncCloudNowAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: busy))
+            }));
+        }
+
+        var actionButtons = new List<Node>
+        {
+            UiHelpers.Btn(busy ? "Syncing Vault..." : "Sync Vault Now", () => _ = SyncCloudNowAsync(host), ButtonVariant.Default, ButtonSize.Sm, disabled: busy)
         };
+        if (signedIn || configured)
+        {
+            if (!confirmResetVault)
+            {
+                actionButtons.Add(UiHelpers.Btn("Reset Cloud Vault", () =>
+                {
+                    confirmResetVault = true;
+                    Invalidate();
+                }, ButtonVariant.Outline, ButtonSize.Sm, disabled: busy));
+            }
+            else
+            {
+                actionButtons.Add(UiHelpers.Btn("Confirm Reset Cloud Vault", () => _ = ResetCloudVaultAsync(host), ButtonVariant.Destructive, ButtonSize.Sm, disabled: busy));
+                actionButtons.Add(UiHelpers.Btn("Cancel", () =>
+                {
+                    confirmResetVault = false;
+                    Invalidate();
+                }, ButtonVariant.Ghost, ButtonSize.Sm, disabled: busy));
+            }
+        }
+        nodes.Add(UiHelpers.Box("mln-aw-row", actionButtons));
+
         if (!string.IsNullOrWhiteSpace(feedback))
             nodes.Add(UiHelpers.Box("mln-aw-ok-box", new UIText(feedback)));
-        if (!string.IsNullOrWhiteSpace(error))
+        if (!string.IsNullOrWhiteSpace(error) && !string.Equals(error, status?.Message, StringComparison.Ordinal))
             nodes.Add(UiHelpers.Box("mln-aw-error-box", new UIText(error)));
         return UiHelpers.ScrollBox("mln-aw-col mln-aw-dialog-scroll", nodes);
     }
@@ -1361,11 +1460,145 @@ public sealed partial class SettingsDialog : Component
         }
     }
 
+    async Task SendCloudCodeAsync(MailienAwAuiHost host)
+    {
+        busy = true;
+        feedback = null;
+        error = null;
+        confirmResetVault = false;
+        Invalidate();
+        try
+        {
+            await host.Settings.SaveCloudSettingsAsync(new UiCloudSettings(cloudServerUrl)).ConfigureAwait(false);
+            var res = await host.Settings.StartCloudSignInAsync(cloudAuthEmail, cloudServerUrl).ConfigureAwait(false);
+            if (res.Ok && !string.IsNullOrWhiteSpace(res.ChallengeId))
+            {
+                cloudChallengeId = res.ChallengeId;
+                cloudOtpCode = string.Empty;
+                feedback = res.Message ?? "Verification code sent. Check your email.";
+            }
+            else
+            {
+                error = res.Message ?? "Failed to send sign-in code.";
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+            MailienAwAuiHost.PostToUi(Root, Invalidate);
+        }
+    }
+
+    async Task VerifyCloudCodeAsync(MailienAwAuiHost host)
+    {
+        busy = true;
+        feedback = null;
+        error = null;
+        confirmResetVault = false;
+        Invalidate();
+        try
+        {
+            await host.Settings.SaveCloudSettingsAsync(new UiCloudSettings(cloudServerUrl)).ConfigureAwait(false);
+            var status = await host.Settings.VerifyCloudSignInAsync(
+                cloudChallengeId,
+                cloudOtpCode,
+                NullIfBlank(cloudPassphrase),
+                cloudServerUrl).ConfigureAwait(false);
+            cloudStatus = status;
+            if (status.Ok)
+            {
+                cloudChallengeId = string.Empty;
+                cloudOtpCode = string.Empty;
+                if (!string.IsNullOrWhiteSpace(cloudPassphrase))
+                    cloudPassphrase = string.Empty;
+                feedback = status.Message ?? "Signed in to cloud sync.";
+                MailienAwAuiHost.PostToUi(Root, () =>
+                {
+                    host.State.RaiseDataChanged();
+                    host.ShowToast("Cloud sync signed in", feedback, ToastVariant.Success);
+                });
+            }
+            else
+            {
+                error = status.Message ?? "Sign-in verification failed.";
+            }
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+            MailienAwAuiHost.PostToUi(Root, Invalidate);
+        }
+    }
+
+    async Task SignOutCloudAsync(MailienAwAuiHost host)
+    {
+        busy = true;
+        feedback = null;
+        error = null;
+        confirmResetVault = false;
+        Invalidate();
+        try
+        {
+            cloudStatus = await host.Settings.SignOutCloudAsync().ConfigureAwait(false);
+            cloudChallengeId = string.Empty;
+            cloudOtpCode = string.Empty;
+            cloudAuthToken = string.Empty;
+            cloudUserId = string.Empty;
+            cloudPassphrase = string.Empty;
+            feedback = cloudStatus.Message ?? "Signed out of cloud sync.";
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+            MailienAwAuiHost.PostToUi(Root, Invalidate);
+        }
+    }
+
+    async Task ResetCloudVaultAsync(MailienAwAuiHost host)
+    {
+        busy = true;
+        feedback = null;
+        error = null;
+        confirmResetVault = false;
+        Invalidate();
+        try
+        {
+            var status = await host.Settings.ResetCloudVaultAsync().ConfigureAwait(false);
+            cloudStatus = status;
+            if (status.Ok)
+                feedback = status.Message ?? "Cloud vault cleared.";
+            else
+                error = status.Message ?? "Failed to reset cloud vault.";
+        }
+        catch (Exception ex)
+        {
+            error = ex.Message;
+        }
+        finally
+        {
+            busy = false;
+            MailienAwAuiHost.PostToUi(Root, Invalidate);
+        }
+    }
+
     async Task SyncCloudNowAsync(MailienAwAuiHost host)
     {
         busy = true;
         feedback = null;
         error = null;
+        confirmResetVault = false;
         Invalidate();
         try
         {

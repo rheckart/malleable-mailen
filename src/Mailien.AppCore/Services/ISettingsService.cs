@@ -40,6 +40,10 @@ public interface ISettingsService
     Task<UiCloudSettings> GetCloudSettingsAsync(CancellationToken ct = default);
     Task SaveCloudSettingsAsync(UiCloudSettings settings, CancellationToken ct = default);
     Task<UiCloudSyncStatus> GetCloudSyncStatusAsync(CancellationToken ct = default) => Task.FromResult(new UiCloudSyncStatus(false, UiCloudSettings.DefaultServerUrl, 0, null, 0, null));
+    Task<UiCloudAuthStartResult> StartCloudSignInAsync(string email, string? serverUrl = null, CancellationToken ct = default) => Task.FromResult(new UiCloudAuthStartResult(false, Message: "Cloud sign-in unavailable."));
+    Task<UiCloudSyncStatus> VerifyCloudSignInAsync(string challengeId, string code, string? passphrase = null, string? serverUrl = null, CancellationToken ct = default) => Task.FromResult(new UiCloudSyncStatus(false, UiCloudSettings.DefaultServerUrl, 0, null, 0, null, "Cloud sign-in unavailable.", false));
+    Task<UiCloudSyncStatus> SignOutCloudAsync(CancellationToken ct = default) => Task.FromResult(new UiCloudSyncStatus(false, UiCloudSettings.DefaultServerUrl, 0, null, 0, null, "Cloud sign-out unavailable.", false));
+    Task<UiCloudSyncStatus> ResetCloudVaultAsync(CancellationToken ct = default) => Task.FromResult(new UiCloudSyncStatus(false, UiCloudSettings.DefaultServerUrl, 0, null, 0, null, "Cloud vault reset unavailable.", false));
     Task<UiCloudSyncStatus> SyncCloudNowAsync(string? passphrase = null, string? authToken = null, string? userId = null, CancellationToken ct = default) => Task.FromResult(new UiCloudSyncStatus(false, UiCloudSettings.DefaultServerUrl, 0, null, 0, null, "Cloud sync not configured.", false));
 
     Task<UiSecurityMcpSettings> GetSecurityMcpSettingsAsync(CancellationToken ct = default);
@@ -58,6 +62,7 @@ public sealed class InMemorySettingsService(ConfigurableChatClient chatClient) :
     UiCloudSettings cloud = new();
     string? cloudPassphrase;
     string? cloudUserId;
+    string? cloudEmail;
     long cloudLastSeq;
     DateTimeOffset? cloudLastSyncedAt;
     UiSecurityMcpSettings security = new();
@@ -278,7 +283,7 @@ public sealed class InMemorySettingsService(ConfigurableChatClient chatClient) :
     {
         ArgumentNullException.ThrowIfNull(settings);
         lock (gate)
-            cloud = settings with { ServerUrl = string.IsNullOrWhiteSpace(settings.ServerUrl) ? UiCloudSettings.DefaultServerUrl : settings.ServerUrl.Trim() };
+            cloud = settings with { ServerUrl = UiCloudSettings.NormalizeServerUrl(settings.ServerUrl) };
         return Task.CompletedTask;
     }
 
@@ -286,14 +291,94 @@ public sealed class InMemorySettingsService(ConfigurableChatClient chatClient) :
     {
         lock (gate)
         {
-            bool configured = !string.IsNullOrWhiteSpace(cloudPassphrase) && !string.IsNullOrWhiteSpace(cloudUserId);
+            bool hasPassphrase = !string.IsNullOrWhiteSpace(cloudPassphrase);
+            bool signedIn = !string.IsNullOrWhiteSpace(cloudUserId);
+            bool configured = hasPassphrase && signedIn;
             return Task.FromResult(new UiCloudSyncStatus(
                 configured,
                 cloud.ServerUrl,
                 cloudLastSeq,
                 cloudLastSyncedAt,
                 0,
-                null));
+                null,
+                SignedIn: signedIn,
+                AccountEmail: cloudEmail,
+                HasPassphrase: hasPassphrase));
+        }
+    }
+
+    public Task<UiCloudAuthStartResult> StartCloudSignInAsync(string email, string? serverUrl = null, CancellationToken ct = default)
+    {
+        if (string.IsNullOrWhiteSpace(email))
+            return Task.FromResult(new UiCloudAuthStartResult(false, Message: "Email address is required."));
+
+        lock (gate)
+        {
+            if (!string.IsNullOrWhiteSpace(serverUrl))
+                cloud = cloud with { ServerUrl = UiCloudSettings.NormalizeServerUrl(serverUrl) };
+            cloudEmail = email.Trim();
+            return Task.FromResult(new UiCloudAuthStartResult(true, "stub-challenge", 600, $"Verification code sent to {cloudEmail}."));
+        }
+    }
+
+    public Task<UiCloudSyncStatus> VerifyCloudSignInAsync(string challengeId, string code, string? passphrase = null, string? serverUrl = null, CancellationToken ct = default)
+    {
+        lock (gate)
+        {
+            if (!string.IsNullOrWhiteSpace(serverUrl))
+                cloud = cloud with { ServerUrl = UiCloudSettings.NormalizeServerUrl(serverUrl) };
+            if (!string.IsNullOrWhiteSpace(passphrase))
+                cloudPassphrase = passphrase.Trim();
+            cloudUserId = "stub-user";
+            bool hasPassphrase = !string.IsNullOrWhiteSpace(cloudPassphrase);
+            return Task.FromResult(new UiCloudSyncStatus(
+                hasPassphrase,
+                cloud.ServerUrl,
+                cloudLastSeq,
+                cloudLastSyncedAt,
+                0,
+                null,
+                "Signed in.",
+                true,
+                SignedIn: true,
+                AccountEmail: cloudEmail,
+                HasPassphrase: hasPassphrase));
+        }
+    }
+
+    public Task<UiCloudSyncStatus> SignOutCloudAsync(CancellationToken ct = default)
+    {
+        lock (gate)
+        {
+            cloudPassphrase = null;
+            cloudUserId = null;
+            cloudEmail = null;
+            cloudLastSeq = 0;
+            cloudLastSyncedAt = null;
+            return Task.FromResult(new UiCloudSyncStatus(false, cloud.ServerUrl, 0, null, 0, null, "Signed out.", true));
+        }
+    }
+
+    public Task<UiCloudSyncStatus> ResetCloudVaultAsync(CancellationToken ct = default)
+    {
+        lock (gate)
+        {
+            cloudLastSeq = 0;
+            cloudLastSyncedAt = null;
+            bool hasPassphrase = !string.IsNullOrWhiteSpace(cloudPassphrase);
+            bool signedIn = !string.IsNullOrWhiteSpace(cloudUserId);
+            return Task.FromResult(new UiCloudSyncStatus(
+                hasPassphrase && signedIn,
+                cloud.ServerUrl,
+                0,
+                null,
+                0,
+                null,
+                "Cloud vault reset.",
+                true,
+                SignedIn: signedIn,
+                AccountEmail: cloudEmail,
+                HasPassphrase: hasPassphrase));
         }
     }
 
@@ -310,7 +395,9 @@ public sealed class InMemorySettingsService(ConfigurableChatClient chatClient) :
             if (!string.IsNullOrWhiteSpace(userId))
                 cloudUserId = userId.Trim();
 
-            bool configured = !string.IsNullOrWhiteSpace(cloudPassphrase) && !string.IsNullOrWhiteSpace(cloudUserId);
+            bool hasPassphrase = !string.IsNullOrWhiteSpace(cloudPassphrase);
+            bool signedIn = !string.IsNullOrWhiteSpace(cloudUserId);
+            bool configured = hasPassphrase && signedIn;
             if (!configured)
             {
                 return Task.FromResult(new UiCloudSyncStatus(
@@ -321,7 +408,10 @@ public sealed class InMemorySettingsService(ConfigurableChatClient chatClient) :
                     0,
                     null,
                     "Cloud sync requires both a user ID and passphrase.",
-                    false));
+                    false,
+                    SignedIn: signedIn,
+                    AccountEmail: cloudEmail,
+                    HasPassphrase: hasPassphrase));
             }
 
             cloudLastSeq++;
@@ -334,7 +424,10 @@ public sealed class InMemorySettingsService(ConfigurableChatClient chatClient) :
                 0,
                 null,
                 $"Synced (seq {cloudLastSeq}).",
-                true));
+                true,
+                SignedIn: true,
+                AccountEmail: cloudEmail,
+                HasPassphrase: true));
         }
     }
 

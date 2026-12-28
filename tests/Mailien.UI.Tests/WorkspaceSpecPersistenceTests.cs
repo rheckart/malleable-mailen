@@ -353,14 +353,10 @@ public sealed class WorkspaceSpecPersistenceTests
             var statusA = await syncA.SyncNowAsync(passphrase, authToken, userId, httpA);
             Assert.True(statusA.Ok, statusA.Message);
 
-            // Device B starts with an empty packs directory and receives both custom packs + overlay state.
-            string? saltB64 = await secretsA.GetAsync(DesktopCloudSyncService.SecretKdfSalt);
-            Assert.False(string.IsNullOrWhiteSpace(saltB64));
-
+            // Device B starts with an empty packs directory and NO pre-shared KDF salt; it adopts salt from the server.
             await using var storeB = new LocalDbStore(":memory:");
             await storeB.SetSettingAsync(DesktopCloudSyncService.KeyServerUrl, serverUrl);
             var secretsB = new InMemorySecretStore();
-            await secretsB.SetAsync(DesktopCloudSyncService.SecretKdfSalt, saltB64!);
             var catalogB = new StarterPackCatalog(packsDirB);
             var stateB = new WorkspaceStateService(catalogB, storeB);
             var syncB = new DesktopCloudSyncService(storeB, secretsB, stateB, KdfParams.FastForTests);
@@ -397,6 +393,75 @@ public sealed class WorkspaceSpecPersistenceTests
             if (Directory.Exists(rootDir))
                 Directory.Delete(rootDir, recursive: true);
         }
+    }
+
+    [Fact]
+    public async Task DesktopCloudSyncService_OtpSignIn_AutoRefresh_NoOpSkip_AndVaultReset()
+    {
+        const string email = "maya@example.com";
+        const string passphrase = "otp-vault-passphrase-test";
+        const string serverUrl = "https://sync.test.local";
+
+        var server = new MockCloudSyncServer { RequireValidAccessToken = true };
+
+        await using var store = new LocalDbStore(":memory:");
+        await store.SetSettingAsync(DesktopCloudSyncService.KeyServerUrl, serverUrl);
+        var secrets = new InMemorySecretStore();
+        var state = new WorkspaceStateService(localStore: store);
+        await state.LoadPersistedRevisionsAsync();
+
+        var sync = new DesktopCloudSyncService(store, secrets, state, KdfParams.FastForTests);
+        using var http = new HttpClient(server) { BaseAddress = new Uri(serverUrl) };
+
+        // 1. OTP sign-in stores canonical user UUID and refresh token in ISecretStore only.
+        var startRes = await sync.StartSignInAsync(email, serverUrl, http);
+        Assert.True(startRes.Ok, startRes.Message);
+        Assert.False(string.IsNullOrWhiteSpace(startRes.ChallengeId));
+
+        var verifyStatus = await sync.VerifySignInAsync(startRes.ChallengeId!, server.LastOtpCode!, passphrase, serverUrl, http);
+        Assert.True(verifyStatus.Ok, verifyStatus.Message);
+        Assert.True(verifyStatus.SignedIn);
+        Assert.True(verifyStatus.Configured);
+        Assert.True(verifyStatus.HasPassphrase);
+        Assert.Equal(email, verifyStatus.AccountEmail);
+        Assert.Equal(1, verifyStatus.LastSeq);
+        Assert.Equal(1, server.SyncPostCount);
+
+        string? storedUserId = await secrets.GetAsync(DesktopCloudSyncService.SecretUserId);
+        string? storedRefresh = await secrets.GetAsync(DesktopCloudSyncService.SecretRefreshToken);
+        Assert.Equal(server.IssuedUserId, storedUserId);
+        Assert.False(string.IsNullOrWhiteSpace(storedRefresh));
+        AssertNoSecretsInSettings(await store.GetAllSettingsAsync(), passphrase, storedRefresh!, storedUserId!);
+
+        // 2. Unchanged second sync skips redundant POST /v1/sync.
+        var noopStatus = await sync.SyncNowAsync(httpClientOverride: http);
+        Assert.True(noopStatus.Ok, noopStatus.Message);
+        Assert.Equal(1, server.SyncPostCount);
+
+        // 3. Expired access token triggers automatic 401 refresh with rotated refresh token.
+        server.ExpireCurrentAccessToken();
+        var custom = WorkspaceSpecCodec.DeserializeYaml(state.ActiveSpecYaml);
+        custom.Metadata.Name = "Refreshed Spec";
+        Assert.True(state.ApplySpec(custom, "Edit after token expiry").IsValid);
+        await state.FlushPersistenceAsync();
+
+        var refreshedStatus = await sync.SyncNowAsync(httpClientOverride: http);
+        Assert.True(refreshedStatus.Ok, refreshedStatus.Message);
+        Assert.Equal(1, server.RefreshCount);
+        Assert.Equal(2, server.SyncPostCount);
+        string? rotatedRefresh = await secrets.GetAsync(DesktopCloudSyncService.SecretRefreshToken);
+        Assert.NotEqual(storedRefresh, rotatedRefresh);
+
+        // 4. ResetVault deletes server vault and allows a fresh passphrase.
+        var resetStatus = await sync.ResetVaultAsync(http);
+        Assert.True(resetStatus.Ok, resetStatus.Message);
+        Assert.Equal(0, resetStatus.LastSeq);
+        Assert.Equal(1, server.SyncDeleteCount);
+        Assert.Null(await secrets.GetAsync(DesktopCloudSyncService.SecretKdfSalt));
+
+        var newPassStatus = await sync.SyncNowAsync(passphrase: "brand-new-passphrase", httpClientOverride: http);
+        Assert.True(newPassStatus.Ok, newPassStatus.Message);
+        Assert.True(newPassStatus.LastSeq >= 1);
     }
 
     static void AssertNoSecretsInSettings(
@@ -437,8 +502,23 @@ public sealed class WorkspaceSpecPersistenceTests
         string kdfSaltB64 = string.Empty;
         object? snapshot;
         readonly List<(long Seq, object Dto)> deltas = [];
+        int tokenCounter;
+        string? activeAccessToken;
+        string? activeRefreshToken;
 
+        public bool RequireValidAccessToken { get; init; }
+        public string IssuedUserId { get; } = "99999999-8888-7777-6666-555555555555";
+        public string? LastOtpCode { get; private set; }
         public string? LastAuthorizationHeader { get; private set; }
+        public int SyncPostCount { get; private set; }
+        public int RefreshCount { get; private set; }
+        public int SyncDeleteCount { get; private set; }
+
+        public void ExpireCurrentAccessToken()
+        {
+            lock (gate)
+                activeAccessToken = "expired-token";
+        }
 
         public string DumpRawPayloads()
         {
@@ -451,8 +531,104 @@ public sealed class WorkspaceSpecPersistenceTests
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
         {
             LastAuthorizationHeader = request.Headers.Authorization?.ToString();
+            string path = request.RequestUri!.AbsolutePath;
 
-            if (request.Method == HttpMethod.Get && request.RequestUri!.AbsolutePath == "/v1/sync")
+            if (request.Method == HttpMethod.Post && path == "/v1/auth/start")
+            {
+                lock (gate)
+                {
+                    LastOtpCode = "123456";
+                    return new HttpResponseMessage(HttpStatusCode.Accepted)
+                    {
+                        Content = JsonContent.Create(new { challenge_id = "chal-1", expires_in_sec = 600 })
+                    };
+                }
+            }
+
+            if (request.Method == HttpMethod.Post && path == "/v1/auth/verify")
+            {
+                string raw = await request.Content!.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(raw);
+                string code = doc.RootElement.GetProperty("code").GetString()!;
+                lock (gate)
+                {
+                    if (!string.Equals(code, LastOtpCode, StringComparison.Ordinal))
+                        return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+
+                    tokenCounter++;
+                    activeAccessToken = $"acc-{tokenCounter}";
+                    activeRefreshToken = $"mlr_ref_{tokenCounter}";
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = JsonContent.Create(new
+                        {
+                            access_token = activeAccessToken,
+                            expires_in_sec = 900,
+                            refresh_token = activeRefreshToken,
+                            user = new { id = IssuedUserId, email = "maya@example.com", plan = "pro", status = "active" }
+                        })
+                    };
+                }
+            }
+
+            if (request.Method == HttpMethod.Post && path == "/v1/auth/refresh")
+            {
+                string raw = await request.Content!.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+                using var doc = JsonDocument.Parse(raw);
+                string refTok = doc.RootElement.GetProperty("refresh_token").GetString()!;
+                lock (gate)
+                {
+                    if (!string.Equals(refTok, activeRefreshToken, StringComparison.Ordinal))
+                        return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+
+                    RefreshCount++;
+                    tokenCounter++;
+                    activeAccessToken = $"acc-{tokenCounter}";
+                    activeRefreshToken = $"mlr_ref_{tokenCounter}";
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = JsonContent.Create(new
+                        {
+                            access_token = activeAccessToken,
+                            expires_in_sec = 900,
+                            refresh_token = activeRefreshToken,
+                            user = new { id = IssuedUserId, email = "maya@example.com", plan = "pro", status = "active" }
+                        })
+                    };
+                }
+            }
+
+            if (request.Method == HttpMethod.Post && path == "/v1/auth/logout")
+                return new HttpResponseMessage(HttpStatusCode.NoContent);
+
+            if (RequireValidAccessToken && path == "/v1/sync")
+            {
+                lock (gate)
+                {
+                    if (request.Headers.Authorization?.Parameter != activeAccessToken || activeAccessToken == "expired-token")
+                    {
+                        return new HttpResponseMessage(HttpStatusCode.Unauthorized)
+                        {
+                            Content = JsonContent.Create(new { error = new { code = "unauthorized", message = "Invalid or expired access token." } })
+                        };
+                    }
+                }
+            }
+
+            if (request.Method == HttpMethod.Delete && path == "/v1/sync")
+            {
+                lock (gate)
+                {
+                    SyncDeleteCount++;
+                    latestSeq = 0;
+                    kdfSaltB64 = string.Empty;
+                    snapshot = null;
+                    deltas.Clear();
+                    return new HttpResponseMessage(HttpStatusCode.NoContent);
+                }
+            }
+
+            if (request.Method == HttpMethod.Get && path == "/v1/sync")
             {
                 string query = request.RequestUri.Query;
                 long sinceSeq = ParseQueryLong(query, "since_seq");
@@ -479,7 +655,7 @@ public sealed class WorkspaceSpecPersistenceTests
                 }
             }
 
-            if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath == "/v1/sync")
+            if (request.Method == HttpMethod.Post && path == "/v1/sync")
             {
                 string raw = await request.Content!.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
                 using var doc = JsonDocument.Parse(raw);
@@ -514,6 +690,7 @@ public sealed class WorkspaceSpecPersistenceTests
                         };
                     }
 
+                    SyncPostCount++;
                     latestSeq++;
                     this.keyVersion = keyVersion;
                     kdfSaltB64 = saltB64;

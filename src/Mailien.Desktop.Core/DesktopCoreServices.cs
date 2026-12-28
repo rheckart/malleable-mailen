@@ -327,7 +327,9 @@ public static partial class DesktopCoreServices
         services.TryAddSingleton(_ => new LocalDbStore(ResolveDatabasePath(options)));
         services.TryAddSingleton<ILocalStore>(sp => sp.GetRequiredService<LocalDbStore>());
         services.TryAddSingleton<IQueryEngine>(sp => new ReactiveQueryService(sp.GetRequiredService<LocalDbStore>()));
-        services.TryAddSingleton<ISecretStore>(_ => new LinuxSecretServiceStore(new InMemorySecretStore()));
+        services.TryAddSingleton<ISecretStore>(_ => options.Demo
+            ? new InMemorySecretStore()
+            : new LinuxSecretServiceStore(new InMemorySecretStore()));
         services.TryAddSingleton<ConfigurableChatClient>();
         services.TryAddSingleton<IChatClient>(sp => sp.GetRequiredService<ConfigurableChatClient>());
         services.TryAddSingleton<GeminiDecisionsKeyProvider>();
