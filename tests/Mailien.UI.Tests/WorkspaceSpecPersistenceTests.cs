@@ -282,6 +282,123 @@ public sealed class WorkspaceSpecPersistenceTests
         Assert.False(string.IsNullOrWhiteSpace(statusC.Message));
     }
 
+    [Fact]
+    public async Task DesktopCloudSyncService_SyncsCustomPacksBackfillAndDeletionsBetweenDevices()
+    {
+        const string passphrase = "correct-horse-battery-staple-pack-sync";
+        const string authToken = "jwt-bearer-pack-sync-token";
+        const string userId = "22222222-3333-4444-5555-666666666666";
+        const string serverUrl = "https://sync.test.local";
+
+        string rootDir = Path.Combine(Path.GetTempPath(), $"mailien-pack-sync-{Guid.NewGuid():N}");
+        string packsDirA = Path.Combine(rootDir, "device-a");
+        string packsDirB = Path.Combine(rootDir, "device-b");
+        _ = Directory.CreateDirectory(packsDirA);
+        _ = Directory.CreateDirectory(packsDirB);
+
+        try
+        {
+            const string tweetDeckYaml = """
+                specVersion: 1
+                metadata:
+                  name: TweetDeck Labels
+                  slug: tweetdeck-labels
+                  description: Per-label swimlanes
+                  version: 1.0.0
+                  tags:
+                    - custom
+                    - tweetdeck
+                perspectives:
+                  - id: deck
+                    title: Label Deck
+                    layout:
+                      component: KanbanBoard
+                      props:
+                        title: Label Deck
+                        source: labels
+                rules:
+                  - id: keep-inbox
+                    name: Keep inbox visible
+                    on: message.received
+                    script: |
+                      false
+                    then:
+                      - type: mark_read
+                """;
+            // Simulate a pre-existing custom pack written to disk before SQLite sync backfill existed.
+            await File.WriteAllTextAsync(Path.Combine(packsDirA, "tweetdeck-labels.mailien.yaml"), tweetDeckYaml);
+
+            var server = new MockCloudSyncServer();
+            await using var storeA = new LocalDbStore(":memory:");
+            await storeA.SetSettingAsync(DesktopCloudSyncService.KeyServerUrl, serverUrl);
+            var secretsA = new InMemorySecretStore();
+            var catalogA = new StarterPackCatalog(packsDirA);
+            var stateA = new WorkspaceStateService(catalogA, storeA);
+            await stateA.LoadPersistedRevisionsAsync();
+
+            // Save a second custom pack through the UI service and enable tweetdeck overlay.
+            var (savedOk, savedErr, savedPack) = stateA.SaveCurrentWorkspaceAsPack(
+                "Focus Inbox",
+                slug: "focus-inbox",
+                description: "Focused layout",
+                includeOverlayRules: false,
+                activateAfterSave: false);
+            Assert.True(savedOk, savedErr);
+            Assert.NotNull(savedPack);
+            Assert.True(stateA.SetOverlayPackEnabled("tweetdeck-labels", true));
+            await stateA.FlushPersistenceAsync();
+
+            var syncA = new DesktopCloudSyncService(storeA, secretsA, stateA, KdfParams.FastForTests);
+            using var httpA = new HttpClient(server) { BaseAddress = new Uri(serverUrl) };
+            var statusA = await syncA.SyncNowAsync(passphrase, authToken, userId, httpA);
+            Assert.True(statusA.Ok, statusA.Message);
+
+            // Device B starts with an empty packs directory and receives both custom packs + overlay state.
+            string? saltB64 = await secretsA.GetAsync(DesktopCloudSyncService.SecretKdfSalt);
+            Assert.False(string.IsNullOrWhiteSpace(saltB64));
+
+            await using var storeB = new LocalDbStore(":memory:");
+            await storeB.SetSettingAsync(DesktopCloudSyncService.KeyServerUrl, serverUrl);
+            var secretsB = new InMemorySecretStore();
+            await secretsB.SetAsync(DesktopCloudSyncService.SecretKdfSalt, saltB64!);
+            var catalogB = new StarterPackCatalog(packsDirB);
+            var stateB = new WorkspaceStateService(catalogB, storeB);
+            var syncB = new DesktopCloudSyncService(storeB, secretsB, stateB, KdfParams.FastForTests);
+            using var httpB = new HttpClient(server) { BaseAddress = new Uri(serverUrl) };
+            var statusB = await syncB.SyncNowAsync(passphrase, authToken, userId, httpB);
+            Assert.True(statusB.Ok, statusB.Message);
+
+            Assert.True(catalogB.TryGet("tweetdeck-labels", out var syncedDeck));
+            Assert.NotNull(syncedDeck);
+            Assert.True(syncedDeck!.IsCustom);
+            Assert.True(File.Exists(Path.Combine(packsDirB, "tweetdeck-labels.mailien.yaml")));
+            Assert.True(stateB.IsOverlayPackEnabled("tweetdeck-labels"));
+
+            Assert.True(catalogB.TryGet("focus-inbox", out var syncedFocus));
+            Assert.NotNull(syncedFocus);
+            Assert.True(syncedFocus!.IsCustom);
+            Assert.True(File.Exists(Path.Combine(packsDirB, "focus-inbox.mailien.yaml")));
+
+            // Device A deletes tweetdeck-labels; tombstone removes it from Device B on next sync.
+            Assert.True(stateA.DeleteCustomPack("tweetdeck-labels"));
+            await stateA.FlushPersistenceAsync();
+            var statusA2 = await syncA.SyncNowAsync(passphrase, authToken, userId, httpA);
+            Assert.True(statusA2.Ok, statusA2.Message);
+
+            var statusB2 = await syncB.SyncNowAsync(passphrase, authToken, userId, httpB);
+            Assert.True(statusB2.Ok, statusB2.Message);
+            Assert.False(catalogB.TryGet("tweetdeck-labels", out _));
+            Assert.False(File.Exists(Path.Combine(packsDirB, "tweetdeck-labels.mailien.yaml")));
+            Assert.False(stateB.IsOverlayPackEnabled("tweetdeck-labels"));
+            Assert.True(catalogB.TryGet("focus-inbox", out _));
+        }
+        finally
+        {
+            if (Directory.Exists(rootDir))
+                Directory.Delete(rootDir, recursive: true);
+        }
+    }
+
     static void AssertNoSecretsInSettings(
         IReadOnlyDictionary<string, string> settings,
         string passphrase,

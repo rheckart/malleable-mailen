@@ -150,6 +150,7 @@ public sealed class DesktopCloudSyncService(
             if (latestSeq > lastSeq)
                 await this.store.SetSettingAsync(KeyLastSeq, latestSeq.ToString(CultureInfo.InvariantCulture), ct).ConfigureAwait(false);
 
+            await this.workspaceState.EnsureLocalCustomPacksPersistedAsync(ct).ConfigureAwait(false);
             var localSnapshot = await this.store.ExportSyncableStateAsync(ct: ct).ConfigureAwait(false);
             var push = await client.PushAsync(localSnapshot, baseSeq: latestSeq, ct: ct).ConfigureAwait(false);
             if (!push.Ok)

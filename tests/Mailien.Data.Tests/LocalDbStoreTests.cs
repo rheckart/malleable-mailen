@@ -389,6 +389,58 @@ public sealed class LocalDbStoreTests
     }
 
     [Fact]
+    public async Task SyncMerge_InstalledPacks_PreservesCustomYamlAndPropagatesTombstone()
+    {
+        await using var store = new LocalDbStore();
+        const string customYaml = "specVersion: 1\nmetadata:\n  name: TweetDeck\n  slug: tweetdeck-labels\n";
+
+        // Initial custom pack with YAML.
+        await store.MergeSyncableStateAsync(new SyncableStateSnapshot
+        {
+            SchemaVersion = SyncableStateSnapshot.SchemaVersionV2,
+            ExportedAtMs = T0.ToUnixTimeMilliseconds(),
+            InstalledPacks = [new SyncedPackRef("tweetdeck-labels", "1.0.0", "sha1", true, T0, customYaml, IsCustom: true, Deleted: false)]
+        });
+
+        // Newer non-deleted toggle omitting SpecYaml must NOT wipe existing SpecYaml or IsCustom.
+        await store.MergeSyncableStateAsync(new SyncableStateSnapshot
+        {
+            SchemaVersion = SyncableStateSnapshot.SchemaVersionV2,
+            ExportedAtMs = T0.AddMinutes(2).ToUnixTimeMilliseconds(),
+            InstalledPacks = [new SyncedPackRef("tweetdeck-labels", "1.0.0", "sha1", false, T0.AddMinutes(2))]
+        });
+
+        var afterToggle = Assert.Single(await store.GetInstalledPacksAsync());
+        Assert.False(afterToggle.Enabled);
+        Assert.True(afterToggle.IsCustom);
+        Assert.False(afterToggle.Deleted);
+        Assert.Equal(customYaml, afterToggle.SpecYaml);
+
+        // Newer tombstone clears Enabled and SpecYaml.
+        await store.MergeSyncableStateAsync(new SyncableStateSnapshot
+        {
+            SchemaVersion = SyncableStateSnapshot.SchemaVersionV2,
+            ExportedAtMs = T0.AddMinutes(5).ToUnixTimeMilliseconds(),
+            InstalledPacks = [new SyncedPackRef("tweetdeck-labels", "1.0.0", "sha1", false, T0.AddMinutes(5), SpecYaml: null, IsCustom: true, Deleted: true)]
+        });
+
+        // Older non-deleted update must not resurrect a deleted pack.
+        await store.MergeSyncableStateAsync(new SyncableStateSnapshot
+        {
+            SchemaVersion = SyncableStateSnapshot.SchemaVersionV2,
+            ExportedAtMs = T0.AddMinutes(1).ToUnixTimeMilliseconds(),
+            InstalledPacks = [new SyncedPackRef("tweetdeck-labels", "1.0.0", "sha1", true, T0.AddMinutes(1), customYaml, IsCustom: true, Deleted: false)]
+        });
+
+        var exported = await store.ExportSyncableStateAsync();
+        var tomb = Assert.Single(exported.InstalledPacks);
+        Assert.True(tomb.Deleted);
+        Assert.False(tomb.Enabled);
+        Assert.True(tomb.IsCustom);
+        Assert.Null(tomb.SpecYaml);
+    }
+
+    [Fact]
     public async Task UpdateMessagesMetadataAsync_UpdatesRollupWithoutCorruptingBodyOrFts()
     {
         await using var store = new LocalDbStore(":memory:");

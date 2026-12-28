@@ -2174,7 +2174,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
     public async Task<IReadOnlyList<SyncedPackRef>> GetInstalledPacksAsync(CancellationToken ct = default)
         => await ReadAsync(async (conn, token) =>
         {
-            const string sql = "SELECT slug, version, sha256, enabled, updated_at FROM installed_packs ORDER BY slug ASC;";
+            const string sql = "SELECT slug, version, sha256, enabled, updated_at, spec_yaml, is_custom, deleted FROM installed_packs ORDER BY slug ASC;";
             using var cmd = CreateCmd(conn, null, sql);
             using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
             var list = new List<SyncedPackRef>();
@@ -2185,32 +2185,52 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     reader.GetString(1),
                     reader.GetString(2),
                     reader.GetInt64(3) != 0,
-                    DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(4))));
+                    DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(4)),
+                    reader.IsDBNull(5) ? null : reader.GetString(5),
+                    reader.GetInt64(6) != 0,
+                    reader.GetInt64(7) != 0));
             }
             return (IReadOnlyList<SyncedPackRef>)list;
         }, ct).ConfigureAwait(false);
+
+    const string UpsertInstalledPackSql = """
+        INSERT INTO installed_packs(slug, version, sha256, enabled, updated_at, spec_yaml, is_custom, deleted)
+        VALUES (@slug, @version, @sha256, CASE WHEN @deleted != 0 THEN 0 ELSE @enabled END, @updated_at, CASE WHEN @deleted != 0 THEN NULL ELSE @spec_yaml END, @is_custom, @deleted)
+        ON CONFLICT(slug) DO UPDATE SET
+            version = CASE WHEN excluded.updated_at >= installed_packs.updated_at THEN excluded.version ELSE installed_packs.version END,
+            sha256 = CASE WHEN excluded.updated_at >= installed_packs.updated_at THEN excluded.sha256 ELSE installed_packs.sha256 END,
+            enabled = CASE
+                WHEN excluded.updated_at >= installed_packs.updated_at AND excluded.deleted != 0 THEN 0
+                WHEN excluded.updated_at >= installed_packs.updated_at THEN excluded.enabled
+                ELSE installed_packs.enabled
+            END,
+            updated_at = MAX(installed_packs.updated_at, excluded.updated_at),
+            spec_yaml = CASE
+                WHEN excluded.updated_at >= installed_packs.updated_at AND excluded.deleted != 0 THEN NULL
+                WHEN excluded.updated_at >= installed_packs.updated_at AND excluded.spec_yaml IS NOT NULL AND excluded.spec_yaml != '' THEN excluded.spec_yaml
+                WHEN installed_packs.deleted = 0 AND (installed_packs.spec_yaml IS NULL OR installed_packs.spec_yaml = '') AND excluded.spec_yaml IS NOT NULL AND excluded.spec_yaml != '' THEN excluded.spec_yaml
+                ELSE installed_packs.spec_yaml
+            END,
+            is_custom = CASE WHEN installed_packs.is_custom != 0 OR excluded.is_custom != 0 THEN 1 ELSE 0 END,
+            deleted = CASE WHEN excluded.updated_at >= installed_packs.updated_at THEN excluded.deleted ELSE installed_packs.deleted END
+        WHERE excluded.updated_at >= installed_packs.updated_at
+           OR (installed_packs.deleted = 0 AND (installed_packs.spec_yaml IS NULL OR installed_packs.spec_yaml = '') AND excluded.spec_yaml IS NOT NULL AND excluded.spec_yaml != '');
+        """;
 
     public async Task UpsertInstalledPackAsync(SyncedPackRef pack, CancellationToken ct = default)
     {
         ArgumentNullException.ThrowIfNull(pack);
         await WriteAsync(async (conn, tx, token) =>
         {
-            const string sql = """
-                INSERT INTO installed_packs(slug, version, sha256, enabled, updated_at)
-                VALUES (@slug, @version, @sha256, @enabled, @updated_at)
-                ON CONFLICT(slug) DO UPDATE SET
-                    version = excluded.version,
-                    sha256 = excluded.sha256,
-                    enabled = excluded.enabled,
-                    updated_at = excluded.updated_at
-                WHERE excluded.updated_at >= installed_packs.updated_at;
-                """;
-            using var cmd = CreateCmd(conn, tx, sql);
+            using var cmd = CreateCmd(conn, tx, UpsertInstalledPackSql);
             _ = cmd.Parameters.AddWithValue("@slug", pack.Slug);
             _ = cmd.Parameters.AddWithValue("@version", pack.Version);
             _ = cmd.Parameters.AddWithValue("@sha256", pack.Sha256);
-            _ = cmd.Parameters.AddWithValue("@enabled", pack.Enabled ? 1 : 0);
-            _ = cmd.Parameters.AddWithValue("@updated_at", pack.UpdatedAt.ToUnixTimeMilliseconds());
+            _ = cmd.Parameters.AddWithValue("@enabled", pack.Enabled && !pack.Deleted ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@updated_at", Math.Max(0L, pack.UpdatedAt.ToUnixTimeMilliseconds()));
+            _ = cmd.Parameters.AddWithValue("@spec_yaml", pack.Deleted || string.IsNullOrWhiteSpace(pack.SpecYaml) ? DBNull.Value : pack.SpecYaml);
+            _ = cmd.Parameters.AddWithValue("@is_custom", pack.IsCustom ? 1 : 0);
+            _ = cmd.Parameters.AddWithValue("@deleted", pack.Deleted ? 1 : 0);
             _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
         }, ct).ConfigureAwait(false);
     }
@@ -2426,7 +2446,7 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
             // 7. v2 Installed packs
             var packs = new List<SyncedPackRef>();
             using (var cmd = CreateCmd(conn, null, """
-                SELECT slug, version, sha256, enabled, updated_at FROM installed_packs
+                SELECT slug, version, sha256, enabled, updated_at, spec_yaml, is_custom, deleted FROM installed_packs
                 WHERE updated_at >= @since ORDER BY slug ASC;
                 """))
             {
@@ -2439,7 +2459,10 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                         reader.GetString(1),
                         reader.GetString(2),
                         reader.GetInt64(3) != 0,
-                        DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(4))));
+                        DateTimeOffset.FromUnixTimeMilliseconds(reader.GetInt64(4)),
+                        reader.IsDBNull(5) ? null : reader.GetString(5),
+                        reader.GetInt64(6) != 0,
+                        reader.GetInt64(7) != 0));
                 }
             }
 
@@ -2650,25 +2673,19 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     }
                 }
 
-                // 7. v2 Installed packs (LWW by updated_at)
+                // 7. v2 Installed packs (LWW by updated_at; preserve SpecYaml/IsCustom and respect Deleted tombstones)
                 foreach (var pack in snapshot.InstalledPacks)
                 {
                     if (string.IsNullOrWhiteSpace(pack.Slug)) continue;
-                    using var cmd = CreateCmd(conn, tx, """
-                        INSERT INTO installed_packs(slug, version, sha256, enabled, updated_at)
-                        VALUES (@slug, @version, @sha256, @enabled, @updated_at)
-                        ON CONFLICT(slug) DO UPDATE SET
-                            version = excluded.version,
-                            sha256 = excluded.sha256,
-                            enabled = excluded.enabled,
-                            updated_at = excluded.updated_at
-                        WHERE excluded.updated_at >= installed_packs.updated_at;
-                        """);
+                    using var cmd = CreateCmd(conn, tx, UpsertInstalledPackSql);
                     _ = cmd.Parameters.AddWithValue("@slug", pack.Slug);
                     _ = cmd.Parameters.AddWithValue("@version", pack.Version);
                     _ = cmd.Parameters.AddWithValue("@sha256", pack.Sha256);
-                    _ = cmd.Parameters.AddWithValue("@enabled", pack.Enabled ? 1 : 0);
+                    _ = cmd.Parameters.AddWithValue("@enabled", pack.Enabled && !pack.Deleted ? 1 : 0);
                     _ = cmd.Parameters.AddWithValue("@updated_at", Math.Max(0L, pack.UpdatedAt.ToUnixTimeMilliseconds()));
+                    _ = cmd.Parameters.AddWithValue("@spec_yaml", pack.Deleted || string.IsNullOrWhiteSpace(pack.SpecYaml) ? DBNull.Value : pack.SpecYaml);
+                    _ = cmd.Parameters.AddWithValue("@is_custom", pack.IsCustom ? 1 : 0);
+                    _ = cmd.Parameters.AddWithValue("@deleted", pack.Deleted ? 1 : 0);
                     _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }
 

@@ -6,7 +6,7 @@ namespace Mailien.Data;
 
 static class SqliteSchemaMigrator
 {
-    public const int CurrentSchemaVersion = 6;
+    public const int CurrentSchemaVersion = 7;
 
     const string CanonicalTablesSql = """
         CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -256,7 +256,10 @@ static class SqliteSchemaMigrator
             version TEXT NOT NULL,
             sha256 TEXT NOT NULL,
             enabled INTEGER NOT NULL DEFAULT 1,
-            updated_at INTEGER NOT NULL
+            updated_at INTEGER NOT NULL,
+            spec_yaml TEXT,
+            is_custom INTEGER NOT NULL DEFAULT 0,
+            deleted INTEGER NOT NULL DEFAULT 0
         );
 
         CREATE TABLE IF NOT EXISTS keymaps (
@@ -338,7 +341,7 @@ static class SqliteSchemaMigrator
             await using var tx = (SqliteTransaction)await conn.BeginTransactionAsync(ct).ConfigureAwait(false);
             await ExecAsync(conn, tx, CanonicalTablesSql, ct).ConfigureAwait(false);
             await ExecAsync(conn, tx, CanonicalIndexesAndTriggersSql, ct).ConfigureAwait(false);
-            await RecordMigrationAsync(conn, tx, "Initial canonical schema v6", nowMs, ct).ConfigureAwait(false);
+            await RecordMigrationAsync(conn, tx, "Initial canonical schema v7", nowMs, ct).ConfigureAwait(false);
             await SetUserVersionAsync(conn, tx, CurrentSchemaVersion, ct).ConfigureAwait(false);
             await tx.CommitAsync(ct).ConfigureAwait(false);
             return;
@@ -368,7 +371,7 @@ static class SqliteSchemaMigrator
             if (userVersion < 6)
                 await RebuildAlignedMessagesFtsAsync(conn, tx, ct).ConfigureAwait(false);
             await ExecAsync(conn, tx, CanonicalIndexesAndTriggersSql, ct).ConfigureAwait(false);
-            await RecordMigrationAsync(conn, tx, "Upgrade canonical schema to v6", nowMs, ct).ConfigureAwait(false);
+            await RecordMigrationAsync(conn, tx, "Upgrade canonical schema to v7", nowMs, ct).ConfigureAwait(false);
             await SetUserVersionAsync(conn, tx, CurrentSchemaVersion, ct).ConfigureAwait(false);
             await tx.CommitAsync(ct).ConfigureAwait(false);
         }
@@ -543,7 +546,7 @@ static class SqliteSchemaMigrator
             await RebuildAlignedMessagesFtsAsync(conn, tx, ct).ConfigureAwait(false);
 
             await ExecAsync(conn, tx, CanonicalIndexesAndTriggersSql, ct).ConfigureAwait(false);
-            await RecordMigrationAsync(conn, tx, "Migrate legacy v0 schema to canonical v6", nowMs, ct).ConfigureAwait(false);
+            await RecordMigrationAsync(conn, tx, "Migrate legacy v0 schema to canonical v7", nowMs, ct).ConfigureAwait(false);
             await SetUserVersionAsync(conn, tx, CurrentSchemaVersion, ct).ConfigureAwait(false);
 
             await tx.CommitAsync(ct).ConfigureAwait(false);
@@ -1876,6 +1879,10 @@ static class SqliteSchemaMigrator
         await EnsureColumnAsync(conn, tx, "scam_assessments", "user_verdict_at", "INTEGER", ct).ConfigureAwait(false);
 
         await EnsureColumnAsync(conn, tx, "settings", "updated_at", "INTEGER NOT NULL DEFAULT 0", ct).ConfigureAwait(false);
+
+        await EnsureColumnAsync(conn, tx, "installed_packs", "spec_yaml", "TEXT", ct).ConfigureAwait(false);
+        await EnsureColumnAsync(conn, tx, "installed_packs", "is_custom", "INTEGER NOT NULL DEFAULT 0", ct).ConfigureAwait(false);
+        await EnsureColumnAsync(conn, tx, "installed_packs", "deleted", "INTEGER NOT NULL DEFAULT 0", ct).ConfigureAwait(false);
 
         await EnsureColumnAsync(conn, tx, "error_logs", "account_id", "TEXT", ct).ConfigureAwait(false);
         await EnsureColumnAsync(conn, tx, "error_logs", "severity", "TEXT NOT NULL DEFAULT 'error'", ct).ConfigureAwait(false);

@@ -62,10 +62,10 @@ public sealed class SchemaMigrationTests
             await store.InitializeAsync();
 
             long userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
-            Assert.Equal(6L, userVersion);
+            Assert.Equal(7L, userVersion);
 
             long migrationCount = await store.ExecuteReadAsync((conn, _) =>
-                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 6;"));
+                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 7;"));
             Assert.Equal(1L, migrationCount);
 
             Assert.False(File.Exists($"{dbPath}.pre-migration-v0.bak"));
@@ -192,7 +192,7 @@ public sealed class SchemaMigrationTests
             await store.InitializeAsync();
 
             long userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
-            Assert.Equal(6L, userVersion);
+            Assert.Equal(7L, userVersion);
 
             var acc = await store.GetAccountAsync("acc-v1");
             Assert.NotNull(acc);
@@ -581,8 +581,8 @@ public sealed class SchemaMigrationTests
                     Assert.Equal(2L, await QueryLongAsync(bakConn, "SELECT COUNT(*) FROM accounts;"));
                 }
 
-                // Migrated DB must be v6 with foreign_keys ON and zero FK violations.
-                Assert.Equal(6L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+                // Migrated DB must be v7 with foreign_keys ON and zero FK violations.
+                Assert.Equal(7L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
                 Assert.Equal(1L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA foreign_keys;")));
                 int fkErrors = await store.ExecuteReadAsync(async (conn, ct) =>
                 {
@@ -787,7 +787,7 @@ public sealed class SchemaMigrationTests
             // Re-opening a second time is idempotent and leaves backup untouched.
             await using var reopened = new LocalDbStore(dbPath);
             await reopened.InitializeAsync();
-            Assert.Equal(6L, await reopened.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(7L, await reopened.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
             Assert.Equal(backupSizeBefore, new FileInfo(backupPath).Length);
             Assert.Equal(backupWriteBefore, File.GetLastWriteTimeUtc(backupPath));
             Assert.Equal(2, (await reopened.GetAccountsAsync()).Count);
@@ -942,10 +942,10 @@ public sealed class SchemaMigrationTests
                 Assert.True(File.Exists(backupPath));
 
                 long userVersion = await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;"));
-                Assert.Equal(6L, userVersion);
+                Assert.Equal(7L, userVersion);
 
                 long migrationCount = await store.ExecuteReadAsync((conn, _) =>
-                    QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 6;"));
+                    QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 7;"));
                 Assert.Equal(1L, migrationCount);
 
                 // spec_revisions table exists and is queryable.
@@ -966,7 +966,7 @@ public sealed class SchemaMigrationTests
             await using var reopened = new LocalDbStore(dbPath);
             await reopened.InitializeAsync();
             Assert.Equal(1L, await reopened.ExecuteReadAsync((conn, _) =>
-                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 6;")));
+                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 7;")));
             Assert.Empty(await reopened.ListSpecRevisionsAsync());
         }
         finally
@@ -1025,7 +1025,7 @@ public sealed class SchemaMigrationTests
 
             await using var store = new LocalDbStore(dbPath);
             await store.InitializeAsync();
-            Assert.Equal(6L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(7L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
             var rich = await store.GetMessageAsync("m-rich");
             Assert.NotNull(rich);
@@ -1117,11 +1117,11 @@ public sealed class SchemaMigrationTests
 
             await using var store = new LocalDbStore(dbPath);
             await store.InitializeAsync();
-            Assert.Equal(6L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(7L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
-            string? v6Desc = await store.ExecuteReadAsync((conn, _) =>
-                QueryStringAsync(conn, "SELECT description FROM schema_migrations WHERE version = 6;"));
-            Assert.Equal("Upgrade canonical schema to v6", v6Desc);
+            string? v7Desc = await store.ExecuteReadAsync((conn, _) =>
+                QueryStringAsync(conn, "SELECT description FROM schema_migrations WHERE version = 7;"));
+            Assert.Equal("Upgrade canonical schema to v7", v7Desc);
 
             var msg = await store.GetMessageAsync("m-html-1");
             Assert.NotNull(msg);
@@ -1183,7 +1183,7 @@ public sealed class SchemaMigrationTests
 
             await using var store = new LocalDbStore(dbPath);
             await store.InitializeAsync();
-            Assert.Equal(6L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(7L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
             var calendars = await store.GetCalendarsAsync("gm_1");
             Assert.Equal(2, calendars.Count);
@@ -1259,7 +1259,7 @@ public sealed class SchemaMigrationTests
 
             await using var store = new LocalDbStore(dbPath);
             await store.InitializeAsync();
-            Assert.Equal(6L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(7L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
 
             Assert.Null(await store.GetSyncCursorAsync("gm_1", "calendar"));
             Assert.Equal("mail-hist-1", await store.GetSyncCursorAsync("gm_1", "mail"));
@@ -1324,9 +1324,9 @@ public sealed class SchemaMigrationTests
             await using var store = new LocalDbStore(dbPath);
             await store.InitializeAsync();
 
-            Assert.Equal(6L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(7L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
             Assert.Equal(1L, await store.ExecuteReadAsync((conn, _) =>
-                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 6;")));
+                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 7;")));
 
             long misaligned = await store.ExecuteReadAsync((conn, _) =>
                 QueryLongAsync(conn, """
@@ -1345,6 +1345,62 @@ public sealed class SchemaMigrationTests
             long remainingFts = await store.ExecuteReadAsync((conn, _) =>
                 QueryLongAsync(conn, "SELECT COUNT(*) FROM messages_fts;"));
             Assert.Equal(1L, remainingFts);
+        }
+        finally
+        {
+            TryDeleteDir(dir);
+        }
+    }
+
+    [Fact]
+    public async Task MigrateAsync_UpgradesCanonicalV6ToV7_AddsCustomPackSyncColumns()
+    {
+        string dir = Path.Combine(Path.GetTempPath(), $"mailien-mig-v6v7-{Guid.NewGuid():N}");
+        _ = Directory.CreateDirectory(dir);
+        string dbPath = Path.Combine(dir, "mailien.db");
+
+        try
+        {
+            await using (var raw = new SqliteConnection(new SqliteConnectionStringBuilder { DataSource = dbPath, Pooling = false }.ToString()))
+            {
+                await raw.OpenAsync();
+                await ExecAsync(raw, """
+                    CREATE TABLE schema_migrations (
+                        version INTEGER PRIMARY KEY,
+                        description TEXT NOT NULL,
+                        applied_at INTEGER NOT NULL
+                    );
+                    CREATE TABLE accounts (id TEXT PRIMARY KEY);
+                    CREATE TABLE installed_packs (
+                        slug TEXT PRIMARY KEY,
+                        version TEXT NOT NULL,
+                        sha256 TEXT NOT NULL,
+                        enabled INTEGER NOT NULL DEFAULT 1,
+                        updated_at INTEGER NOT NULL
+                    );
+                    INSERT INTO installed_packs(slug, version, sha256, enabled, updated_at)
+                    VALUES ('dev-triage', '1.0.0', 'abc123', 1, 1700000000000);
+                    INSERT INTO schema_migrations(version, description, applied_at)
+                    VALUES (6, 'Canonical v6', 1700000000000);
+                    PRAGMA user_version = 6;
+                    """);
+            }
+
+            await using var store = new LocalDbStore(dbPath);
+            await store.InitializeAsync();
+
+            Assert.Equal(7L, await store.ExecuteReadAsync((conn, _) => QueryLongAsync(conn, "PRAGMA user_version;")));
+            Assert.Equal(1L, await store.ExecuteReadAsync((conn, _) =>
+                QueryLongAsync(conn, "SELECT COUNT(*) FROM schema_migrations WHERE version = 7;")));
+
+            var pack = Assert.Single(await store.GetInstalledPacksAsync());
+            Assert.Equal("dev-triage", pack.Slug);
+            Assert.Equal("1.0.0", pack.Version);
+            Assert.Equal("abc123", pack.Sha256);
+            Assert.True(pack.Enabled);
+            Assert.Null(pack.SpecYaml);
+            Assert.False(pack.IsCustom);
+            Assert.False(pack.Deleted);
         }
         finally
         {

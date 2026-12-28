@@ -107,13 +107,39 @@ public static class CloudSyncMerger
         if (activeSpec is not null && specs.TryGetValue(activeSpec.Id, out var existingActive))
             specs[activeSpec.Id] = existingActive with { IsActive = true };
 
-        // 7. Installed packs (LWW by UpdatedAt)
+        // 7. Installed packs (LWW by UpdatedAt; preserve SpecYaml/IsCustom and respect Deleted tombstones)
         var packs = new Dictionary<string, SyncedPackRef>(StringComparer.Ordinal);
         void AddPack(SyncedPackRef p)
         {
             if (string.IsNullOrWhiteSpace(p.Slug)) return;
-            if (!packs.TryGetValue(p.Slug, out var existing) || p.UpdatedAt >= existing.UpdatedAt)
-                packs[p.Slug] = p;
+            var normalized = p.Deleted ? p with { Enabled = false, SpecYaml = null } : p;
+            if (!packs.TryGetValue(normalized.Slug, out var existing))
+            {
+                packs[normalized.Slug] = normalized;
+                return;
+            }
+
+            if (normalized.UpdatedAt >= existing.UpdatedAt)
+            {
+                bool isCustom = normalized.IsCustom || existing.IsCustom;
+                packs[normalized.Slug] = normalized.Deleted
+                    ? normalized with { Enabled = false, SpecYaml = null, IsCustom = isCustom }
+                    : normalized with
+                    {
+                        SpecYaml = !string.IsNullOrWhiteSpace(normalized.SpecYaml) ? normalized.SpecYaml : existing.SpecYaml,
+                        IsCustom = isCustom
+                    };
+            }
+            else if (!existing.Deleted &&
+                     string.IsNullOrWhiteSpace(existing.SpecYaml) &&
+                     !string.IsNullOrWhiteSpace(normalized.SpecYaml))
+            {
+                packs[normalized.Slug] = existing with
+                {
+                    SpecYaml = normalized.SpecYaml,
+                    IsCustom = existing.IsCustom || normalized.IsCustom
+                };
+            }
         }
         foreach (var p in baseState.InstalledPacks) AddPack(p);
         foreach (var p in incoming.InstalledPacks) AddPack(p);

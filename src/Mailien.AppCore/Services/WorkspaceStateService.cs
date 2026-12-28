@@ -173,10 +173,25 @@ public sealed class WorkspaceStateService
 
         await FlushPersistenceAsync(ct).ConfigureAwait(false);
 
-        // Restore persisted add-on/overlay packs (from local SQLite or E2EE cloud sync).
+        // Restore persisted custom packs, deletion tombstones, and add-on/overlay packs (from local SQLite or E2EE cloud sync).
         var installedPacks = await localStore.GetInstalledPacksAsync(ct).ConfigureAwait(false);
+        foreach (var installed in installedPacks)
+        {
+            if (PackCatalog.IsBuiltInSlug(installed.Slug))
+                continue;
+            if (!installed.IsCustom && string.IsNullOrWhiteSpace(installed.SpecYaml))
+                continue;
+
+            if (installed.Deleted)
+                _ = PackCatalog.DeleteCustomPack(installed.Slug);
+            else if (!string.IsNullOrWhiteSpace(installed.SpecYaml))
+                _ = PackCatalog.UpsertSyncedCustomPack(installed.Slug, installed.SpecYaml);
+        }
+
+        await EnsureLocalCustomPacksPersistedAsync(ct).ConfigureAwait(false);
+
         enabledOverlaySlugs.Clear();
-        foreach (var installed in installedPacks.Where(p => p.Enabled))
+        foreach (var installed in installedPacks.Where(p => p.Enabled && !p.Deleted))
         {
             if (PackCatalog.TryGet(installed.Slug, out var known) && known is not null &&
                 !enabledOverlaySlugs.Contains(known.Slug, StringComparer.OrdinalIgnoreCase))
@@ -353,7 +368,15 @@ public sealed class WorkspaceStateService
         RecomposeActiveSpec();
 
         string sha = WorkspaceSpecCodec.ComputeSha256Hex(pack.SpecYaml);
-        var packRef = new SyncedPackRef(pack.Slug, pack.Version, sha, enabled, DateTimeOffset.UtcNow);
+        var packRef = new SyncedPackRef(
+            pack.Slug,
+            pack.Version,
+            sha,
+            enabled,
+            DateTimeOffset.UtcNow,
+            SpecYaml: pack.IsCustom ? pack.SpecYaml : null,
+            IsCustom: pack.IsCustom,
+            Deleted: false);
         EnqueuePersistence(store => store.UpsertInstalledPackAsync(packRef));
 
         StatusMessage = enabled
@@ -412,6 +435,18 @@ public sealed class WorkspaceStateService
         if (!ok || pack is null)
             return (false, error ?? "Could not save custom pack.", null);
 
+        string sha = WorkspaceSpecCodec.ComputeSha256Hex(pack.SpecYaml);
+        var packRef = new SyncedPackRef(
+            pack.Slug,
+            pack.Version,
+            sha,
+            IsOverlayPackEnabled(pack.Slug),
+            DateTimeOffset.UtcNow,
+            SpecYaml: pack.SpecYaml,
+            IsCustom: true,
+            Deleted: false);
+        EnqueuePersistence(store => store.UpsertInstalledPackAsync(packRef));
+
         if (activateAfterSave)
         {
             var res = ApplySpecYaml(pack.SpecYaml, $"Saved custom pack: {pack.Name}", source: "pack");
@@ -427,18 +462,81 @@ public sealed class WorkspaceStateService
         return (true, null, pack);
     }
 
+    public async Task EnsureLocalCustomPacksPersistedAsync(CancellationToken ct = default)
+    {
+        if (localStore is null)
+            return;
+
+        var installed = await localStore.GetInstalledPacksAsync(ct).ConfigureAwait(false);
+        var bySlug = installed.ToDictionary(p => p.Slug, p => p, StringComparer.OrdinalIgnoreCase);
+
+        foreach (var pack in PackCatalog.Packs.Where(p => p.IsCustom))
+        {
+            string sha = WorkspaceSpecCodec.ComputeSha256Hex(pack.SpecYaml);
+            if (!bySlug.TryGetValue(pack.Slug, out var row))
+            {
+                var updatedAt = PackCatalog.TryGetCustomPackLastWriteUtc(pack.Slug) ?? DateTimeOffset.UtcNow;
+                await localStore.UpsertInstalledPackAsync(
+                    new SyncedPackRef(
+                        pack.Slug,
+                        pack.Version,
+                        sha,
+                        IsOverlayPackEnabled(pack.Slug),
+                        updatedAt,
+                        SpecYaml: pack.SpecYaml,
+                        IsCustom: true,
+                        Deleted: false),
+                    ct).ConfigureAwait(false);
+            }
+            else if (!row.Deleted && string.IsNullOrWhiteSpace(row.SpecYaml))
+            {
+                await localStore.UpsertInstalledPackAsync(
+                    row with
+                    {
+                        Version = pack.Version,
+                        Sha256 = sha,
+                        SpecYaml = pack.SpecYaml,
+                        IsCustom = true,
+                        Deleted = false,
+                        UpdatedAt = DateTimeOffset.UtcNow
+                    },
+                    ct).ConfigureAwait(false);
+            }
+        }
+    }
+
     public bool DeleteCustomPack(string slug)
     {
         if (string.IsNullOrWhiteSpace(slug))
             return false;
 
-        if (IsOverlayPackEnabled(slug))
-            _ = SetOverlayPackEnabled(slug, false);
+        string normalized = slug.Trim();
+        if (!PackCatalog.TryGet(normalized, out var existing) || existing is null || !existing.IsCustom)
+            return false;
 
-        bool deleted = PackCatalog.DeleteCustomPack(slug);
+        string version = existing.Version;
+        string sha = WorkspaceSpecCodec.ComputeSha256Hex(existing.SpecYaml);
+        if (IsOverlayPackEnabled(existing.Slug))
+        {
+            _ = enabledOverlaySlugs.RemoveAll(s => string.Equals(s, existing.Slug, StringComparison.OrdinalIgnoreCase));
+            RecomposeActiveSpec();
+        }
+
+        bool deleted = PackCatalog.DeleteCustomPack(existing.Slug);
         if (deleted)
         {
-            StatusMessage = $"Deleted custom pack: {slug}";
+            var tombstone = new SyncedPackRef(
+                existing.Slug,
+                version,
+                sha,
+                Enabled: false,
+                DateTimeOffset.UtcNow,
+                SpecYaml: null,
+                IsCustom: true,
+                Deleted: true);
+            EnqueuePersistence(store => store.UpsertInstalledPackAsync(tombstone));
+
+            StatusMessage = $"Deleted custom pack: {existing.Slug}";
             Changed?.Invoke();
         }
         return deleted;

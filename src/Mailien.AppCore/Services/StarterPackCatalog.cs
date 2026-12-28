@@ -253,6 +253,113 @@ public sealed partial class StarterPackCatalog
         return true;
     }
 
+    public DateTimeOffset? TryGetCustomPackLastWriteUtc(string? slug)
+    {
+        if (string.IsNullOrWhiteSpace(UserPacksDirectory) || string.IsNullOrWhiteSpace(slug))
+            return null;
+
+        string normalized = Slugify(slug);
+        if (!ValidSlugRegex().IsMatch(normalized))
+            return null;
+
+        try
+        {
+            string filePath = GetCustomPackFilePath(UserPacksDirectory, normalized);
+            return File.Exists(filePath)
+                ? new DateTimeOffset(File.GetLastWriteTimeUtc(filePath), TimeSpan.Zero)
+                : null;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public (bool Ok, string? Error, StarterPackInfo? Pack) UpsertSyncedCustomPack(string slug, string specYaml)
+    {
+        if (string.IsNullOrWhiteSpace(specYaml))
+            return (false, "Workspace spec YAML is empty.", null);
+
+        string normalized = Slugify(slug);
+        if (!ValidSlugRegex().IsMatch(normalized))
+            return (false, $"Invalid synced pack slug: '{slug}'.", null);
+
+        if (IsBuiltInSlug(normalized))
+            return (false, $"'{normalized}' is a built-in pack slug.", null);
+
+        WorkspaceSpec spec;
+        try
+        {
+            spec = WorkspaceSpecCodec.DeserializeYaml(specYaml);
+        }
+        catch (Exception ex)
+        {
+            return (false, $"Invalid workspace spec YAML: {ex.Message}", null);
+        }
+
+        if (string.IsNullOrWhiteSpace(spec.Metadata.Name))
+            spec.Metadata.Name = normalized;
+        spec.Metadata.Slug = normalized;
+        if (string.IsNullOrWhiteSpace(spec.Metadata.Version))
+            spec.Metadata.Version = "1.0.0";
+        if (string.IsNullOrWhiteSpace(spec.Metadata.Author))
+            spec.Metadata.Author = "Custom";
+        if (!spec.Metadata.Tags.Contains("custom", StringComparer.OrdinalIgnoreCase))
+            spec.Metadata.Tags.Insert(0, "custom");
+
+        var validation = WorkspaceSpecValidator.Validate(spec);
+        if (!validation.IsValid)
+        {
+            string errMsg = string.Join("; ", validation.Errors.Select(e => $"{e.Code} ({e.Path}): {e.Message}"));
+            return (false, errMsg, null);
+        }
+
+        string canonicalYaml = WorkspaceSpecCodec.SerializeYaml(spec);
+        lock (gate)
+        {
+            if (bySlug.TryGetValue(normalized, out var existing) &&
+                existing.IsCustom &&
+                string.Equals(existing.SpecYaml, canonicalYaml, StringComparison.Ordinal))
+            {
+                return (true, null, existing);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(UserPacksDirectory))
+        {
+            try
+            {
+                _ = Directory.CreateDirectory(UserPacksDirectory);
+                string filePath = GetCustomPackFilePath(UserPacksDirectory, normalized);
+                string tmpPath = $"{filePath}.{Guid.NewGuid():N}.tmp";
+                File.WriteAllText(tmpPath, canonicalYaml, Encoding.UTF8);
+                File.Move(tmpPath, filePath, overwrite: true);
+            }
+            catch (Exception ex)
+            {
+                return (false, $"Failed to save synced pack file: {ex.Message}", null);
+            }
+        }
+
+        var packInfo = new StarterPackInfo(
+            Slug: normalized,
+            Name: spec.Metadata.Name,
+            Description: spec.Metadata.Description,
+            Version: spec.Metadata.Version,
+            Tags: [.. spec.Metadata.Tags],
+            SpecYaml: canonicalYaml,
+            IsCustom: true);
+
+        lock (gate)
+        {
+            bySlug[normalized] = packInfo;
+            packs = SortPacks(bySlug.Values);
+        }
+
+        CatalogChanged?.Invoke();
+        return (true, null, packInfo);
+    }
+
     public static StarterPackCatalog LoadFromDirectory(string packsDirectory)
     {
         if (!Directory.Exists(packsDirectory))

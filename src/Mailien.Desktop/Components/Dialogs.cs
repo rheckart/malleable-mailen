@@ -1429,6 +1429,7 @@ public sealed partial class PackPickerDialog : Component
     {
         host = Use<MailienAwAuiHost>();
         host.State.Changed += OnStateChanged;
+        host.State.PackCatalog.CatalogChanged += OnStateChanged;
         if (host.State.ConsumePackPickerStartInSaveMode())
         {
             BeginSaveForm(host);
@@ -1436,7 +1437,14 @@ public sealed partial class PackPickerDialog : Component
         }
     }
 
-    protected override void OnUnmount() => host?.State.Changed -= OnStateChanged;
+    protected override void OnUnmount()
+    {
+        if (host is not null)
+        {
+            host.State.Changed -= OnStateChanged;
+            host.State.PackCatalog.CatalogChanged -= OnStateChanged;
+        }
+    }
 
     void OnStateChanged() => MailienAwAuiHost.PostToUi(Root, () =>
                                   {

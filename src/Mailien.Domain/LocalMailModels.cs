@@ -145,7 +145,10 @@ public sealed record SyncedPackRef(
     [property: JsonPropertyName("version")] string Version,
     [property: JsonPropertyName("sha256")] string Sha256,
     [property: JsonPropertyName("enabled")] bool Enabled,
-    [property: JsonPropertyName("updated_at")] DateTimeOffset UpdatedAt);
+    [property: JsonPropertyName("updated_at")] DateTimeOffset UpdatedAt,
+    [property: JsonPropertyName("spec_yaml")] string? SpecYaml = null,
+    [property: JsonPropertyName("is_custom")] bool IsCustom = false,
+    [property: JsonPropertyName("deleted")] bool Deleted = false);
 
 public sealed record SyncableStateSnapshot
 {
