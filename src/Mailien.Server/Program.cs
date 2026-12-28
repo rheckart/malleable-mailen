@@ -52,7 +52,7 @@ if (!isTesting)
 
 builder.Services.AddSingleton(config);
 builder.Services.TryAddSingleton(TimeProvider.System);
-builder.Services.AddSingleton<RoslynScriptCompiler>();
+builder.Services.AddSingleton<IMailienScriptEngine, LuaScriptEngine>();
 builder.Services.AddHttpClient();
 
 if (!isTesting)
@@ -123,7 +123,7 @@ builder.Services.AddSingleton(sp =>
 builder.Services.AddSingleton(sp =>
 {
     var chat = sp.GetRequiredService<IChatClient>();
-    var compiler = sp.GetRequiredService<RoslynScriptCompiler>();
+    var compiler = sp.GetRequiredService<IMailienScriptEngine>();
     return new WorkspaceSculptorService(chat, compiler);
 });
 
@@ -173,7 +173,7 @@ builder.Services.AddSingleton(sp =>
 
 builder.Services.AddSingleton(sp => new PackEndpoints(
     sp.GetRequiredService<ICloudStore>(),
-    sp.GetRequiredService<RoslynScriptCompiler>(),
+    sp.GetRequiredService<IMailienScriptEngine>(),
     sp.GetRequiredService<AuthEndpoints>(),
     sp.GetRequiredService<ServerConfig>(),
     sp.GetRequiredService<TimeProvider>()));

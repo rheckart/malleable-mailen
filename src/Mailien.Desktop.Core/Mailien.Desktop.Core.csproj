@@ -2,11 +2,12 @@
   <PropertyGroup>
     <RootNamespace>Mailien.Desktop</RootNamespace>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <IsAotCompatible>true</IsAotCompatible>
     <!-- Exclude CS1591 to prevent XML doc slop while keeping GenerateDocumentationFile enabled for IDE0005. -->
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
   <ItemGroup>
-    <ProjectReference Include="..\Mailien.UI\Mailien.UI.csproj" />
+    <ProjectReference Include="..\Mailien.AppCore\Mailien.AppCore.csproj" />
     <ProjectReference Include="..\Mailien.Domain\Mailien.Domain.csproj" />
     <ProjectReference Include="..\Mailien.Specs\Mailien.Specs.csproj" />
     <ProjectReference Include="..\Mailien.Scripting\Mailien.Scripting.csproj" />

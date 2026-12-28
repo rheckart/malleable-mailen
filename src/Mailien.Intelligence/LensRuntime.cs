@@ -4,19 +4,12 @@ using Mailien.Domain.Contracts;
 using Mailien.Scripting;
 using Mailien.Scripting.Api;
 using Mailien.Specs;
-using YamlDotNet.Serialization;
-using YamlDotNet.Serialization.NamingConventions;
 
 namespace Mailien.Intelligence;
 
-public sealed class LensRuntime(RoslynScriptCompiler? compiler = null, IEnumerable<IBuiltInLens>? builtIns = null) : ILensRuntime
+public sealed class LensRuntime(IMailienScriptEngine? engine = null, IEnumerable<IBuiltInLens>? builtIns = null) : ILensRuntime
 {
-    static readonly IDeserializer LensYamlDeserializer = new DeserializerBuilder()
-        .WithNamingConvention(CamelCaseNamingConvention.Instance)
-        .IgnoreUnmatchedProperties()
-        .Build();
-
-    readonly RoslynScriptCompiler compiler = compiler ?? new RoslynScriptCompiler();
+    readonly IMailienScriptEngine compiler = engine ?? new LuaScriptEngine();
     readonly IReadOnlyDictionary<string, IBuiltInLens> builtIns = (builtIns ?? BuiltInLenses.All).ToDictionary(l => l.Id, l => l, StringComparer.OrdinalIgnoreCase);
 
     public static IReadOnlyList<LensSpec> ParseLensesYaml(string specYaml)
@@ -33,8 +26,8 @@ public sealed class LensRuntime(RoslynScriptCompiler? compiler = null, IEnumerab
                 return ws.Lenses;
         }
 
-        var single = LensYamlDeserializer.Deserialize<LensSpec>(specYaml);
-        return single is not null && !string.IsNullOrWhiteSpace(single.Id)
+        var single = WorkspaceSpecCodec.DeserializeLensYaml(specYaml);
+        return !string.IsNullOrWhiteSpace(single.Id)
             ? [single]
             : throw new FormatException("YAML did not contain a valid LensSpec.");
     }

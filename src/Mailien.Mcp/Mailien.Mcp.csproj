@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <RootNamespace>Mailien.Mcp</RootNamespace>
+    <IsAotCompatible>true</IsAotCompatible>
     <!-- Exclude CS1591 to prevent XML doc slop while keeping GenerateDocumentationFile enabled for IDE0005. -->
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
@@ -9,6 +10,5 @@
     <ProjectReference Include="..\Mailien.Specs\Mailien.Specs.csproj" />
     <ProjectReference Include="..\Mailien.Scripting\Mailien.Scripting.csproj" />
     <ProjectReference Include="..\Mailien.AI\Mailien.AI.csproj" />
-    <PackageReference Include="ModelContextProtocol" />
   </ItemGroup>
 </Project>

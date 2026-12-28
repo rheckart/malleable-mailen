@@ -1,5 +1,8 @@
+using YamlDotNet.Serialization;
+
 namespace Mailien.Specs;
 
+[YamlSerializable]
 public sealed class ContextMenuItemSpec
 {
     public string Id { get; set; } = string.Empty;

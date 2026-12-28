@@ -465,8 +465,8 @@ public sealed class McpServerTests
                 name: Bad
                 on: message.received
                 script: |
-                  System.IO.File.ReadAllText("/etc/passwd");
-                  return true;
+                  io.open("/etc/passwd", "r")
+                  return true
             """;
         var (valBad, _) = await CallToolAsync(server, "validate_workspace_spec", new JsonObject { ["spec_yaml"] = unsafeYaml });
         Assert.False(valBad["valid"]!.GetValue<bool>());

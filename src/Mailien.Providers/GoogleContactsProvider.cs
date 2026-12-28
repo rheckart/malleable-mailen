@@ -86,15 +86,14 @@ public sealed class GoogleContactsProvider(HttpClient httpClient, ISecretStore s
         string[] nameParts = contact.DisplayName.Trim().Split(' ', 2, StringSplitOptions.RemoveEmptyEntries);
         var payload = new JsonObject
         {
-            ["names"] = new JsonArray
-            {
+            ["names"] = new JsonArray(
                 new JsonObject
                 {
                     ["displayName"] = contact.DisplayName,
                     ["givenName"] = nameParts.Length > 0 ? nameParts[0] : contact.DisplayName,
                     ["familyName"] = nameParts.Length > 1 ? nameParts[1] : string.Empty
                 }
-            },
+            ),
             ["emailAddresses"] = new JsonArray(contact.Emails.Select(e => (JsonNode)new JsonObject { ["value"] = e }).ToArray())
         };
 

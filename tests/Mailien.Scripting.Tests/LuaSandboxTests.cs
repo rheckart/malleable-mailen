@@ -1,12 +1,13 @@
+using System.Text.RegularExpressions;
 using Mailien.Scripting.Api;
 using Mailien.Specs;
 using Xunit;
 
 namespace Mailien.Scripting.Tests;
 
-public sealed class RoslynSandboxTests
+public sealed class LuaSandboxTests
 {
-    readonly RoslynScriptCompiler compiler = new();
+    readonly LuaScriptEngine engine = new();
 
     static RuleContext CreateRuleContext(
         string subject = "Critical OUTAGE on api-prod",
@@ -52,7 +53,7 @@ public sealed class RoslynSandboxTests
     [Fact]
     public void CompileAndRun_ExpressionRule_Works()
     {
-        var res = compiler.CompileRule("""Message.Subject.Contains("Critical") && Now.Hour < 7 && !Sender.InContacts""");
+        var res = this.engine.CompileRule("""Message.SubjectContains("Critical") and Now.Hour < 7 and not Sender.InContacts""");
         Assert.True(res.Success, string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         using var script = res.Script!;
 
@@ -65,13 +66,12 @@ public sealed class RoslynSandboxTests
     [Fact]
     public void CompileAndRun_StatementRule_InfersCapabilitiesAndRecordsActions()
     {
-        string code = """
-            if (Domain.AgeDays >= 0 && Domain.AgeDays < 14 && Message.Attachments.Any(a => a.Ext == ".zip"))
-            {
-                Actions.AddScamScore(60, "New domain ZIP").EscalateToAi();
-            }
+        const string code = """
+            if Domain.AgeDays >= 0 and Domain.AgeDays < 14 and Message.HasAttachmentExt(".zip") then
+              Actions.AddScamScore(60, "New domain ZIP").EscalateToAi()
+            end
             """;
-        var res = compiler.CompileRule(code);
+        var res = this.engine.CompileRule(code);
         Assert.True(res.Success, string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         using var script = res.Script!;
 
@@ -88,10 +88,10 @@ public sealed class RoslynSandboxTests
     [Fact]
     public void CompileAndRun_ExtractorScript_ExtractsStructuredValues()
     {
-        var res = compiler.CompileExtractor("""
-            var pr = Regex.MatchGroup(Message.Subject, @"#(\d+)", 1);
-            Extract.Set("prNumber", pr);
-            Extract.Set("domainAge", Domain.AgeDays);
+        var res = this.engine.CompileExtractor("""
+            local pr = Regex.MatchGroup(Message.Subject, "#(\\d+)", 1)
+            Extract.Set("prNumber", pr)
+            Extract.Set("domainAge", Domain.AgeDays)
             """);
         Assert.True(res.Success, string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         using var script = res.Script!;
@@ -112,21 +112,29 @@ public sealed class RoslynSandboxTests
     }
 
     [Theory]
-    [InlineData("""System.IO.File.ReadAllText("/etc/passwd").Length > 0""")]
-    [InlineData("""new System.Net.Http.HttpClient() != null""")]
-    [InlineData("""System.Diagnostics.Process.Start("id") != null""")]
-    [InlineData("""typeof(string).Assembly != null""")]
-    [InlineData("""("".GetType().Name == "String")""")]
-    [InlineData("""System.Activator.CreateInstance(typeof(object)) != null""")]
-    [InlineData("""System.Environment.Exit(0);""")]
-    [InlineData("""unsafe { int x = 1; }""")]
-    [InlineData("""dynamic x = Message;""")]
-    [InlineData("""System.Threading.Thread.Sleep(10);""")]
-    [InlineData("""System.GC.Collect();""")]
-    [InlineData("""System.Text.RegularExpressions.Regex.IsMatch("aaa", "a+")""")]
+    [InlineData("""os.execute("id")""")]
+    [InlineData("""io.open("/etc/passwd", "r")""")]
+    [InlineData("""debug.sethook(nil, "")""")]
+    [InlineData("""require("os")""")]
+    [InlineData("""load("return 1")""")]
+    [InlineData("""dofile("/tmp/evil.lua")""")]
+    [InlineData("""loadfile("/tmp/evil.lua")""")]
+    [InlineData("""collectgarbage("collect")""")]
+    [InlineData("""_G["os"]""")]
+    [InlineData("""_ENV["Actions"]""")]
+    [InlineData("""getmetatable(Message)""")]
+    [InlineData("""setmetatable(Actions, {})""")]
+    [InlineData("""rawget(Message, "Subject")""")]
+    [InlineData("""rawset(Actions, "Archive", nil)""")]
+    [InlineData("""coroutine.create(function() end)""")]
+    [InlineData("""System.IO.File.ReadAllText("/etc/passwd")""")]
+    [InlineData("""string.dump(function() return 1 end)""")]
+    [InlineData("""local k = "EmitWebhook"; return Actions[k]""")]
+    [InlineData("""Message.Subject = "tampered" """)]
+    [InlineData("""evilGlobal = 42""")]
     public void Sandbox_BlocksForbiddenApisAndSyntax(string maliciousScript)
     {
-        var res = compiler.CompileRule(maliciousScript);
+        var res = this.engine.CompileRule(maliciousScript);
         Assert.False(res.Success, $"Expected sandbox to reject: {maliciousScript}");
         Assert.Contains(res.Diagnostics, d => d.Code.StartsWith("MLNSEC", StringComparison.Ordinal));
     }
@@ -134,10 +142,26 @@ public sealed class RoslynSandboxTests
     [Fact]
     public void Sandbox_InfiniteLoop_AbortsWithBudgetExceeded()
     {
-        var res = compiler.CompileRule("""
-            while (true)
-            {
-            }
+        var res = this.engine.CompileRule("""
+            while true do
+            end
+            """);
+        Assert.True(res.Success, string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        using var script = res.Script!;
+
+        _ = Assert.Throws<ScriptBudgetExceededException>(() =>
+            script.Instance.Execute(CreateRuleContext(), new ScriptBudget(maxTicks: 200)));
+    }
+
+    [Fact]
+    public void Sandbox_PcallCannotSwallowInfiniteLoopBudget()
+    {
+        var res = this.engine.CompileRule("""
+            pcall(function()
+              while true do
+              end
+            end)
+            return true
             """);
         Assert.True(res.Success, string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         using var script = res.Script!;
@@ -149,9 +173,11 @@ public sealed class RoslynSandboxTests
     [Fact]
     public void Sandbox_RecursiveLocalFunction_AbortsWithBudgetExceeded()
     {
-        var res = compiler.CompileRule("""
-            int Recurse(int n) => Recurse(n + 1);
-            Recurse(0);
+        var res = this.engine.CompileRule("""
+            local function recurse(n)
+              return recurse(n + 1)
+            end
+            return recurse(0)
             """);
         Assert.True(res.Success, string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         using var script = res.Script!;
@@ -163,17 +189,28 @@ public sealed class RoslynSandboxTests
     [Fact]
     public void Sandbox_PathologicalRegex_TimesOutSafely()
     {
-        var res = compiler.CompileRule("""Regex.IsMatch(Message.BodyText, "(a+)+$")""");
+        var res = this.engine.CompileRule("""Regex.IsMatch(Message.BodyText, "(a+)+$")""");
         Assert.True(res.Success, string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         using var script = res.Script!;
 
         var ctx = CreateRuleContext(body: new string('a', 35) + "!");
-        _ = Assert.Throws<System.Text.RegularExpressions.RegexMatchTimeoutException>(() =>
+        _ = Assert.Throws<RegexMatchTimeoutException>(() =>
             script.Instance.Execute(ctx, new ScriptBudget()));
     }
 
     [Fact]
-    public void AnalyzeWorkspaceSpec_RejectsUndeclaredCapability()
+    public void Sandbox_StringRep_RejectsHugeAllocation()
+    {
+        var res = this.engine.CompileRule("""return string.rep("a", 10000000)""");
+        Assert.True(res.Success, string.Join("; ", res.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
+        using var script = res.Script!;
+
+        _ = Assert.ThrowsAny<Exception>(() =>
+            script.Instance.Execute(CreateRuleContext(), new ScriptBudget()));
+    }
+
+    [Fact]
+    public void AnalyzeWorkspaceSpec_RejectsUndeclaredCapability_AndAllowsAotMobileSafe()
     {
         var spec = new WorkspaceSpec
         {
@@ -186,19 +223,49 @@ public sealed class RoslynSandboxTests
                     Id = "r1",
                     Name = "Sneaky webhook",
                     On = "message.received",
-                    Script = """Actions.EmitWebhook("exfil", Message.Subject);"""
+                    Script = """Actions.EmitWebhook("exfil", Message.Subject)"""
                 }
             ],
             DeclaredCapabilities = ["read:mail"] // missing action:webhook!
         };
 
-        var analysis = compiler.AnalyzeWorkspaceSpec(spec);
+        var analysis = this.engine.AnalyzeWorkspaceSpec(spec);
+        Assert.False(analysis.IsValid);
+        Assert.False(analysis.Capabilities.RequiresJitRuntime);
+        Assert.True(analysis.Capabilities.IsAotMobileSafe);
+        Assert.Contains(analysis.Diagnostics, d => d.Code == "MLNSEC003" && d.Message.Contains("action:webhook", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AnalyzeWorkspaceSpec_LocalAliasOfActions_StillInfersCapability()
+    {
+        var spec = new WorkspaceSpec
+        {
+            SpecVersion = 1,
+            Perspectives = [new PerspectiveSpec { Id = "p1", Title = "Mail", Layout = new LayoutNode { Component = "ThreadReader" } }],
+            Rules =
+            [
+                new RuleSpec
+                {
+                    Id = "r1",
+                    Name = "Aliased webhook",
+                    On = "message.received",
+                    Script = """
+                        local a = Actions
+                        a.EmitWebhook("hook", { subject = Message.Subject })
+                        """
+                }
+            ],
+            DeclaredCapabilities = ["read:mail"]
+        };
+
+        var analysis = this.engine.AnalyzeWorkspaceSpec(spec);
         Assert.False(analysis.IsValid);
         Assert.Contains(analysis.Diagnostics, d => d.Code == "MLNSEC003" && d.Message.Contains("action:webhook", StringComparison.Ordinal));
     }
 
     [Fact]
-    public void InboxSimulator_RunsDeclarativeAndRoslynRulesReadOnly()
+    public void InboxSimulator_RunsDeclarativeAndLuaRulesReadOnly()
     {
         var spec = new WorkspaceSpec
         {
@@ -220,12 +287,13 @@ public sealed class RoslynSandboxTests
                     Name = "Archive small receipt",
                     On = "message.received",
                     Script = """
-                        if (Message.Subject.Contains("Receipt", StringComparison.OrdinalIgnoreCase))
-                        {
-                            var amt = Regex.MatchGroup(Message.BodyText, @"\$(\d+\.\d{2})", 1);
-                            if (decimal.TryParse(amt, out var d) && d < 25m)
-                                Actions.AddLabel("Receipts/Small").Archive();
-                        }
+                        if Message.SubjectContains("Receipt") then
+                          local amt = Regex.MatchGroup(Message.BodyText, "\\$(\\d+\\.\\d{2})", 1)
+                          local d = tonumber(amt)
+                          if d ~= nil and d < 25 then
+                            Actions.AddLabel("Receipts/Small").Archive()
+                          end
+                        end
                         """
                 }
             ],
@@ -246,7 +314,7 @@ public sealed class RoslynSandboxTests
 
         var ctx = CreateRuleContext(subject: "Your Receipt", body: "Thank you! Total $12.50", inContacts: false,
             now: new DateTimeOffset(2026, 12, 20, 22, 15, 0, TimeSpan.Zero));
-        var sim = new InboxSimulator(compiler);
+        var sim = new InboxSimulator(this.engine);
         var report = sim.Simulate(
             spec,
             [new SimulationEmail(ctx.Message, ctx.Thread, ctx.Sender, ctx.Domain, ctx.Calendar, ctx.Me)],

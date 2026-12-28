@@ -56,8 +56,7 @@ static class McpToolCatalog
 
     public static JsonArray BuildBuiltInTools()
     {
-        var tools = new JsonArray
-        {
+        var tools = new JsonArray(
             // 1. Accounts & Mailboxes
             MakeToolDef(
             "list_accounts",
@@ -409,7 +408,7 @@ static class McpToolCatalog
             [], [], readOnly: true, destructive: false, idempotent: true, openWorld: false),
             MakeToolDef(
             "validate_workspace_spec",
-            "Validate a WorkspaceSpec YAML string for schema correctness and Roslyn sandbox security/capabilities.",
+            "Validate a WorkspaceSpec YAML string for schema correctness and Lua sandbox security/capabilities.",
             new JsonObject
             {
                 ["spec_yaml"] = PropStr("WorkspaceSpec YAML document to validate.")
@@ -435,7 +434,7 @@ static class McpToolCatalog
                 ["roslyn_diagnostics_hint"] = PropStrArray("Optional previous diagnostics to help repair a spec.")
             },
             ["prompt"], readOnly: true, destructive: false, idempotent: false, openWorld: true)
-        };
+        );
 
         return tools;
     }

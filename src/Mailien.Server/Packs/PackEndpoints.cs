@@ -11,7 +11,7 @@ namespace Mailien.Server.Packs;
 
 public sealed class PackEndpoints(
     ICloudStore store,
-    RoslynScriptCompiler compiler,
+    IMailienScriptEngine compiler,
     AuthEndpoints auth,
     ServerConfig config,
     TimeProvider timeProvider)
@@ -19,7 +19,7 @@ public sealed class PackEndpoints(
     public const int MaxPackBodyBytes = 256 * 1024;
 
     readonly ICloudStore store = store;
-    readonly RoslynScriptCompiler compiler = compiler;
+    readonly IMailienScriptEngine compiler = compiler;
     readonly AuthEndpoints auth = auth;
     readonly ServerConfig config = config;
     readonly TimeProvider timeProvider = timeProvider;
@@ -138,7 +138,7 @@ public sealed class PackEndpoints(
         {
             await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status422UnprocessableEntity, new
             {
-                error = new ApiErrorBody("pack_security_violation", "Pack failed Roslyn sandbox security or capability checks."),
+                error = new ApiErrorBody("pack_security_violation", "Pack failed Lua sandbox security or capability checks."),
                 diagnostics = security.Diagnostics.Select(d => new { code = d.Code, message = d.Message, line = d.Line, column = d.Column }).ToList()
             });
             return;

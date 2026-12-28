@@ -57,10 +57,9 @@ public sealed class Phase4Tests
             on: message.received
             runOn: both
             script: |
-              if (Message.FromDomain == "github.com" && Regex.IsMatch(Message.BodyText, @"Merged #\d+"))
-              {
-                  Actions.AddLabel("GitHub/Merged").Archive();
-              }
+              if Message.FromDomain == "github.com" and Regex.IsMatch(Message.BodyText, "Merged #\\d+") then
+                Actions.AddLabel("GitHub/Merged").Archive()
+              end
           - id: desktop-only-rule
             name: Desktop notification only
             enabled: true
@@ -202,8 +201,8 @@ public sealed class Phase4Tests
                 on: message.received
                 runOn: server
                 script: |
-                  var x = System.IO.File.ReadAllText("/etc/passwd");
-                  if (x.Length > 0) Actions.Archive();
+                  local x = io.open("/etc/passwd", "r")
+                  if x ~= nil then Actions.Archive() end
             """;
         using var unsafeReq = AuthJson(HttpMethod.Put, "/v1/automations/spec", jwt, new { spec_yaml = unsafeYaml });
         var unsafeResp = await host.Client.SendAsync(unsafeReq);
@@ -356,7 +355,7 @@ public sealed class Phase4Tests
                     Enabled = true,
                     On = "message.received",
                     RunOn = "server",
-                    Script = "while (true) { }"
+                    Script = "while true do end"
                 },
                 new RuleSpec
                 {
@@ -371,7 +370,7 @@ public sealed class Phase4Tests
             ]
         };
 
-        var runner = new ServerRuleRunner(new RoslynScriptCompiler(), maxTicks: 250, timeout: TimeSpan.FromMilliseconds(500));
+        var runner = new ServerRuleRunner(new LuaScriptEngine(), maxTicks: 250, timeout: TimeSpan.FromMilliseconds(500));
         var now = new DateTimeOffset(2026, 12, 20, 12, 0, 0, TimeSpan.Zero);
         var input = new ServerEvaluationInput(
             new MessageView("m1", "t1", "hi", "body", "body", new EmailAddressView("A", "a@example.com"), [], [], now, false, false, false, "", [], [], [], 0),
@@ -815,7 +814,7 @@ public sealed class Phase4Tests
             _ = builder.Services.AddSingleton<ICloudStore>(cloudStore);
             _ = builder.Services.AddSingleton<IAuthMailer>(new LogAuthMailer(NullLogger<LogAuthMailer>.Instance));
             _ = builder.Services.AddSingleton(jwt);
-            _ = builder.Services.AddSingleton<RoslynScriptCompiler>();
+            _ = builder.Services.AddSingleton<IMailienScriptEngine, LuaScriptEngine>();
             _ = builder.Services.AddSingleton(sp => new AuthEndpoints(
                 cloudStore,
                 sp.GetRequiredService<IAuthMailer>(),

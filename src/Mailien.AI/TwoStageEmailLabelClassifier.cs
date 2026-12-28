@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Mailien.Domain;
 using Microsoft.Extensions.AI;
 
@@ -290,12 +291,26 @@ public sealed class TwoStageEmailLabelClassifier(
         double stage1Confidence,
         CancellationToken cancellationToken)
     {
-        string userPayload = JsonSerializer.Serialize(new
+        var existingLabelsArray = new JsonArray();
+        foreach (var label in existingUserLabels)
+            existingLabelsArray.Add((JsonNode?)label.Name);
+
+        var candidatesArray = new JsonArray();
+        foreach (var c in topCandidates)
         {
-            email = emailSummary,
-            existing_labels = existingUserLabels.Select(l => l.Name).ToList(),
-            decision_top_candidates = topCandidates.Select(c => new { label = c.Label, probability = Math.Round(c.Probability, 4) }).ToList()
-        });
+            candidatesArray.Add((JsonNode)new JsonObject
+            {
+                ["label"] = c.Label,
+                ["probability"] = Math.Round(c.Probability, 4)
+            });
+        }
+
+        string userPayload = new JsonObject
+        {
+            ["email"] = emailSummary,
+            ["existing_labels"] = existingLabelsArray,
+            ["decision_top_candidates"] = candidatesArray
+        }.ToJsonString();
 
         var response = await this.chatClient!.GetResponseAsync(
             [

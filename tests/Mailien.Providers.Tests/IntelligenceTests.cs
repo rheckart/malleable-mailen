@@ -277,8 +277,8 @@ public sealed class IntelligenceTests
                     pattern: "#(\\d+)"
                     group: 1
                 extractorScript: |
-                  var m = Regex.MatchGroup(Message.BodyText, @"\$(\d+\.\d{2})", 1);
-                  if (m.Length > 0) Extract.Set("amount", m);
+                  local m = Regex.MatchGroup(Message.BodyText, "\\$(\\d+\\.\\d{2})", 1)
+                  if #m > 0 then Extract.Set("amount", m) end
             declaredCapabilities:
               - read:mail
               - write:annotations

@@ -1,5 +1,8 @@
+using YamlDotNet.Serialization;
+
 namespace Mailien.Specs;
 
+[YamlSerializable]
 public sealed class LayoutNode
 {
     public string? Type { get; set; }

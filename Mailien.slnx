@@ -10,6 +10,7 @@
     <Project Path="src/Mailien.Providers/Mailien.Providers.csproj" />
     <Project Path="src/Mailien.Intelligence/Mailien.Intelligence.csproj" />
     <Project Path="src/Mailien.Mcp/Mailien.Mcp.csproj" />
+    <Project Path="src/Mailien.AppCore/Mailien.AppCore.csproj" />
     <Project Path="src/Mailien.UI/Mailien.UI.csproj" />
     <Project Path="src/Mailien.Desktop.Core/Mailien.Desktop.Core.csproj" />
     <Project Path="src/Mailien.Desktop/Mailien.Desktop.csproj" />

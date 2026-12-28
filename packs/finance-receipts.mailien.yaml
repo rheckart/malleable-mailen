@@ -44,14 +44,13 @@ rules:
     on: message.received
     runOn: both
     script: |
-      if (Message.Subject.Contains("receipt", StringComparison.OrdinalIgnoreCase))
-      {
-          var rawAmount = Regex.MatchGroup(Message.BodyText, @"\$(\d+(?:\.\d{2})?)", 1);
-          if (decimal.TryParse(rawAmount, out var amount) && amount > 0m && amount < 25m)
-          {
-              Actions.AddLabel("Receipts/Small").MarkRead().Archive();
-          }
-      }
+      if Message.SubjectContains("receipt") then
+        local rawAmount = Regex.MatchGroup(Message.BodyText, "\\$(\\d+(?:\\.\\d{2})?)", 1)
+        local amount = tonumber(rawAmount)
+        if amount ~= nil and amount > 0 and amount < 25 then
+          Actions.AddLabel("Receipts/Small").MarkRead().Archive()
+        end
+      end
 lenses:
   - id: invoice-extractor
     name: Invoice & Receipt Extractor

@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 
 namespace Mailien.AI;
 
@@ -66,24 +67,28 @@ public sealed class GeminiDecisionsClient(
         string effectiveModel = string.IsNullOrWhiteSpace(model) ? DefaultModel : model.Trim();
         string endpoint = $"{this.baseUrl}/decisions";
 
-        var payload = new Dictionary<string, object>
+        var criteriaObj = new JsonObject();
+        foreach (var (key, val) in criteria)
+            criteriaObj[key] = val;
+
+        var payload = new JsonObject
         {
             ["model"] = effectiveModel,
             ["input"] = input ?? string.Empty,
-            ["questions"] = new Dictionary<string, object>
+            ["questions"] = new JsonObject
             {
-                ["label"] = new Dictionary<string, object>
+                ["label"] = new JsonObject
                 {
                     ["type"] = "choice",
                     ["instructions"] = instructions,
-                    ["criteria"] = criteria
+                    ["criteria"] = criteriaObj
                 }
             }
         };
 
         using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
         {
-            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+            Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
         };
         _ = req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
 

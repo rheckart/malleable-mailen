@@ -1,5 +1,8 @@
+using YamlDotNet.Serialization;
+
 namespace Mailien.Specs;
 
+[YamlSerializable]
 public sealed class RuleSpec
 {
     public string Id { get; set; } = string.Empty;
@@ -13,6 +16,7 @@ public sealed class RuleSpec
     public List<RuleActionSpec> Then { get; set; } = [];
 }
 
+[YamlSerializable]
 public sealed class RuleConditionSpec
 {
     public string? Query { get; set; }
@@ -32,6 +36,7 @@ public sealed class RuleConditionSpec
     public List<RuleConditionSpec>? Any { get; set; }
 }
 
+[YamlSerializable]
 public sealed class RuleActionSpec
 {
     public string Type { get; set; } = string.Empty;

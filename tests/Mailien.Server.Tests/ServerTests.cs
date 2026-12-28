@@ -699,7 +699,7 @@ public sealed class ServerIntegrationTests
               - id: exfil
                 name: Read secrets
                 on: message.received
-                script: System.IO.File.ReadAllText("/etc/passwd").Length > 0
+                script: io.open("/etc/passwd", "r")
             """;
 
         const string goodSpec = """
@@ -716,7 +716,7 @@ public sealed class ServerIntegrationTests
               - id: outages
                 name: Alert on critical outages
                 on: message.received
-                script: Message.Subject.Contains("Critical")
+                script: Message.SubjectContains("Critical")
                 then:
                   - type: notify_urgent
             """;
@@ -735,7 +735,8 @@ public sealed class ServerIntegrationTests
         var body = await resp.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(2, body.GetProperty("attempts").GetInt32());
         Assert.Equal("Added critical outage alert rule.", body.GetProperty("diff_summary").GetString());
-        Assert.True(body.GetProperty("capabilities").GetProperty("requires_jit_runtime").GetBoolean());
+        Assert.False(body.GetProperty("capabilities").GetProperty("requires_jit_runtime").GetBoolean());
+        Assert.True(body.GetProperty("capabilities").GetProperty("is_aot_mobile_safe").GetBoolean());
 
         // Verify diagnostic was actually fed back to the LLM on attempt 2
         Assert.Equal(2, app.Chat.ReceivedMessages.Count);
@@ -848,7 +849,7 @@ public sealed class ServerIntegrationTests
               - id: bad
                 name: Bad
                 on: message.received
-                script: System.Diagnostics.Process.Start("sh") != null
+                script: os.execute("sh")
             """;
 
         const string undeclaredCapPack = """

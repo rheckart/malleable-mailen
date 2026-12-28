@@ -27,7 +27,7 @@ public sealed class ScamShieldAiAnalyzer(IChatClient chatClient)
             LinkHosts = context.LinkHosts ?? []
         };
 
-        string userJson = JsonSerializer.Serialize(normalized);
+        string userJson = JsonSerializer.Serialize(normalized, AiJsonContext.Default.ScamContext);
         var messages = new List<ChatMessage>
         {
             new(ChatRole.System, SystemPrompt),

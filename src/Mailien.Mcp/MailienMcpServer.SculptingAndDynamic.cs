@@ -43,7 +43,7 @@ public sealed partial class MailienMcpServer
             if (string.IsNullOrWhiteSpace(export.Name) || !seen.Add(export.Name))
                 continue;
 
-            tools.Add(MakeToolDef(
+            tools.Add((JsonNode)MakeToolDef(
                 export.Name,
                 string.IsNullOrWhiteSpace(export.Description)
                     ? $"Dynamic WorkspaceSpec export tool '{export.Id}'."
@@ -71,7 +71,7 @@ public sealed partial class MailienMcpServer
             if (string.IsNullOrWhiteSpace(export.Id))
                 continue;
 
-            resources.Add(new JsonObject
+            resources.Add((JsonNode)new JsonObject
             {
                 ["uri"] = $"mailien://exports/{Uri.EscapeDataString(export.Id)}",
                 ["name"] = string.IsNullOrWhiteSpace(export.Name) ? export.Id : export.Name,
@@ -91,7 +91,7 @@ public sealed partial class MailienMcpServer
             if (string.IsNullOrWhiteSpace(export.Name) || !seen.Add(export.Name))
                 continue;
 
-            prompts.Add(new JsonObject
+            prompts.Add((JsonNode)new JsonObject
             {
                 ["name"] = export.Name,
                 ["description"] = export.Description,
@@ -166,7 +166,7 @@ public sealed partial class MailienMcpServer
 
             var arr = new JsonArray();
             foreach (var a in annotations.Skip(offset).Take(limit))
-                arr.Add(AnnotationToJson(a));
+                arr.Add((JsonNode)AnnotationToJson(a));
 
             return (new JsonObject
             {
@@ -199,7 +199,7 @@ public sealed partial class MailienMcpServer
 
         var threadArr = new JsonArray();
         foreach (var t in threads)
-            threadArr.Add(ThreadToJson(t));
+            threadArr.Add((JsonNode)ThreadToJson(t));
 
         return (new JsonObject
         {
@@ -259,7 +259,7 @@ public sealed partial class MailienMcpServer
         var components = new JsonArray();
         foreach (var descriptor in ComponentRegistry.Components.Values.OrderBy(c => c.Name, StringComparer.Ordinal))
         {
-            components.Add(new JsonObject
+            components.Add((JsonNode)new JsonObject
             {
                 ["name"] = descriptor.Name,
                 ["description"] = descriptor.Description,
@@ -319,7 +319,7 @@ public sealed partial class MailienMcpServer
         var errorsArr = new JsonArray();
         foreach (var e in validation.Errors)
         {
-            errorsArr.Add(new JsonObject
+            errorsArr.Add((JsonNode)new JsonObject
             {
                 ["code"] = e.Code,
                 ["path"] = e.Path,
@@ -330,7 +330,7 @@ public sealed partial class MailienMcpServer
         var warningsArr = new JsonArray();
         foreach (var w in validation.Warnings)
         {
-            warningsArr.Add(new JsonObject
+            warningsArr.Add((JsonNode)new JsonObject
             {
                 ["code"] = w.Code,
                 ["path"] = w.Path,
@@ -341,7 +341,7 @@ public sealed partial class MailienMcpServer
         var secArr = new JsonArray();
         foreach (var d in security.Diagnostics)
         {
-            secArr.Add(new JsonObject
+            secArr.Add((JsonNode)new JsonObject
             {
                 ["code"] = d.Code,
                 ["message"] = d.Message
@@ -393,7 +393,7 @@ public sealed partial class MailienMcpServer
                 foreach (var (pk, pv) in a.Params)
                     paramsObj[pk] = pv?.ToString();
 
-                actionsArr.Add(new JsonObject
+                actionsArr.Add((JsonNode)new JsonObject
                 {
                     ["type"] = a.Type,
                     ["params"] = paramsObj
@@ -409,7 +409,7 @@ public sealed partial class MailienMcpServer
                 annotationsObj[ns] = fieldsObj;
             }
 
-            resultsArr.Add(new JsonObject
+            resultsArr.Add((JsonNode)new JsonObject
             {
                 ["message_id"] = r.MessageId,
                 ["matched_rules"] = StringListToJson(r.MatchedRules),
@@ -421,7 +421,7 @@ public sealed partial class MailienMcpServer
         var runtimeErrs = new JsonArray();
         foreach (var err in report.RuntimeErrors)
         {
-            runtimeErrs.Add(new JsonObject
+            runtimeErrs.Add((JsonNode)new JsonObject
             {
                 ["code"] = err.Code,
                 ["message"] = err.Message
@@ -536,7 +536,7 @@ public sealed partial class MailienMcpServer
         var diagnostics = new JsonArray();
         foreach (var d in res.Diagnostics)
         {
-            diagnostics.Add(new JsonObject
+            diagnostics.Add((JsonNode)new JsonObject
             {
                 ["code"] = d.Code,
                 ["message"] = d.Message

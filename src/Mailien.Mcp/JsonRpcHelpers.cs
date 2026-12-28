@@ -62,7 +62,7 @@ static class JsonRpcHelpers
         {
             var arr = new JsonArray();
             foreach (string v in enumValues)
-                arr.Add(v);
+                arr.Add((JsonNode?)v);
             o["enum"] = arr;
         }
         return o;
@@ -118,7 +118,7 @@ static class JsonRpcHelpers
         {
             var reqArr = new JsonArray();
             foreach (string r in required)
-                reqArr.Add(r);
+                reqArr.Add((JsonNode?)r);
             schema["required"] = reqArr;
         }
 
@@ -369,7 +369,7 @@ static class JsonRpcHelpers
     {
         var arr = new JsonArray();
         foreach (var a in list)
-            arr.Add(EmailAddrToJson(a));
+            arr.Add((JsonNode)EmailAddrToJson(a));
         return arr;
     }
 
@@ -377,7 +377,7 @@ static class JsonRpcHelpers
     {
         var arr = new JsonArray();
         foreach (string s in list)
-            arr.Add(s);
+            arr.Add((JsonNode?)s);
         return arr;
     }
 
@@ -414,7 +414,7 @@ static class JsonRpcHelpers
         var atts = new JsonArray();
         foreach (var att in msg.Attachments)
         {
-            atts.Add(new JsonObject
+            atts.Add((JsonNode)new JsonObject
             {
                 ["id"] = att.Id,
                 ["filename"] = att.Filename,
@@ -471,7 +471,7 @@ static class JsonRpcHelpers
         var atts = new JsonArray();
         foreach (var att in d.Attachments)
         {
-            atts.Add(new JsonObject
+            atts.Add((JsonNode)new JsonObject
             {
                 ["id"] = att.Id,
                 ["filename"] = att.Filename,
@@ -614,7 +614,7 @@ static class JsonRpcHelpers
         var idsArr = new JsonArray();
         foreach (var id in identities)
         {
-            idsArr.Add(new JsonObject
+            idsArr.Add((JsonNode)new JsonObject
             {
                 ["id"] = id.Id,
                 ["name"] = id.Name,

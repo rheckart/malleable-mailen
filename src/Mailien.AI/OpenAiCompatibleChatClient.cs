@@ -2,6 +2,7 @@ using System.Net.Http.Headers;
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 
 namespace Mailien.AI;
@@ -43,30 +44,34 @@ public sealed class OpenAiCompatibleChatClient : IChatClient
         string endpoint = $"{baseUrl}/chat/completions";
         bool isOpenRouter = !selfHosted || baseUrl.Contains("openrouter.ai", StringComparison.OrdinalIgnoreCase);
 
-        var formattedMessages = messages.Select(m => new Dictionary<string, string>
+        var formattedMessages = new JsonArray();
+        foreach (var m in messages)
         {
-            ["role"] = m.Role == ChatRole.System ? "system"
-                : m.Role == ChatRole.Assistant ? "assistant"
-                : "user",
-            ["content"] = m.Text ?? string.Empty
-        }).ToList();
+            formattedMessages.Add((JsonNode)new JsonObject
+            {
+                ["role"] = m.Role == ChatRole.System ? "system"
+                    : m.Role == ChatRole.Assistant ? "assistant"
+                    : "user",
+                ["content"] = m.Text ?? string.Empty
+            });
+        }
 
-        var payload = new Dictionary<string, object>
+        var payload = new JsonObject
         {
             ["model"] = model,
             ["temperature"] = options?.Temperature ?? 0.1f,
-            ["response_format"] = new Dictionary<string, string> { ["type"] = "json_object" },
+            ["response_format"] = new JsonObject { ["type"] = "json_object" },
             ["messages"] = formattedMessages
         };
 
         if (isOpenRouter)
         {
-            payload["provider"] = new Dictionary<string, string> { ["data_collection"] = "deny" };
+            payload["provider"] = new JsonObject { ["data_collection"] = "deny" };
         }
 
         using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
         {
-            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+            Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
         };
         if (!string.IsNullOrEmpty(apiKey))
             req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);

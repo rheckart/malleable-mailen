@@ -7,24 +7,43 @@ using YamlDotNet.Serialization.NamingConventions;
 
 namespace Mailien.Specs;
 
+[JsonSourceGenerationOptions(
+    PropertyNamingPolicy = JsonKnownNamingPolicy.SnakeCaseLower,
+    DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    WriteIndented = false)]
+[JsonSerializable(typeof(WorkspaceSpec))]
+[JsonSerializable(typeof(List<object>))]
+[JsonSerializable(typeof(List<string>))]
+[JsonSerializable(typeof(object[]))]
+[JsonSerializable(typeof(string[]))]
+[JsonSerializable(typeof(Dictionary<string, object>))]
+[JsonSerializable(typeof(Dictionary<object, object>))]
+[JsonSerializable(typeof(Dictionary<string, string>))]
+[JsonSerializable(typeof(string))]
+[JsonSerializable(typeof(bool))]
+[JsonSerializable(typeof(int))]
+[JsonSerializable(typeof(long))]
+[JsonSerializable(typeof(double))]
+[JsonSerializable(typeof(decimal))]
+[JsonSerializable(typeof(float))]
+[JsonSerializable(typeof(JsonElement))]
+sealed partial class WorkspaceSpecJsonContext : JsonSerializerContext
+{
+}
+
 public static class WorkspaceSpecCodec
 {
-    static readonly IDeserializer YamlDeserializer = new DeserializerBuilder()
+    static readonly StaticContext YamlContext = new DynamicWorkspaceSpecYamlContext(new WorkspaceSpecYamlContext());
+
+    static readonly IDeserializer YamlDeserializer = new StaticDeserializerBuilder(YamlContext)
         .WithNamingConvention(CamelCaseNamingConvention.Instance)
         .IgnoreUnmatchedProperties()
         .Build();
 
-    static readonly ISerializer YamlSerializer = new SerializerBuilder()
+    static readonly ISerializer YamlSerializer = new StaticSerializerBuilder(YamlContext)
         .WithNamingConvention(CamelCaseNamingConvention.Instance)
         .ConfigureDefaultValuesHandling(DefaultValuesHandling.OmitNull)
         .Build();
-
-    static readonly JsonSerializerOptions JsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        WriteIndented = false
-    };
 
     public static WorkspaceSpec DeserializeYaml(string yaml)
     {
@@ -33,6 +52,15 @@ public static class WorkspaceSpecCodec
 
         var spec = YamlDeserializer.Deserialize<WorkspaceSpec>(yaml);
         return spec ?? throw new FormatException("Workspace spec YAML deserialized to null.");
+    }
+
+    public static LensSpec DeserializeLensYaml(string yaml)
+    {
+        if (string.IsNullOrWhiteSpace(yaml))
+            throw new FormatException("Lens spec YAML is empty.");
+
+        var lens = YamlDeserializer.Deserialize<LensSpec>(yaml);
+        return lens ?? throw new FormatException("Lens spec YAML deserialized to null.");
     }
 
     public static string SerializeYaml(WorkspaceSpec spec)
@@ -46,14 +74,14 @@ public static class WorkspaceSpecCodec
         if (string.IsNullOrWhiteSpace(json))
             throw new FormatException("Workspace spec JSON is empty.");
 
-        var spec = JsonSerializer.Deserialize<WorkspaceSpec>(json, JsonOptions);
+        var spec = JsonSerializer.Deserialize(json, WorkspaceSpecJsonContext.Default.WorkspaceSpec);
         return spec ?? throw new FormatException("Workspace spec JSON deserialized to null.");
     }
 
     public static string SerializeJson(WorkspaceSpec spec)
     {
         ArgumentNullException.ThrowIfNull(spec);
-        return JsonSerializer.Serialize(spec, JsonOptions);
+        return JsonSerializer.Serialize(spec, WorkspaceSpecJsonContext.Default.WorkspaceSpec);
     }
 
     public static string ComputeSha256Hex(string canonicalYaml)

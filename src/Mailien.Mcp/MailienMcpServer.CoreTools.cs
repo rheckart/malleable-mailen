@@ -22,7 +22,7 @@ public sealed partial class MailienMcpServer
         foreach (var acc in accounts)
         {
             var ids = await options.LocalStore.GetIdentitiesAsync(acc.Id, ct).ConfigureAwait(false);
-            arr.Add(AccountToJson(acc, ids));
+            arr.Add((JsonNode)AccountToJson(acc, ids));
         }
 
         return (new JsonObject
@@ -61,7 +61,7 @@ public sealed partial class MailienMcpServer
             var mbs = await options.LocalStore.GetMailboxesAsync(acc.Id, ct).ConfigureAwait(false);
             foreach (var mb in mbs)
             {
-                arr.Add(MailboxToJson(mb));
+                arr.Add((JsonNode)MailboxToJson(mb));
                 string? role = mb.Role?.ToLowerInvariant();
                 if (role is not null && unifiedUnread.ContainsKey(role))
                 {
@@ -171,7 +171,7 @@ public sealed partial class MailienMcpServer
             .ToList();
         var arr = new JsonArray();
         foreach (var t in slice)
-            arr.Add(ThreadToJson(t));
+            arr.Add((JsonNode)ThreadToJson(t));
 
         return (new JsonObject
         {
@@ -348,7 +348,7 @@ public sealed partial class MailienMcpServer
         var slice = results.Skip(offset).Take(limit).ToList();
         var arr = new JsonArray();
         foreach (var t in slice)
-            arr.Add(ThreadToJson(t));
+            arr.Add((JsonNode)ThreadToJson(t));
 
         return (new JsonObject
         {
@@ -390,7 +390,7 @@ public sealed partial class MailienMcpServer
 
         var msgArr = new JsonArray();
         foreach (var m in msgs)
-            msgArr.Add(MessageToJson(m, format, maxBodyChars));
+            msgArr.Add((JsonNode)MessageToJson(m, format, maxBodyChars));
 
         return (new JsonObject
         {
@@ -574,7 +574,7 @@ public sealed partial class MailienMcpServer
             if (thread is null)
             {
                 failed++;
-                results.Add(new JsonObject
+                results.Add((JsonNode)new JsonObject
                 {
                     ["thread_id"] = tid,
                     ["ok"] = false,
@@ -591,7 +591,7 @@ public sealed partial class MailienMcpServer
 
             await ApplyThreadMutationInternalAsync(thread, mutationKind, effectiveLabel, ct).ConfigureAwait(false);
             succeeded++;
-            results.Add(new JsonObject
+            results.Add((JsonNode)new JsonObject
             {
                 ["thread_id"] = tid,
                 ["ok"] = true,
@@ -1022,7 +1022,7 @@ public sealed partial class MailienMcpServer
             string.IsNullOrEmpty(accountId) ? null : accountId, ct).ConfigureAwait(false);
         var arr = new JsonArray();
         foreach (var d in drafts)
-            arr.Add(DraftToJson(d));
+            arr.Add((JsonNode)DraftToJson(d));
 
         return (new JsonObject
         {
@@ -1148,7 +1148,7 @@ public sealed partial class MailienMcpServer
             string.IsNullOrEmpty(accountId) ? null : accountId, ct).ConfigureAwait(false);
         var arr = new JsonArray();
         foreach (var c in calendars)
-            arr.Add(CalendarToJson(c));
+            arr.Add((JsonNode)CalendarToJson(c));
 
         return (new JsonObject
         {
@@ -1181,7 +1181,7 @@ public sealed partial class MailienMcpServer
         {
             if (visibleIds is not null && !visibleIds.Contains(ev.CalendarId))
                 continue;
-            arr.Add(EventToJson(ev));
+            arr.Add((JsonNode)EventToJson(ev));
         }
 
         return (new JsonObject
@@ -1337,7 +1337,7 @@ public sealed partial class MailienMcpServer
             string.IsNullOrEmpty(accountId) ? null : accountId, ct).ConfigureAwait(false);
         var arr = new JsonArray();
         foreach (var b in books)
-            arr.Add(AddressBookToJson(b));
+            arr.Add((JsonNode)AddressBookToJson(b));
 
         return (new JsonObject
         {
@@ -1360,7 +1360,7 @@ public sealed partial class MailienMcpServer
 
         var arr = new JsonArray();
         foreach (var c in contacts)
-            arr.Add(ContactToJson(c));
+            arr.Add((JsonNode)ContactToJson(c));
 
         return (new JsonObject
         {
@@ -1468,7 +1468,7 @@ public sealed partial class MailienMcpServer
         foreach (var a in assessments)
         {
             if (a.LocalScore > 0 || a.AiVerdict is not null || string.Equals(a.UserVerdict, "scam", StringComparison.OrdinalIgnoreCase))
-                arr.Add(ScamAssessmentToJson(a));
+                arr.Add((JsonNode)ScamAssessmentToJson(a));
         }
 
         return (new JsonObject
@@ -1509,7 +1509,7 @@ public sealed partial class MailienMcpServer
         {
             var entry = new ScamBlockedEntry("sender", senderEmail, reason, now);
             await options.LocalStore.UpsertBlockedEntryAsync(entry, ct).ConfigureAwait(false);
-            added.Add(BlockedEntryToJson(entry));
+            added.Add((JsonNode)BlockedEntryToJson(entry));
         }
 
         foreach (string? d in domains)
@@ -1518,7 +1518,7 @@ public sealed partial class MailienMcpServer
                 continue;
             var entry = new ScamBlockedEntry("domain", d, reason, now);
             await options.LocalStore.UpsertBlockedEntryAsync(entry, ct).ConfigureAwait(false);
-            added.Add(BlockedEntryToJson(entry));
+            added.Add((JsonNode)BlockedEntryToJson(entry));
         }
 
         if (markAsSpam && !string.IsNullOrEmpty(threadId))
@@ -1567,7 +1567,7 @@ public sealed partial class MailienMcpServer
         var entries = await options.LocalStore.GetBlockedEntriesAsync(ct).ConfigureAwait(false);
         var arr = new JsonArray();
         foreach (var e in entries)
-            arr.Add(BlockedEntryToJson(e));
+            arr.Add((JsonNode)BlockedEntryToJson(e));
 
         return (new JsonObject
         {

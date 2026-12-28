@@ -509,26 +509,26 @@ public sealed class GmailApiProvider(HttpClient httpClient, ISecretStore secrets
             switch (request.Kind)
             {
                 case MailMutationKind.MarkRead:
-                    removeLabels.Add("UNREAD");
+                    removeLabels.Add((JsonNode?)"UNREAD");
                     break;
                 case MailMutationKind.MarkUnread:
-                    addLabels.Add("UNREAD");
+                    addLabels.Add((JsonNode?)"UNREAD");
                     break;
                 case MailMutationKind.Star:
-                    addLabels.Add("STARRED");
+                    addLabels.Add((JsonNode?)"STARRED");
                     break;
                 case MailMutationKind.Unstar:
-                    removeLabels.Add("STARRED");
+                    removeLabels.Add((JsonNode?)"STARRED");
                     break;
                 case MailMutationKind.Archive:
-                    removeLabels.Add("INBOX");
+                    removeLabels.Add((JsonNode?)"INBOX");
                     break;
                 case MailMutationKind.AddLabel:
                 {
                         string? labelId = await ResolveGmailLabelIdAsync(account, request.MailboxId, request.Label, ct).ConfigureAwait(false);
                     if (string.IsNullOrWhiteSpace(labelId))
                         throw new ProviderRejectedException($"Gmail label '{request.Label ?? request.MailboxId}' does not exist.");
-                    addLabels.Add(labelId);
+                    addLabels.Add((JsonNode?)labelId);
                     break;
                 }
                 case MailMutationKind.RemoveLabel:
@@ -536,15 +536,15 @@ public sealed class GmailApiProvider(HttpClient httpClient, ISecretStore secrets
                         string? labelId = await ResolveGmailLabelIdAsync(account, request.MailboxId, request.Label, ct).ConfigureAwait(false);
                     if (string.IsNullOrWhiteSpace(labelId))
                         throw new ProviderRejectedException($"Gmail label '{request.Label ?? request.MailboxId}' does not exist.");
-                    removeLabels.Add(labelId);
+                    removeLabels.Add((JsonNode?)labelId);
                     break;
                 }
                 case MailMutationKind.MoveToMailbox:
                 {
-                    removeLabels.Add("INBOX");
+                    removeLabels.Add((JsonNode?)"INBOX");
                         string? targetId = await ResolveGmailLabelIdAsync(account, request.MailboxId, request.Label, ct).ConfigureAwait(false);
                     if (!string.IsNullOrWhiteSpace(targetId))
-                        addLabels.Add(targetId);
+                        addLabels.Add((JsonNode?)targetId);
                     break;
                 }
                 default:

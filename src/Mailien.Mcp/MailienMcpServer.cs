@@ -17,7 +17,7 @@ namespace Mailien.Mcp;
 public sealed partial class MailienMcpServer
 {
     readonly MailienMcpOptions options;
-    readonly RoslynScriptCompiler compiler;
+    readonly IMailienScriptEngine compiler;
     readonly InboxSimulator simulator;
     readonly WorkspaceSculptorService? sculptor;
     McpPolicy policy;
@@ -29,7 +29,7 @@ public sealed partial class MailienMcpServer
             throw new ArgumentException("LocalStore is required.", nameof(options));
 
         policy = this.options.Policy;
-        compiler = this.options.ScriptCompiler ?? new RoslynScriptCompiler();
+        compiler = this.options.ScriptCompiler ?? new LuaScriptEngine();
         simulator = this.options.Simulator ?? new InboxSimulator(compiler);
         sculptor = this.options.SculptorService ?? (this.options.ChatClient is not null
             ? new WorkspaceSculptorService(this.options.ChatClient, compiler)
@@ -81,13 +81,13 @@ public sealed partial class MailienMcpServer
             {
                 if (item is not JsonObject itemObj)
                 {
-                    responses.Add(MakeErrorResponse(null, -32600, "Invalid Request in batch."));
+                    responses.Add((JsonNode)MakeErrorResponse(null, -32600, "Invalid Request in batch."));
                     continue;
                 }
 
                 var (resp, hasResp) = await HandleSingleRequestAsync(itemObj, ct).ConfigureAwait(false);
                 if (hasResp && resp is not null)
-                    responses.Add(resp);
+                    responses.Add((JsonNode?)resp);
             }
 
             return responses.Count == 0 ? null : responses.ToJsonString();

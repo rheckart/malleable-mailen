@@ -402,7 +402,7 @@ public sealed class SyncEngine : ISyncEngine
             Id: Guid.NewGuid().ToString("N"),
             AccountId: request.AccountId,
             Kind: request.Kind,
-            PayloadJson: JsonSerializer.Serialize(payload),
+            PayloadJson: JsonSerializer.Serialize(payload, ProvidersJsonContext.Default.OutboxMutationPayload),
             Status: "pending",
             Attempts: 0,
             LastError: null,
@@ -433,7 +433,7 @@ public sealed class SyncEngine : ISyncEngine
             OutboxMutationPayload? payload;
             try
             {
-                payload = JsonSerializer.Deserialize<OutboxMutationPayload>(op.PayloadJson);
+                payload = JsonSerializer.Deserialize(op.PayloadJson, ProvidersJsonContext.Default.OutboxMutationPayload);
             }
             catch (JsonException ex)
             {

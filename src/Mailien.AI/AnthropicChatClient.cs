@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 
 namespace Mailien.AI;
@@ -37,7 +38,7 @@ public sealed class AnthropicChatClient : IChatClient
         string endpoint = $"{baseUrl}/v1/messages";
 
         var systemParts = new List<string>();
-        var formattedMessages = new List<Dictionary<string, string>>();
+        var formattedMessages = new JsonArray();
 
         foreach (var msg in messages)
         {
@@ -50,7 +51,7 @@ public sealed class AnthropicChatClient : IChatClient
             else
             {
                 string role = msg.Role == ChatRole.Assistant ? "assistant" : "user";
-                formattedMessages.Add(new Dictionary<string, string>
+                formattedMessages.Add((JsonNode)new JsonObject
                 {
                     ["role"] = role,
                     ["content"] = text
@@ -58,7 +59,7 @@ public sealed class AnthropicChatClient : IChatClient
             }
         }
 
-        var payload = new Dictionary<string, object>
+        var payload = new JsonObject
         {
             ["model"] = model,
             ["max_tokens"] = options?.MaxOutputTokens ?? DefaultMaxTokens,
@@ -71,7 +72,7 @@ public sealed class AnthropicChatClient : IChatClient
 
         using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
         {
-            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+            Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
         };
         _ = req.Headers.TryAddWithoutValidation("x-api-key", apiKey);
         _ = req.Headers.TryAddWithoutValidation("anthropic-version", AnthropicVersion);

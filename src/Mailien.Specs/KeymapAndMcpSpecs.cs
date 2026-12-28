@@ -1,5 +1,8 @@
+using YamlDotNet.Serialization;
+
 namespace Mailien.Specs;
 
+[YamlSerializable]
 public sealed class KeymapSpec
 {
     public string Keys { get; set; } = string.Empty;
@@ -8,6 +11,7 @@ public sealed class KeymapSpec
     public List<string> Actions { get; set; } = [];
 }
 
+[YamlSerializable]
 public sealed class McpExportSpec
 {
     public string Id { get; set; } = string.Empty;

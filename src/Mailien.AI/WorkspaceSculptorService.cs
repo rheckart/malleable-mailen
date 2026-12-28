@@ -27,12 +27,12 @@ public sealed record SculptResult(
     long InputTokens,
     long OutputTokens);
 
-public sealed class WorkspaceSculptorService(IChatClient chatClient, RoslynScriptCompiler? compiler = null)
+public sealed class WorkspaceSculptorService(IChatClient chatClient, IMailienScriptEngine? engine = null)
 {
     public const int DefaultMaxAttempts = 3;
 
     readonly IChatClient chatClient = chatClient ?? throw new ArgumentNullException(nameof(chatClient));
-    readonly RoslynScriptCompiler compiler = compiler ?? new RoslynScriptCompiler();
+    readonly IMailienScriptEngine compiler = engine ?? new LuaScriptEngine();
 
     public static string BuildSystemPrompt() => $$"""
         You are the Mailien Workspace Sculptor. You edit declarative Mailien WorkspaceSpec YAML files (specVersion: 1).
@@ -42,11 +42,13 @@ public sealed class WorkspaceSculptorService(IChatClient chatClient, RoslynScrip
         Use ONLY the registered components, layout types, events, and rule actions below:
         {{ComponentRegistry.DescribeForPrompt()}}
 
-        When writing optional C# Roslyn scripts (rule.script or lens.extractorScript):
+        When writing optional sandboxed Lua scripts (rule.script or lens.extractorScript):
         - Allowed globals in rule.script: Message, Thread, Sender, Domain, Calendar, Me, Now, Actions, Regex.
         - Allowed globals in lens.extractorScript: Message, Thread, Sender, Domain, Now, Extract, Regex.
-        - Use ONLY Regex.IsMatch / Regex.MatchGroup / Regex.Matches / Regex.Replace (never System.Text.RegularExpressions.Regex directly).
-        - FORBIDDEN: unsafe code, pointers, stackalloc, goto, await/async, typeof, attributes, class/struct/record/namespace/using declarations, dynamic, System.IO, System.Net, System.Diagnostics.Process, System.Reflection, object.GetType(), Activator, Environment, Thread, GC.
+        - Use dot notation (NOT colon notation): e.g. Actions.AddLabel("X").MarkRead().Archive(), Extract.Set("k", v), Regex.MatchGroup(Message.BodyText, pattern, 1), Message.SubjectContains("text"), Message.HasAttachmentExt(".zip"), Calendar.HasMeetingWith(Sender.Email, 7).
+        - Rule scripts may be either a single boolean Lua expression (e.g. Message.SubjectContains("Critical") and Now.Hour < 7) or statements calling Actions.*.
+        - Allowed Lua stdlib globals: string (no string.dump), table, math, bit32, assert, error, ipairs, next, pairs, pcall, select, tonumber, tostring, type, xpcall.
+        - FORBIDDEN: os, io, debug, package, require, load, dofile, loadfile, collectgarbage, coroutine, _G, _ENV, getmetatable, setmetatable, rawget, rawset, rawlen, print, string.dump, global assignments, global function declarations (use 'local function'), mutating host globals, dynamic indexing on Actions/Extract.
         - Keep scripts simple and side-effect-free except through Actions.* or Extract.Set(...).
         - Preserve existing valid parts of the spec unless the user asks to change or remove them.
         - Layout & UI sculpting guidelines:
@@ -199,7 +201,7 @@ public sealed class WorkspaceSculptorService(IChatClient chatClient, RoslynScrip
     static string FormatRepairPrompt(IReadOnlyList<SculptDiagnostic> diagnostics)
     {
         var sb = new System.Text.StringBuilder();
-        _ = sb.AppendLine("The proposed spec failed validation or Roslyn sandbox security checks. Fix ALL issues below and return the complete updated JSON {\"spec_yaml\": ..., \"diff_summary\": ...}:");
+        _ = sb.AppendLine("The proposed spec failed validation or Lua sandbox security checks. Fix ALL issues below and return the complete updated JSON {\"spec_yaml\": ..., \"diff_summary\": ...}:");
         foreach (var d in diagnostics)
             _ = sb.Append("- ").Append(d.Code).Append(": ").AppendLine(d.Message);
         return sb.ToString();

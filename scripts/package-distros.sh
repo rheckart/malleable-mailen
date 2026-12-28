@@ -17,7 +17,7 @@ usage() {
 Usage: scripts/package-distros.sh [options]
 
 Builds self-contained Mailien desktop distributions using DotnetPackaging.Tool
-(multi-file, non-trimmed so Roslyn C# sculpting scripts continue to work).
+(NativeAOT on native host OS; trimmed single-file ReadyToRun fallback when cross-publishing).
 
 Options:
   --arch <x64|arm64>     Target architecture (default: x64)
@@ -95,14 +95,36 @@ case "$ARCH" in
 esac
 
 if [[ -z "$VERSION" ]]; then
-  VERSION="$(sed -nE 's|.*<Version>([^<]+)</Version>.*|\1|p' "$PROJECT_PATH" | head -n 1)"
-  VERSION="${VERSION:-0.8.4}"
+  CSPROJ_VER="$(sed -nE 's|.*<Version>([0-9]+\.[0-9]+\.[0-9]+)</Version>.*|\1|p' "$PROJECT_PATH" | head -n 1 || true)"
+  LATEST_TAG="$(git -C "$REPO_ROOT" tag -l 'v*' --sort=-v:refname 2>/dev/null | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n 1 || true)"
+  if [[ -z "$LATEST_TAG" ]]; then
+    VERSION="${CSPROJ_VER:-0.8.8}"
+  else
+    LATEST_VER="${LATEST_TAG#v}"
+    IFS='.' read -r MAJ MIN PAT <<< "$LATEST_VER"
+    BUMPED_VER="${MAJ}.${MIN}.$((PAT + 1))"
+    if [[ -n "$CSPROJ_VER" ]] && [[ "$(printf '%s\n%s\n' "$LATEST_VER" "$CSPROJ_VER" | sort -V | tail -n 1)" == "$CSPROJ_VER" ]] && [[ "$CSPROJ_VER" != "$LATEST_VER" ]]; then
+      VERSION="$CSPROJ_VER"
+    else
+      VERSION="$BUMPED_VER"
+    fi
+  fi
 fi
+
+UNAME_S="$(uname -s)"
+IS_LINUX_HOST=false
+IS_WINDOWS_HOST=false
+case "$UNAME_S" in
+  Linux*) IS_LINUX_HOST=true ;;
+  MINGW*|MSYS*|CYGWIN*) IS_WINDOWS_HOST=true ;;
+esac
 
 if command -v dotnetpackager >/dev/null 2>&1; then
   PACKAGER="dotnetpackager"
 elif [[ -x "$HOME/.dotnet/tools/dotnetpackager" ]]; then
   PACKAGER="$HOME/.dotnet/tools/dotnetpackager"
+elif [[ -x "$HOME/.dotnet/tools/dotnetpackager.exe" ]]; then
+  PACKAGER="$HOME/.dotnet/tools/dotnetpackager.exe"
 else
   echo "Error: dotnetpackager not found. Install it with:" >&2
   echo "  dotnet tool install --global DotnetPackaging.Tool" >&2
@@ -177,17 +199,39 @@ COMMON_WIN_META=(
 
 if [[ "$NEED_LINUX" == true ]]; then
   rm -rf "$LINUX_PUBLISH_DIR"
-  echo "Publishing Mailien ($LINUX_RID, self-contained multi-file, v$VERSION)..."
-  dotnet publish "$PROJECT_PATH" \
-    -c Release \
-    -r "$LINUX_RID" \
-    --self-contained true \
-    -p:PublishSingleFile=false \
-    -p:PublishTrimmed=false \
-    -p:DebugType=none \
-    -p:DebugSymbols=false \
-    -p:Version="$VERSION" \
-    -o "$LINUX_PUBLISH_DIR"
+  if [[ "$IS_LINUX_HOST" == true ]]; then
+    echo "Publishing Mailien ($LINUX_RID, NativeAOT, v$VERSION)..."
+    dotnet publish "$PROJECT_PATH" \
+      -c Release \
+      -r "$LINUX_RID" \
+      -p:PublishAot=true \
+      -p:StripSymbols=true \
+      -p:CopyOutputSymbolsToPublishDirectory=false \
+      -p:PublishDocumentationFiles=false \
+      -p:DebugType=none \
+      -p:DebugSymbols=false \
+      -p:NativeDebugSymbols=false \
+      -p:Version="$VERSION" \
+      -o "$LINUX_PUBLISH_DIR"
+    rm -f "$LINUX_PUBLISH_DIR"/*.dbg "$LINUX_PUBLISH_DIR"/*.pdb "$LINUX_PUBLISH_DIR"/*.xml
+  else
+    echo "Publishing Mailien ($LINUX_RID, trimmed single-file ReadyToRun fallback — NativeAOT requires Linux host, v$VERSION)..."
+    dotnet publish "$PROJECT_PATH" \
+      -c Release \
+      -r "$LINUX_RID" \
+      --self-contained true \
+      -p:PublishAot=false \
+      -p:PublishSingleFile=true \
+      -p:EnableCompressionInSingleFile=true \
+      -p:PublishTrimmed=true \
+      -p:TrimMode=partial \
+      -p:PublishReadyToRun=true \
+      -p:PublishDocumentationFiles=false \
+      -p:DebugType=none \
+      -p:DebugSymbols=false \
+      -p:Version="$VERSION" \
+      -o "$LINUX_PUBLISH_DIR"
+  fi
   if [[ ! -x "$LINUX_PUBLISH_DIR/mailien" ]]; then
     echo "Error: expected Linux executable '$LINUX_PUBLISH_DIR/mailien' was not produced." >&2
     exit 1
@@ -196,17 +240,38 @@ fi
 
 if [[ "$NEED_WIN" == true ]]; then
   rm -rf "$WIN_PUBLISH_DIR"
-  echo "Publishing Mailien ($WIN_RID, self-contained multi-file, v$VERSION)..."
-  dotnet publish "$PROJECT_PATH" \
-    -c Release \
-    -r "$WIN_RID" \
-    --self-contained true \
-    -p:PublishSingleFile=false \
-    -p:PublishTrimmed=false \
-    -p:DebugType=none \
-    -p:DebugSymbols=false \
-    -p:Version="$VERSION" \
-    -o "$WIN_PUBLISH_DIR"
+  if [[ "$IS_WINDOWS_HOST" == true ]]; then
+    echo "Publishing Mailien ($WIN_RID, NativeAOT, v$VERSION)..."
+    dotnet publish "$PROJECT_PATH" \
+      -c Release \
+      -r "$WIN_RID" \
+      -p:PublishAot=true \
+      -p:CopyOutputSymbolsToPublishDirectory=false \
+      -p:PublishDocumentationFiles=false \
+      -p:DebugType=none \
+      -p:DebugSymbols=false \
+      -p:NativeDebugSymbols=false \
+      -p:Version="$VERSION" \
+      -o "$WIN_PUBLISH_DIR"
+    rm -f "$WIN_PUBLISH_DIR"/*.dbg "$WIN_PUBLISH_DIR"/*.pdb "$WIN_PUBLISH_DIR"/*.xml
+  else
+    echo "Publishing Mailien ($WIN_RID, trimmed single-file ReadyToRun fallback — NativeAOT requires Windows host, v$VERSION)..."
+    dotnet publish "$PROJECT_PATH" \
+      -c Release \
+      -r "$WIN_RID" \
+      --self-contained true \
+      -p:PublishAot=false \
+      -p:PublishSingleFile=true \
+      -p:EnableCompressionInSingleFile=true \
+      -p:PublishTrimmed=true \
+      -p:TrimMode=partial \
+      -p:PublishReadyToRun=true \
+      -p:PublishDocumentationFiles=false \
+      -p:DebugType=none \
+      -p:DebugSymbols=false \
+      -p:Version="$VERSION" \
+      -o "$WIN_PUBLISH_DIR"
+  fi
   if [[ ! -f "$WIN_PUBLISH_DIR/mailien.exe" ]]; then
     echo "Error: expected Windows executable '$WIN_PUBLISH_DIR/mailien.exe' was not produced." >&2
     exit 1
@@ -275,7 +340,7 @@ for t in "${TARGET_ARRAY[@]}"; do
       echo "Building Windows portable archive: $(basename "$OUT")..."
       if command -v zip >/dev/null 2>&1; then
         (cd "$WIN_PUBLISH_DIR" && zip -q -r "$OUT" .)
-      else
+      elif command -v python3 >/dev/null 2>&1; then
         python3 -c '
 import os, sys, zipfile
 src, dst = sys.argv[1], sys.argv[2]
@@ -285,6 +350,18 @@ with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6
             full = os.path.join(root, name)
             zf.write(full, os.path.relpath(full, src))
 ' "$WIN_PUBLISH_DIR" "$OUT"
+      elif command -v python >/dev/null 2>&1; then
+        python -c '
+import os, sys, zipfile
+src, dst = sys.argv[1], sys.argv[2]
+with zipfile.ZipFile(dst, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+    for root, _, files in os.walk(src):
+        for name in sorted(files):
+            full = os.path.join(root, name)
+            zf.write(full, os.path.relpath(full, src))
+' "$WIN_PUBLISH_DIR" "$OUT"
+      else
+        powershell.exe -NoProfile -Command "Compress-Archive -Path '$WIN_PUBLISH_DIR/*' -DestinationPath '$OUT' -Force"
       fi
       BUILT_FILES+=("$OUT")
       ;;

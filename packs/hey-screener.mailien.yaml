@@ -93,10 +93,9 @@ rules:
     on: message.received
     runOn: server
     script: |
-      if (!Sender.InContacts && !Sender.HasSentReplyTo && !Message.HasListUnsubscribe && !Calendar.HasMeetingWith(Sender.Email, TimeSpan.FromDays(7)))
-      {
-          Actions.AddLabel("Screener").SuppressNotification();
-      }
+      if not Sender.InContacts and not Sender.HasSentReplyTo and not Message.HasListUnsubscribe and not Calendar.HasMeetingWith(Sender.Email, 7) then
+        Actions.AddLabel("Screener").SuppressNotification()
+      end
 lenses:
   - id: newsletter-meta
     name: Newsletter Card

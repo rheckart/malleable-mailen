@@ -5,14 +5,12 @@
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <ProjectReference Include="..\Mailien.AppCore\Mailien.AppCore.csproj" />
     <ProjectReference Include="..\Mailien.Domain\Mailien.Domain.csproj" />
     <ProjectReference Include="..\Mailien.Specs\Mailien.Specs.csproj" />
     <ProjectReference Include="..\Mailien.Scripting\Mailien.Scripting.csproj" />
     <ProjectReference Include="..\Mailien.AI\Mailien.AI.csproj" />
     <PackageReference Include="Microsoft.AspNetCore.Components.Web" VersionOverride="11.0.0" />
     <SupportedPlatform Include="browser" />
-  </ItemGroup>
-  <ItemGroup>
-    <EmbeddedResource Include="..\..\packs\*.mailien.yaml" Link="Packs\%(Filename)%(Extension)" LogicalName="Mailien.UI.Packs.%(Filename)%(Extension)" />
   </ItemGroup>
 </Project>

@@ -23,9 +23,9 @@ public sealed record SimulationReport(
     IReadOnlyList<ScriptDiagnostic> RuntimeErrors,
     double ElapsedMs);
 
-public sealed class InboxSimulator(RoslynScriptCompiler? compiler = null)
+public sealed class InboxSimulator(IMailienScriptEngine? engine = null)
 {
-    readonly RoslynScriptCompiler compiler = compiler ?? new RoslynScriptCompiler();
+    readonly IMailienScriptEngine compiler = engine ?? new LuaScriptEngine();
 
     public SimulationReport Simulate(
         WorkspaceSpec spec,

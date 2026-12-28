@@ -2,14 +2,14 @@ specVersion: 1
 metadata:
   name: Dev Triage & Incidents
   slug: dev-triage
-  description: Built for engineers handling GitHub PRs, CI noise, and production outage alerts with custom Roslyn rules and MCP exports.
+  description: Built for engineers handling GitHub PRs, CI noise, and production outage alerts with custom Lua rules and MCP exports.
   version: 1.0.0
   author: Mailien
   tags:
     - engineering
     - github
     - incidents
-    - roslyn
+    - lua
 theme:
   source: omarchy
   density: compact
@@ -62,8 +62,7 @@ rules:
     on: message.received
     runOn: both
     script: |
-      Message.Subject.Contains("Critical", StringComparison.OrdinalIgnoreCase) &&
-      (Message.FromDomain.Contains("pagerduty") || Message.Subject.Contains("OUTAGE", StringComparison.OrdinalIgnoreCase))
+      Message.SubjectContains("Critical") and (string.find(string.lower(Message.FromDomain), "pagerduty", 1, true) ~= nil or Message.SubjectContains("OUTAGE"))
     then:
       - type: label
         params:
@@ -75,20 +74,18 @@ rules:
     on: message.received
     runOn: both
     script: |
-      if (Message.FromDomain == "github.com" && Regex.IsMatch(Message.BodyText, @"Merged #\d+"))
-      {
-          Actions.AddLabel("GitHub/Merged").MarkRead().Archive();
-      }
+      if Message.FromDomain == "github.com" and Regex.IsMatch(Message.BodyText, "Merged #\\d+") then
+        Actions.AddLabel("GitHub/Merged").MarkRead().Archive()
+      end
   - id: risky-new-domain-archive
     name: Flag newly registered domains sending ZIP or HTML attachments
     enabled: true
     on: message.received
     runOn: both
     script: |
-      if (Domain.AgeDays >= 0 && Domain.AgeDays < 14 && Message.Attachments.Any(a => a.Ext == ".zip" || a.Ext == ".html"))
-      {
-          Actions.AddScamScore(60, "Newly registered domain with archive or HTML attachment").EscalateToAi();
-      }
+      if Domain.AgeDays >= 0 and Domain.AgeDays < 14 and (Message.HasAttachmentExt(".zip") or Message.HasAttachmentExt(".html")) then
+        Actions.AddScamScore(60, "Newly registered domain with archive or HTML attachment").EscalateToAi()
+      end
 lenses:
   - id: github-pr
     name: GitHub PR Status
@@ -96,12 +93,11 @@ lenses:
     annotationNamespace: dev.github_pr
     matchQuery: from:github.com
     extractorScript: |
-      var prNum = Regex.MatchGroup(Message.Subject, @"#(\d+)", 1);
-      if (!string.IsNullOrEmpty(prNum))
-      {
-          Extract.Set("prNumber", prNum);
-          Extract.Set("merged", Regex.IsMatch(Message.BodyText, @"Merged #\d+"));
-      }
+      local prNum = Regex.MatchGroup(Message.Subject, "#(\\d+)", 1)
+      if prNum ~= "" then
+        Extract.Set("prNumber", prNum)
+        Extract.Set("merged", Regex.IsMatch(Message.BodyText, "Merged #\\d+"))
+      end
     listChipTemplate: "PR #{{prNumber}}"
     card:
       title: "Pull Request #{{prNumber}}"

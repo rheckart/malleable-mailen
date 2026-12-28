@@ -220,10 +220,10 @@ public sealed class WorkspaceSpecTests
     [Theory]
     [InlineData("classic-omamail.mailien.yaml", true)]
     [InlineData("auto-label-inbox.mailien.yaml", true)]
-    [InlineData("hey-screener.mailien.yaml", false)]
-    [InlineData("dev-triage.mailien.yaml", false)]
-    [InlineData("finance-receipts.mailien.yaml", false)]
-    public void StarterPacks_DeserializeValidateAndPassRoslynSecurity(string fileName, bool expectAotSafe)
+    [InlineData("hey-screener.mailien.yaml", true)]
+    [InlineData("dev-triage.mailien.yaml", true)]
+    [InlineData("finance-receipts.mailien.yaml", true)]
+    public void StarterPacks_DeserializeValidateAndPassLuaSecurity(string fileName, bool expectAotSafe)
     {
         string path = Path.Combine(FindPacksDirectory(), fileName);
         Assert.True(File.Exists(path), $"Starter pack missing: {path}");
@@ -233,7 +233,7 @@ public sealed class WorkspaceSpecTests
         var validation = WorkspaceSpecValidator.Validate(spec);
         Assert.True(validation.IsValid, string.Join("\n", validation.Errors.Select(e => $"{e.Code} {e.Path}: {e.Message}")));
 
-        var compiler = new RoslynScriptCompiler();
+        var compiler = new LuaScriptEngine();
         var analysis = compiler.AnalyzeWorkspaceSpec(spec);
         Assert.True(analysis.IsValid, string.Join("\n", analysis.Diagnostics.Select(d => $"{d.Code}: {d.Message}")));
         Assert.Equal(expectAotSafe, analysis.Capabilities.IsAotMobileSafe);
@@ -267,5 +267,74 @@ public sealed class WorkspaceSpecTests
 
         var validation = WorkspaceSpecValidator.Validate(composed);
         Assert.True(validation.IsValid, string.Join("\n", validation.Errors.Select(e => $"{e.Code}: {e.Message}")));
+    }
+
+    [Fact]
+    public void PropsAndParams_NestedSequencesAndMappings_RoundTripYamlAndJson()
+    {
+        var original = new WorkspaceSpec
+        {
+            SpecVersion = 1,
+            Perspectives =
+            [
+                new PerspectiveSpec
+                {
+                    Id = "board",
+                    Title = "Board",
+                    Layout = new LayoutNode
+                    {
+                        Component = "KanbanBoard",
+                        Props = new Dictionary<string, object?>(StringComparer.Ordinal)
+                        {
+                            ["title"] = "Triage",
+                            ["showUnreadOnly"] = true,
+                            ["maxColumns"] = 3,
+                            ["ratio"] = 1.5,
+                            ["fields"] = new List<object?> { "vendor", "amount" },
+                            ["columns"] = new List<object?>
+                            {
+                                new Dictionary<string, object?>(StringComparer.Ordinal)
+                                {
+                                    ["title"] = "Urgent",
+                                    ["query"] = "label:Outages"
+                                }
+                            }
+                        }
+                    }
+                }
+            ]
+        };
+
+        string yaml = WorkspaceSpecCodec.SerializeYaml(original);
+        var fromYaml = WorkspaceSpecCodec.DeserializeYaml(yaml);
+        var yamlProps = fromYaml.Perspectives[0].Layout.Props;
+
+        Assert.Equal("Triage", yamlProps["title"]);
+        Assert.Equal("true", yamlProps["showUnreadOnly"]?.ToString()?.ToLowerInvariant());
+        Assert.Equal("3", yamlProps["maxColumns"]?.ToString());
+        Assert.Equal("1.5", yamlProps["ratio"]?.ToString());
+
+        var yamlFields = Assert.IsType<List<object>>(yamlProps["fields"]);
+        Assert.Equal(["vendor", "amount"], [.. yamlFields.Select(x => x?.ToString() ?? string.Empty)]);
+
+        var yamlCols = Assert.IsType<List<object>>(yamlProps["columns"]);
+        var yamlCol = Assert.IsType<System.Collections.IDictionary>(Assert.Single(yamlCols), exactMatch: false);
+        Assert.Equal("Urgent", yamlCol["title"]?.ToString());
+        Assert.Equal("label:Outages", yamlCol["query"]?.ToString());
+
+        string json = WorkspaceSpecCodec.SerializeJson(fromYaml);
+        var fromJson = WorkspaceSpecCodec.DeserializeJson(json);
+        var jsonProps = fromJson.Perspectives[0].Layout.Props;
+
+        Assert.Equal("Triage", jsonProps["title"]?.ToString());
+        var jsonFields = Assert.IsType<System.Text.Json.JsonElement>(jsonProps["fields"]);
+        Assert.Equal(System.Text.Json.JsonValueKind.Array, jsonFields.ValueKind);
+        Assert.Equal(["vendor", "amount"], [.. jsonFields.EnumerateArray().Select(e => e.GetString() ?? string.Empty)]);
+
+        var jsonCols = Assert.IsType<System.Text.Json.JsonElement>(jsonProps["columns"]);
+        Assert.Equal(System.Text.Json.JsonValueKind.Array, jsonCols.ValueKind);
+        var jsonCol = Assert.Single(jsonCols.EnumerateArray());
+        Assert.Equal("Urgent", jsonCol.GetProperty("title").GetString());
+        Assert.Equal("label:Outages", jsonCol.GetProperty("query").GetString());
     }
 }

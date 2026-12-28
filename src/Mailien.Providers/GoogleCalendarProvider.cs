@@ -235,7 +235,7 @@ public sealed class GoogleCalendarProvider(HttpClient httpClient, ISecretStore s
         {
             var attendees = new JsonArray();
             foreach (string email in calendarEvent.AttendeeEmails)
-                attendees.Add(new JsonObject { ["email"] = email });
+                attendees.Add((JsonNode)new JsonObject { ["email"] = email });
             body["attendees"] = attendees;
         }
 

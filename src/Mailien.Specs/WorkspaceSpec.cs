@@ -1,5 +1,8 @@
+using YamlDotNet.Serialization;
+
 namespace Mailien.Specs;
 
+[YamlSerializable]
 public sealed class WorkspaceSpec
 {
     public int SpecVersion { get; set; } = 1;
@@ -14,6 +17,7 @@ public sealed class WorkspaceSpec
     public List<string> DeclaredCapabilities { get; set; } = [];
 }
 
+[YamlSerializable]
 public sealed class SpecMetadata
 {
     public string Name { get; set; } = string.Empty;
@@ -24,6 +28,7 @@ public sealed class SpecMetadata
     public List<string> Tags { get; set; } = [];
 }
 
+[YamlSerializable]
 public sealed class ThemeSpec
 {
     public string Source { get; set; } = "omarchy";

@@ -34,7 +34,7 @@ public sealed record MailienMcpOptions
     public Func<IReadOnlyList<SimulationEmail>>? SimulationEmailsProvider { get; init; }
     public WorkspaceSculptorService? SculptorService { get; init; }
     public IChatClient? ChatClient { get; init; }
-    public RoslynScriptCompiler? ScriptCompiler { get; init; }
+    public IMailienScriptEngine? ScriptCompiler { get; init; }
     public InboxSimulator? Simulator { get; init; }
     public Action<McpAuditEntry>? AuditCallback { get; init; }
     public Guid AuditUserId { get; init; }

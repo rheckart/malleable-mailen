@@ -1,5 +1,7 @@
+using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Mailien.Domain;
 using Mailien.Domain.Contracts;
 using Mailien.Scripting;
@@ -67,18 +69,20 @@ public sealed class WorkspaceRuleExecutionEngine(
     ILocalStore store,
     ISyncEngine syncEngine,
     TwoStageEmailLabelClassifier classifier,
-    RoslynScriptCompiler? compiler = null,
+    IMailienScriptEngine? engine = null,
     TimeProvider? timeProvider = null) : IDisposable
 {
     public const string AutoLabelAnnotationNamespace = "mailien.auto_label";
     public const int DefaultMaxClassifyPerAccount = 25;
+    const int MaxCachedRuleScripts = 256;
 
     readonly ILocalStore store = store ?? throw new ArgumentNullException(nameof(store));
     readonly ISyncEngine syncEngine = syncEngine ?? throw new ArgumentNullException(nameof(syncEngine));
     readonly TwoStageEmailLabelClassifier classifier = classifier ?? throw new ArgumentNullException(nameof(classifier));
-    readonly RoslynScriptCompiler compiler = compiler ?? new RoslynScriptCompiler();
+    readonly IMailienScriptEngine compiler = engine ?? new LuaScriptEngine();
     readonly TimeProvider time = timeProvider ?? TimeProvider.System;
     readonly SemaphoreSlim runGate = new(1, 1);
+    readonly ConcurrentDictionary<string, ScriptCompilationResult<IMailienCompiledRule>> ruleScriptCache = new(StringComparer.Ordinal);
 
     public static bool MatchesTarget(string? runOn, string target) =>
         string.IsNullOrWhiteSpace(runOn)
@@ -118,66 +122,58 @@ public sealed class WorkspaceRuleExecutionEngine(
 
             var compiledRules = new List<(RuleSpec Rule, CompiledScript<IMailienCompiledRule>? Script)>();
             var compileErrors = new List<string>();
-            try
+            foreach (var rule in eligibleRules)
             {
-                foreach (var rule in eligibleRules)
+                CompiledScript<IMailienCompiledRule>? compiled = null;
+                if (!string.IsNullOrWhiteSpace(rule.Script))
                 {
-                    CompiledScript<IMailienCompiledRule>? compiled = null;
-                    if (!string.IsNullOrWhiteSpace(rule.Script))
+                    var res = GetOrCompileRule(rule.Script);
+                    if (!res.Success)
                     {
-                        var res = this.compiler.CompileRule(rule.Script);
-                        if (!res.Success)
-                        {
-                            compileErrors.Add($"Rule '{rule.Id}' compile failed: {string.Join("; ", res.Diagnostics.Select(d => d.Message))}");
-                            continue;
-                        }
-                        compiled = res.Script;
+                        compileErrors.Add($"Rule '{rule.Id}' compile failed: {string.Join("; ", res.Diagnostics.Select(d => d.Message))}");
+                        continue;
                     }
-                    compiledRules.Add((rule, compiled));
+                    compiled = res.Script;
                 }
-
-                // Shared contact & calendar context across accounts
-                var now = time.GetUtcNow();
-                var contacts = await this.store.GetContactsAsync(limit: 1000, ct: ct).ConfigureAwait(false);
-                var contactMap = new Dictionary<string, ContactRecord>(StringComparer.OrdinalIgnoreCase);
-                foreach (var c in contacts)
-                {
-                    foreach (string em in c.Emails)
-                    {
-                        if (!string.IsNullOrWhiteSpace(em))
-                            _ = contactMap.TryAdd(em.Trim(), c);
-                    }
-                }
-
-                var events = await this.store.GetCalendarEventsAsync(now.AddDays(-1), now.AddDays(30), ct: ct).ConfigureAwait(false);
-                var meetings = events
-                    .SelectMany(e => e.AttendeeEmails.Select(a => (a, e.Start, e.End)))
-                    .ToList();
-                var calendarView = new CalendarView(meetings, now);
-
-                var summaries = new List<AccountRuleExecutionSummary>(targetAccounts.Count);
-                foreach (var account in targetAccounts)
-                {
-                    ct.ThrowIfCancellationRequested();
-                    var summary = await ExecuteForAccountAsync(
-                        account,
-                        compiledRules,
-                        compileErrors,
-                        contactMap,
-                        calendarView,
-                        now,
-                        opts,
-                        ct).ConfigureAwait(false);
-                    summaries.Add(summary);
-                }
-
-                return new RuleExecutionReport(summaries, sw.Elapsed.TotalMilliseconds);
+                compiledRules.Add((rule, compiled));
             }
-            finally
+
+            // Shared contact & calendar context across accounts
+            var now = time.GetUtcNow();
+            var contacts = await this.store.GetContactsAsync(limit: 1000, ct: ct).ConfigureAwait(false);
+            var contactMap = new Dictionary<string, ContactRecord>(StringComparer.OrdinalIgnoreCase);
+            foreach (var c in contacts)
             {
-                foreach (var (_, script) in compiledRules)
-                    script?.Dispose();
+                foreach (string em in c.Emails)
+                {
+                    if (!string.IsNullOrWhiteSpace(em))
+                        _ = contactMap.TryAdd(em.Trim(), c);
+                }
             }
+
+            var events = await this.store.GetCalendarEventsAsync(now.AddDays(-1), now.AddDays(30), ct: ct).ConfigureAwait(false);
+            var meetings = events
+                .SelectMany(e => e.AttendeeEmails.Select(a => (a, e.Start, e.End)))
+                .ToList();
+            var calendarView = new CalendarView(meetings, now);
+
+            var summaries = new List<AccountRuleExecutionSummary>(targetAccounts.Count);
+            foreach (var account in targetAccounts)
+            {
+                ct.ThrowIfCancellationRequested();
+                var summary = await ExecuteForAccountAsync(
+                    account,
+                    compiledRules,
+                    compileErrors,
+                    contactMap,
+                    calendarView,
+                    now,
+                    opts,
+                    ct).ConfigureAwait(false);
+                summaries.Add(summary);
+            }
+
+            return new RuleExecutionReport(summaries, sw.Elapsed.TotalMilliseconds);
         }
         finally
         {
@@ -442,13 +438,13 @@ public sealed class WorkspaceRuleExecutionEngine(
                     EntityType: "message",
                     EntityId: msg.Id,
                     Namespace: AutoLabelAnnotationNamespace,
-                    JsonPayload: JsonSerializer.Serialize(new
+                    JsonPayload: new JsonObject
                     {
-                        status = "labeled",
-                        label = effectiveName,
-                        stage = "rule",
-                        evaluatedAt = now.ToString("O", CultureInfo.InvariantCulture)
-                    }),
+                        ["status"] = "labeled",
+                        ["label"] = effectiveName,
+                        ["stage"] = "rule",
+                        ["evaluatedAt"] = now.ToString("O", CultureInfo.InvariantCulture)
+                    }.ToJsonString(),
                     UpdatedAt: now), ct).ConfigureAwait(false);
                 return (true, true);
             }
@@ -536,17 +532,27 @@ public sealed class WorkspaceRuleExecutionEngine(
         DateTimeOffset now,
         CancellationToken ct)
     {
-        string payload = JsonSerializer.Serialize(new
+        var candidatesArray = new JsonArray();
+        foreach (var c in result.TopCandidates)
         {
-            status,
-            label = result.LabelName,
-            stage = result.Stage,
-            confidence = Math.Round(result.Confidence, 4),
-            model = result.Model,
-            reason = result.Reason,
-            candidates = result.TopCandidates.Select(c => new { label = c.Label, probability = Math.Round(c.Probability, 4) }).ToList(),
-            evaluatedAt = now.ToString("O", CultureInfo.InvariantCulture)
-        });
+            candidatesArray.Add((JsonNode)new JsonObject
+            {
+                ["label"] = c.Label,
+                ["probability"] = Math.Round(c.Probability, 4)
+            });
+        }
+
+        string payload = new JsonObject
+        {
+            ["status"] = status,
+            ["label"] = result.LabelName,
+            ["stage"] = result.Stage,
+            ["confidence"] = Math.Round(result.Confidence, 4),
+            ["model"] = result.Model,
+            ["reason"] = result.Reason,
+            ["candidates"] = candidatesArray,
+            ["evaluatedAt"] = now.ToString("O", CultureInfo.InvariantCulture)
+        }.ToJsonString();
 
         await this.store.UpsertAnnotationAsync(new AnnotationRecord(
             EntityType: "message",
@@ -692,5 +698,34 @@ public sealed class WorkspaceRuleExecutionEngine(
         }
     }
 
-    public void Dispose() => runGate.Dispose();
+    ScriptCompilationResult<IMailienCompiledRule> GetOrCompileRule(string scriptText)
+    {
+        if (this.ruleScriptCache.TryGetValue(scriptText, out var cached))
+            return cached;
+
+        var compiled = this.compiler.CompileRule(scriptText);
+        if (compiled.Success)
+        {
+            if (this.ruleScriptCache.Count >= MaxCachedRuleScripts)
+                ClearRuleScriptCache();
+            return this.ruleScriptCache.GetOrAdd(scriptText, compiled);
+        }
+
+        return compiled;
+    }
+
+    void ClearRuleScriptCache()
+    {
+        foreach (string key in this.ruleScriptCache.Keys.ToList())
+        {
+            if (this.ruleScriptCache.TryRemove(key, out var entry))
+                entry.Script?.Dispose();
+        }
+    }
+
+    public void Dispose()
+    {
+        ClearRuleScriptCache();
+        runGate.Dispose();
+    }
 }

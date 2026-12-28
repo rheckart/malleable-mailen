@@ -1,5 +1,8 @@
+using YamlDotNet.Serialization;
+
 namespace Mailien.Specs;
 
+[YamlSerializable]
 public sealed class LensSpec
 {
     public string Id { get; set; } = string.Empty;
@@ -13,6 +16,7 @@ public sealed class LensSpec
     public CardTemplateSpec? Card { get; set; }
 }
 
+[YamlSerializable]
 public sealed class RegexExtractorSpec
 {
     public string Field { get; set; } = string.Empty;
@@ -22,6 +26,7 @@ public sealed class RegexExtractorSpec
     public string ValueType { get; set; } = "string";
 }
 
+[YamlSerializable]
 public sealed class CardTemplateSpec
 {
     public string Title { get; set; } = string.Empty;
@@ -32,12 +37,14 @@ public sealed class CardTemplateSpec
     public List<CardActionSpec> Actions { get; set; } = [];
 }
 
+[YamlSerializable]
 public sealed class CardFieldSpec
 {
     public string Label { get; set; } = string.Empty;
     public string Template { get; set; } = string.Empty;
 }
 
+[YamlSerializable]
 public sealed class CardActionSpec
 {
     public string Label { get; set; } = string.Empty;

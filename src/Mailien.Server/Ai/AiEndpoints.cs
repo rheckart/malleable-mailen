@@ -245,7 +245,7 @@ public sealed class AiEndpoints(
         {
             await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status422UnprocessableEntity, new
             {
-                error = new ApiErrorBody("sculpt_validation_failed", "Generated workspace spec failed validation or Roslyn sandbox checks."),
+                error = new ApiErrorBody("sculpt_validation_failed", "Generated workspace spec failed validation or Lua sandbox checks."),
                 diagnostics = result.Diagnostics.Select(d => new { code = d.Code, message = d.Message }).ToList(),
                 attempts = result.Attempts,
                 model = result.Model,

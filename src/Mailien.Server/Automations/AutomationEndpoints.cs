@@ -12,7 +12,7 @@ namespace Mailien.Server.Automations;
 public sealed class AutomationEndpoints(
     ICloudStore cloudStore,
     IPhase4Store phase4Store,
-    RoslynScriptCompiler compiler,
+    IMailienScriptEngine compiler,
     ServerRuleRunner runner,
     ServerConfig config,
     TimeProvider timeProvider)
@@ -22,7 +22,7 @@ public sealed class AutomationEndpoints(
 
     readonly ICloudStore cloudStore = cloudStore;
     readonly IPhase4Store phase4Store = phase4Store;
-    readonly RoslynScriptCompiler compiler = compiler;
+    readonly IMailienScriptEngine compiler = compiler;
     readonly ServerRuleRunner runner = runner;
     readonly ServerConfig config = config;
     readonly TimeProvider timeProvider = timeProvider;
@@ -140,7 +140,7 @@ public sealed class AutomationEndpoints(
         {
             await HttpJsonHelper.WriteJsonAsync(ctx, StatusCodes.Status422UnprocessableEntity, new
             {
-                error = new ApiErrorBody("automation_security_violation", "Automation spec failed Roslyn sandbox security or capability checks."),
+                error = new ApiErrorBody("automation_security_violation", "Automation spec failed Lua sandbox security or capability checks."),
                 diagnostics = security.Diagnostics.Select(d => new { code = d.Code, message = d.Message, line = d.Line, column = d.Column }).ToList()
             });
             return;

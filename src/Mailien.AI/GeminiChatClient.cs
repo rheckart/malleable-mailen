@@ -1,6 +1,7 @@
 using System.Runtime.CompilerServices;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.Extensions.AI;
 
 namespace Mailien.AI;
@@ -60,28 +61,28 @@ public sealed class GeminiChatClient : IChatClient
         string model = string.IsNullOrWhiteSpace(options?.ModelId) ? this.model : options.ModelId!;
         string endpoint = $"{baseUrl}/models/{model}:generateContent";
 
-        var systemParts = new List<object>();
-        var contents = new List<object>();
+        var systemParts = new JsonArray();
+        var contents = new JsonArray();
 
         foreach (var msg in messages)
         {
             string text = msg.Text ?? string.Empty;
             if (msg.Role == ChatRole.System)
             {
-                systemParts.Add(new { text });
+                systemParts.Add((JsonNode)new JsonObject { ["text"] = text });
             }
             else
             {
                 string role = msg.Role == ChatRole.Assistant ? "model" : "user";
-                contents.Add(new
+                contents.Add((JsonNode)new JsonObject
                 {
-                    role,
-                    parts = new[] { new { text } }
+                    ["role"] = role,
+                    ["parts"] = new JsonArray(new JsonObject { ["text"] = text })
                 });
             }
         }
 
-        var generationConfig = new Dictionary<string, object>
+        var generationConfig = new JsonObject
         {
             ["temperature"] = options?.Temperature ?? 0.1f,
             ["responseMimeType"] = "application/json"
@@ -91,26 +92,26 @@ public sealed class GeminiChatClient : IChatClient
         // and default to minimal/low thinking or use thinkingLevel.
         if (model.StartsWith("gemini-2.5", StringComparison.OrdinalIgnoreCase))
         {
-            generationConfig["thinkingConfig"] = new Dictionary<string, int> { ["thinkingBudget"] = 0 };
+            generationConfig["thinkingConfig"] = new JsonObject { ["thinkingBudget"] = 0 };
         }
         else if (model.StartsWith("gemini-3", StringComparison.OrdinalIgnoreCase) ||
                  model.StartsWith("gemini-4", StringComparison.OrdinalIgnoreCase))
         {
             string level = model.Contains("flash", StringComparison.OrdinalIgnoreCase) ? "minimal" : "low";
-            generationConfig["thinkingConfig"] = new Dictionary<string, string> { ["thinkingLevel"] = level };
+            generationConfig["thinkingConfig"] = new JsonObject { ["thinkingLevel"] = level };
         }
 
-        var payload = new Dictionary<string, object>
+        var payload = new JsonObject
         {
             ["contents"] = contents,
             ["generationConfig"] = generationConfig
         };
         if (systemParts.Count > 0)
-            payload["systemInstruction"] = new { parts = systemParts };
+            payload["systemInstruction"] = new JsonObject { ["parts"] = systemParts };
 
         using var req = new HttpRequestMessage(HttpMethod.Post, endpoint)
         {
-            Content = new StringContent(JsonSerializer.Serialize(payload), Encoding.UTF8, "application/json")
+            Content = new StringContent(payload.ToJsonString(), Encoding.UTF8, "application/json")
         };
         _ = req.Headers.TryAddWithoutValidation("x-goog-api-key", apiKey);
 

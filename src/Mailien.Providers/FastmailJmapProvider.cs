@@ -247,7 +247,7 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
     {
         var session = await GetOrDiscoverSessionAsync(account, ct).ConfigureAwait(false);
         var payload = BuildMethodCall([CoreCap, MailCap, SubmissionCap],
-            ["Identity/get", new JsonObject { ["accountId"] = session.PrimaryMailAccountId }, "id1"]);
+            ("Identity/get", new JsonObject { ["accountId"] = session.PrimaryMailAccountId }, "id1"));
         using var doc = await PostJmapAsync(account, session.ApiUrl, payload, ct).ConfigureAwait(false);
         var resp = FindMethodResponse(doc.RootElement, "Identity/get");
         var list = new List<IdentityRecord>();
@@ -343,26 +343,25 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
         string accId = session.PrimaryMailAccountId;
 
         var mbCall = BuildMethodCall([CoreCap, MailCap],
-            ["Mailbox/get", new JsonObject { ["accountId"] = accId }, "mb"],
-            ["Email/query", new JsonObject
+            ("Mailbox/get", new JsonObject { ["accountId"] = accId }, "mb"),
+            ("Email/query", new JsonObject
             {
                 ["accountId"] = accId,
-                ["sort"] = new JsonArray { new JsonObject { ["property"] = "receivedAt", ["isAscending"] = false } },
+                ["sort"] = new JsonArray(new JsonObject { ["property"] = "receivedAt", ["isAscending"] = false }),
                 ["limit"] = 100
-            }, "eq"],
-            ["Email/get", new JsonObject
+            }, "eq"),
+            ("Email/get", new JsonObject
             {
                 ["accountId"] = accId,
                 ["#ids"] = new JsonObject { ["resultOf"] = "eq", ["name"] = "Email/query", ["path"] = "/ids" },
-                ["properties"] = new JsonArray
-                {
+                ["properties"] = new JsonArray(
                     "id", "threadId", "mailboxIds", "keywords", "from", "to", "cc",
                     "subject", "receivedAt", "preview", "textBody", "htmlBody", "bodyValues",
                     "attachments", "header:Authentication-Results", "header:List-Unsubscribe"
-                },
+                ),
                 ["fetchTextBodyValues"] = true,
                 ["fetchHTMLBodyValues"] = true
-            }, "eg"]);
+            }, "eg"));
 
         using var doc = await PostJmapAsync(account, session.ApiUrl, mbCall, ct).ConfigureAwait(false);
         var mailboxes = ParseMailboxes(FindMethodResponse(doc.RootElement, "Mailbox/get"), account.Id);
@@ -391,10 +390,10 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
         {
             var tIdsArr = new JsonArray();
             foreach (string tid in threadIds)
-                tIdsArr.Add(tid);
+                tIdsArr.Add((JsonNode?)tid);
 
             var thPayload = BuildMethodCall([CoreCap, MailCap],
-                ["Thread/get", new JsonObject { ["accountId"] = accId, ["ids"] = tIdsArr }, "tg"]);
+                ("Thread/get", new JsonObject { ["accountId"] = accId, ["ids"] = tIdsArr }, "tg"));
             using var thDoc = await PostJmapAsync(account, session.ApiUrl, thPayload, ct).ConfigureAwait(false);
             var thResp = FindMethodResponse(thDoc.RootElement, "Thread/get");
             if (thResp.TryGetProperty("list", out var thList) && thList.ValueKind == JsonValueKind.Array)
@@ -452,13 +451,13 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
         var mailboxById = mailboxes.ToDictionary(m => m.Id, m => m, StringComparer.Ordinal);
 
         var payload = BuildMethodCall([CoreCap, MailCap],
-            ["Email/get", new JsonObject
+            ("Email/get", new JsonObject
             {
                 ["accountId"] = session.PrimaryMailAccountId,
-                ["ids"] = new JsonArray { messageId },
+                ["ids"] = new JsonArray(messageId),
                 ["fetchTextBodyValues"] = true,
                 ["fetchHTMLBodyValues"] = true
-            }, "g1"]);
+            }, "g1"));
 
         using var doc = await PostJmapAsync(account, session.ApiUrl, payload, ct).ConfigureAwait(false);
         var resp = FindMethodResponse(doc.RootElement, "Email/get");
@@ -510,19 +509,17 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
             {
                 ["text"] = new JsonObject { ["value"] = request.BodyText }
             },
-            ["textBody"] = new JsonArray
-            {
+            ["textBody"] = new JsonArray(
                 new JsonObject { ["partId"] = "text", ["type"] = "text/plain" }
-            }
+            )
         };
 
         if (!string.IsNullOrEmpty(request.BodyHtml))
         {
             emailObj["bodyValues"]!.AsObject()["html"] = new JsonObject { ["value"] = request.BodyHtml };
-            emailObj["htmlBody"] = new JsonArray
-            {
+            emailObj["htmlBody"] = new JsonArray(
                 new JsonObject { ["partId"] = "html", ["type"] = "text/html" }
-            };
+            );
         }
 
         if (sentBox is not null)
@@ -531,9 +528,9 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
         if (request.ReplyTo is not null && !string.IsNullOrWhiteSpace(request.ReplyTo.Email))
             emailObj["replyTo"] = ToJmapAddresses([request.ReplyTo]);
         if (!string.IsNullOrWhiteSpace(request.InReplyTo))
-            emailObj["inReplyTo"] = new JsonArray { request.InReplyTo };
+            emailObj["inReplyTo"] = new JsonArray(request.InReplyTo);
         if (!string.IsNullOrWhiteSpace(request.References))
-            emailObj["references"] = new JsonArray { request.References };
+            emailObj["references"] = new JsonArray(request.References);
 
         if (request.Attachments is { Count: > 0 })
         {
@@ -550,7 +547,7 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
                 };
                 if (att.IsInline && !string.IsNullOrWhiteSpace(att.ContentId))
                     attObj["cid"] = att.ContentId.Trim();
-                attachmentsArr.Add(attObj);
+                attachmentsArr.Add((JsonNode)attObj);
             }
             emailObj["attachments"] = attachmentsArr;
         }
@@ -587,16 +584,16 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
 
         var payload = BuildMethodCall(
             [CoreCap, MailCap, SubmissionCap],
-            ["Email/set", new JsonObject
+            ("Email/set", new JsonObject
             {
                 ["accountId"] = session.PrimaryMailAccountId,
                 ["create"] = new JsonObject { ["draft1"] = emailObj }
-            }, "c1"],
-            ["EmailSubmission/set", new JsonObject
+            }, "c1"),
+            ("EmailSubmission/set", new JsonObject
             {
                 ["accountId"] = session.PrimaryMailAccountId,
                 ["create"] = new JsonObject { ["sub1"] = submissionObj }
-            }, "s1"]);
+            }, "s1"));
 
         using var doc = await PostJmapAsync(account, session.ApiUrl, payload, ct).ConfigureAwait(false);
         var setResp = FindMethodResponse(doc.RootElement, "Email/set");
@@ -625,14 +622,14 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
         {
             var destroyIds = new JsonArray();
             foreach (string id in request.MessageIds)
-                destroyIds.Add(id);
+                destroyIds.Add((JsonNode?)id);
 
             var destroyPayload = BuildMethodCall([CoreCap, MailCap],
-                ["Email/set", new JsonObject
+                ("Email/set", new JsonObject
                 {
                     ["accountId"] = session.PrimaryMailAccountId,
                     ["destroy"] = destroyIds
-                }, "d1"]);
+                }, "d1"));
 
             using var destroyDoc = await PostJmapAsync(account, session.ApiUrl, destroyPayload, ct).ConfigureAwait(false);
             var destroyResp = FindMethodResponse(destroyDoc.RootElement, "Email/set");
@@ -671,15 +668,15 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
         {
             var idArr = new JsonArray();
             foreach (string id in request.MessageIds)
-                idArr.Add(id);
+                idArr.Add((JsonNode?)id);
 
             var fetchPayload = BuildMethodCall([CoreCap, MailCap],
-                ["Email/get", new JsonObject
+                ("Email/get", new JsonObject
                 {
                     ["accountId"] = session.PrimaryMailAccountId,
                     ["ids"] = idArr,
-                    ["properties"] = new JsonArray { "id", "mailboxIds" }
-                }, "f1"]);
+                    ["properties"] = new JsonArray("id", "mailboxIds")
+                }, "f1"));
 
             using var fetchDoc = await PostJmapAsync(account, session.ApiUrl, fetchPayload, ct).ConfigureAwait(false);
             var fetchResp = FindMethodResponse(fetchDoc.RootElement, "Email/get");
@@ -710,11 +707,11 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
         }
 
         var patchPayload = BuildMethodCall([CoreCap, MailCap],
-            ["Email/set", new JsonObject
+            ("Email/set", new JsonObject
             {
                 ["accountId"] = session.PrimaryMailAccountId,
                 ["update"] = updates
-            }, "u1"]);
+            }, "u1"));
 
         using var doc = await PostJmapAsync(account, session.ApiUrl, patchPayload, ct).ConfigureAwait(false);
         var setResp = FindMethodResponse(doc.RootElement, "Email/set");
@@ -871,7 +868,7 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
             return cached;
 
         var payload = BuildMethodCall([CoreCap, MailCap],
-            ["Mailbox/get", new JsonObject { ["accountId"] = session.PrimaryMailAccountId }, "mb"]);
+            ("Mailbox/get", new JsonObject { ["accountId"] = session.PrimaryMailAccountId }, "mb"));
         using var doc = await PostJmapAsync(account, session.ApiUrl, payload, ct).ConfigureAwait(false);
         var parsed = ParseMailboxes(FindMethodResponse(doc.RootElement, "Mailbox/get"), account.Id);
         mailboxCache[account.Id] = parsed;
@@ -964,15 +961,15 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
         }
     }
 
-    static JsonObject BuildMethodCall(string[] capabilities, params JsonArray[] calls)
+    static JsonObject BuildMethodCall(string[] capabilities, params (string Method, JsonObject Args, string CallId)[] calls)
     {
         var usingArr = new JsonArray();
         foreach (string cap in capabilities)
-            usingArr.Add(cap);
+            usingArr.Add((JsonNode?)cap);
 
         var methodCalls = new JsonArray();
-        foreach (var call in calls)
-            methodCalls.Add(call);
+        foreach (var (method, args, callId) in calls)
+            methodCalls.Add((JsonNode)new JsonArray(method, args, callId));
 
         return new JsonObject
         {
@@ -1151,7 +1148,7 @@ public sealed class FastmailJmapProvider(HttpClient httpClient, ISecretStore sec
             var o = new JsonObject { ["email"] = a.Email.Trim() };
             if (!string.IsNullOrWhiteSpace(a.Name))
                 o["name"] = a.Name.Trim();
-            arr.Add(o);
+            arr.Add((JsonNode)o);
         }
         return arr;
     }

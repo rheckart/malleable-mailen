@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Net;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using Mailien.Data;
 using Mailien.Domain;
@@ -538,7 +539,7 @@ public sealed partial class LocalCoreUiDataAdapter(
                 "thread",
                 threadId,
                 "mailien.snooze",
-                JsonSerializer.Serialize(new { until = until.ToString("O") }),
+                new JsonObject { ["until"] = until.ToString("O") }.ToJsonString(),
                 DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
         }
     }

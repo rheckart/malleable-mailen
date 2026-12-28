@@ -1929,7 +1929,7 @@ public sealed partial class LensInspectorDialog : Component
             UiHelpers.Field("Name", new Input { Value = name, ValueChanged = v => name = v }),
             UiHelpers.Field("Annotation Namespace", new Input { Value = ns, ValueChanged = v => ns = v }),
             UiHelpers.Field("Match Query", new Input { Value = query, ValueChanged = v => query = v }),
-            UiHelpers.Field("Extractor Script (optional Roslyn C#)", new Textarea { Value = script, ValueChanged = v => script = v, Rows = 5 })
+            UiHelpers.Field("Extractor Script (optional Lua)", new Textarea { Value = script, ValueChanged = v => script = v, Rows = 5 })
         };
         if (!string.IsNullOrWhiteSpace(error))
             body.Add(UiHelpers.Box("mln-aw-error-box", new UIText(error)));

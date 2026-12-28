@@ -27,7 +27,7 @@ public sealed record ServerEvaluationResult(
     double ElapsedMs);
 
 public sealed class ServerRuleRunner(
-    RoslynScriptCompiler? compiler = null,
+    IMailienScriptEngine? compiler = null,
     int maxTicks = ServerRuleRunner.DefaultMaxTicks,
     TimeSpan? timeout = null,
     long maxAllocatedBytes = ServerRuleRunner.DefaultMaxAllocatedBytes)
@@ -36,7 +36,7 @@ public sealed class ServerRuleRunner(
     public const long DefaultMaxAllocatedBytes = ScriptBudget.DefaultMaxAllocatedBytes;
     public static readonly TimeSpan DefaultTimeout = ScriptBudget.DefaultTimeout;
 
-    readonly RoslynScriptCompiler compiler = compiler ?? new RoslynScriptCompiler();
+    readonly IMailienScriptEngine compiler = compiler ?? new LuaScriptEngine();
     readonly int maxTicks = maxTicks;
     readonly TimeSpan timeout = timeout ?? DefaultTimeout;
     readonly long maxAllocatedBytes = maxAllocatedBytes;

@@ -4,7 +4,7 @@
     <OutputType Condition="'$(RuntimeIdentifier)' == 'win-x64' or '$(RuntimeIdentifier)' == 'win-arm64'">WinExe</OutputType>
     <AssemblyName>mailien</AssemblyName>
     <RootNamespace>Mailien.Desktop</RootNamespace>
-    <Version>0.8.4</Version>
+    <Version>0.8.8</Version>
     <Product>Mailien</Product>
     <Description>Malleable Fastmail, Gmail, and IMAP client for Linux and Windows</Description>
     <Authors>Rob Heckart</Authors>
@@ -13,8 +13,13 @@
     <PackageProjectUrl>https://github.com/rheckart/malleable-mailen</PackageProjectUrl>
     <ImplicitUsings>disable</ImplicitUsings>
     <AwAUIMarkupBuiltInNamespaces>none</AwAUIMarkupBuiltInNamespaces>
+    <PublishAot Condition="'$(PublishAot)' == ''">true</PublishAot>
+    <StripSymbols>true</StripSymbols>
+    <CopyOutputSymbolsToPublishDirectory>false</CopyOutputSymbolsToPublishDirectory>
+    <PublishDocumentationFiles>false</PublishDocumentationFiles>
     <!-- Exclude CS1591 to prevent XML doc slop while keeping GenerateDocumentationFile enabled for IDE0005. -->
-    <NoWarn>$(NoWarn);CS1591</NoWarn>
+    <!-- Exclude IL2104 (Microsoft Learn: third-party assembly trim/AOT summary warning): YamlDotNet 18.1.2 ships unannotated internal reflection paths that Mailien does not call (Mailien.Specs uses StaticDeserializerBuilder/StaticSerializerBuilder with a source-generated StaticContext). -->
+    <NoWarn>$(NoWarn);CS1591;IL2104</NoWarn>
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\Mailien.Desktop.Core\Mailien.Desktop.Core.csproj" />
@@ -24,6 +29,7 @@
     <PackageReference Include="AwAUI.Tailwind" />
     <PackageReference Include="AwAUI.Icons.Lucide" />
     <PackageReference Include="AwAUI.DevTools" />
+    <PackageReference Include="Microsoft.Extensions.DependencyInjection" />
   </ItemGroup>
   <ItemGroup>
     <InternalsVisibleTo Include="Mailien.Desktop.Tests" />
