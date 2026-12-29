@@ -95,6 +95,16 @@ public sealed class KeymapService(WorkspaceStateService state, IMailienUiDataAda
             return true;
         }
 
+        bool matchesActivePerspective = string.IsNullOrWhiteSpace(context)
+            || string.Equals(context, this.state.ActivePerspectiveId, StringComparison.OrdinalIgnoreCase);
+        if (matchesActivePerspective && ActivePerspectiveSupportsThreadNavigation())
+        {
+            if (ChordsEqual(candidate, "j"))
+                return await ExecuteActionsAsync(["select_next"], ct);
+            if (ChordsEqual(candidate, "k"))
+                return await ExecuteActionsAsync(["select_prev"], ct);
+        }
+
         return false;
     }
 
@@ -258,10 +268,82 @@ public sealed class KeymapService(WorkspaceStateService state, IMailienUiDataAda
         return false;
     }
 
+    bool ActivePerspectiveSupportsThreadNavigation()
+    {
+        if (this.state.GetNavigableThreadIds().Count > 0)
+            return true;
+
+        var layout = ResolveActiveLayout(this.state.ActivePerspective);
+        return layout is not null
+            && (LayoutContainsComponent(layout, "QueryThreadList")
+                || LayoutContainsComponent(layout, "DigestPanel")
+                || LayoutContainsComponent(layout, "AnnotationTable")
+                || LayoutContainsComponent(layout, "KanbanBoard")
+                || LayoutContainsComponent(layout, "ScamFeed"));
+    }
+
+    LayoutNode? ResolveActiveLayout(PerspectiveSpec? perspective) =>
+        perspective is null
+            ? null
+            : this.state.IsMobile && perspective.MobileLayout is not null
+                ? perspective.MobileLayout
+                : perspective.Layout;
+
+    static LayoutNode? FindPrimaryListNode(LayoutNode? node)
+    {
+        if (node is null)
+            return null;
+
+        if (string.Equals(node.Component, "QueryThreadList", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(node.Component, "DigestPanel", StringComparison.OrdinalIgnoreCase))
+        {
+            return node;
+        }
+
+        foreach (var child in node.Children)
+        {
+            if (FindPrimaryListNode(child) is { } found)
+                return found;
+        }
+
+        return null;
+    }
+
     async Task MoveSelectionAsync(int delta, CancellationToken ct)
     {
-        string query = string.IsNullOrWhiteSpace(this.state.SearchQuery) ? "in:inbox" : this.state.SearchQuery;
-        var threads = await this.data.QueryThreadsAsync(query, ct: ct);
+        var visibleIds = this.state.GetNavigableThreadIds();
+        if (visibleIds.Count > 0)
+        {
+            int visibleCurrentIndex = -1;
+            if (this.state.SelectedThreadId is not null)
+            {
+                for (int i = 0; i < visibleIds.Count; i++)
+                {
+                    if (string.Equals(visibleIds[i], this.state.SelectedThreadId, StringComparison.Ordinal))
+                    {
+                        visibleCurrentIndex = i;
+                        break;
+                    }
+                }
+            }
+
+            int visibleNextIndex = visibleCurrentIndex < 0
+                ? 0
+                : Math.Clamp(visibleCurrentIndex + delta, 0, visibleIds.Count - 1);
+            this.state.SelectThread(visibleIds[visibleNextIndex]);
+            return;
+        }
+
+        var listNode = FindPrimaryListNode(ResolveActiveLayout(this.state.ActivePerspective));
+        string defaultQuery = listNode is not null
+            ? WidgetHelpers.GetString(listNode.Props, "query", "in:inbox")
+            : "in:inbox";
+        string query = string.IsNullOrWhiteSpace(this.state.SearchQuery) ? defaultQuery : this.state.SearchQuery;
+        string? sort = listNode is not null ? WidgetHelpers.GetString(listNode.Props, "sort") : null;
+        if (string.IsNullOrWhiteSpace(sort))
+            sort = null;
+
+        var threads = await this.data.QueryThreadsAsync(query, sort, ct: ct);
         if (threads.Count == 0)
             return;
 

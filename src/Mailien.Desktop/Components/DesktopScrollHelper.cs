@@ -8,9 +8,89 @@ namespace Mailien.Desktop.Components;
 static class DesktopScrollHelper
 {
     public const double WheelMultiplier = 1.8;
-    public const double TouchpadMultiplier = 1.6;
+    public const double TouchpadMultiplier = 3.2;
+    public const double WaylandTouchpadMultiplier = 4.8;
+    public const double TouchpadAccelStartSpeed = 120.0;
+    public const double TouchpadAccelMaxSpeed = 800.0;
+    public const double TouchpadMaxAccelBoost = 1.85;
     public const double PageStepRatio = 0.875;
     public const double MinPageStep = 40.0;
+
+    static TimeSpan lastTouchpadTimestamp = TimeSpan.Zero;
+    static int lastTouchpadDirX;
+    static int lastTouchpadDirY;
+    static double smoothedSpeed;
+
+    public static bool IsWaylandSession() =>
+        OperatingSystem.IsLinux() && !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("WAYLAND_DISPLAY"));
+
+    public static double EffectiveTouchpadBaseMultiplier =>
+        IsWaylandSession() ? WaylandTouchpadMultiplier : TouchpadMultiplier;
+
+    public static double ComputeScale(bool isPrecise, double rawSpeedUnitsPerSecond, bool isWayland)
+    {
+        if (!isPrecise)
+            return WheelMultiplier;
+
+        double baseScale = isWayland ? WaylandTouchpadMultiplier : TouchpadMultiplier;
+        if (rawSpeedUnitsPerSecond <= TouchpadAccelStartSpeed)
+            return baseScale;
+
+        double t = Math.Clamp(
+            (rawSpeedUnitsPerSecond - TouchpadAccelStartSpeed) / (TouchpadAccelMaxSpeed - TouchpadAccelStartSpeed),
+            0.0,
+            1.0);
+        return baseScale * (1.0 + (t * (TouchpadMaxAccelBoost - 1.0)));
+    }
+
+    internal static void ResetTouchpadGestureState()
+    {
+        lastTouchpadTimestamp = TimeSpan.Zero;
+        lastTouchpadDirX = 0;
+        lastTouchpadDirY = 0;
+        smoothedSpeed = 0.0;
+    }
+
+    static double UpdateAndComputeScale(WheelEvent e, double dx, double dy)
+    {
+        if (!e.IsPrecise)
+            return WheelMultiplier;
+
+        if (e.ScrollPhase is ScrollPhase.Began or ScrollPhase.Cancelled)
+            smoothedSpeed = 0.0;
+
+        double mag = Math.Max(Math.Abs(dx), Math.Abs(dy));
+        int dirX = Math.Abs(dx) >= 0.001 ? Math.Sign(dx) : 0;
+        int dirY = Math.Abs(dy) >= 0.001 ? Math.Sign(dy) : 0;
+        double dtSec = (e.Timestamp - lastTouchpadTimestamp).TotalSeconds;
+
+        if (lastTouchpadTimestamp > TimeSpan.Zero
+            && dtSec is > 0.001 and <= 0.12
+            && ((dirY != 0 && dirY == lastTouchpadDirY) || (dirX != 0 && dirX == lastTouchpadDirX)))
+        {
+            double instantSpeed = mag / dtSec;
+            smoothedSpeed = smoothedSpeed <= 0.0
+                ? instantSpeed
+                : (smoothedSpeed * 0.45) + (instantSpeed * 0.55);
+        }
+        else
+        {
+            smoothedSpeed = 0.0;
+        }
+
+        lastTouchpadTimestamp = e.Timestamp;
+        lastTouchpadDirX = dirX;
+        lastTouchpadDirY = dirY;
+
+        double scale = ComputeScale(isPrecise: true, smoothedSpeed, IsWaylandSession());
+        if (e.ScrollPhase == ScrollPhase.Ended)
+        {
+            smoothedSpeed = 0.0;
+            lastTouchpadTimestamp = TimeSpan.Zero;
+        }
+
+        return scale;
+    }
 
     public static void ConfigurePipeline(UIRoot? root)
     {
@@ -18,15 +98,14 @@ static class DesktopScrollHelper
             return;
 
         pipeline.WheelAnimation = ScrollAnimation.Instant;
+        pipeline.PreciseWheelAnimation = ScrollAnimation.Instant;
+        pipeline.InterpolatePreciseWheel = false;
 
         bool isSoftware =
             (root.Host?.BackendName?.Contains("Software", StringComparison.OrdinalIgnoreCase) ?? false)
             || string.Equals(Environment.GetEnvironmentVariable("AWAUI_RENDERER"), "software", StringComparison.OrdinalIgnoreCase);
         if (isSoftware)
-        {
             pipeline.SmoothScrolling = false;
-            pipeline.InterpolatePreciseWheel = false;
-        }
     }
 
     public static bool IsVerticallyScrollable(Element el) =>
@@ -48,6 +127,7 @@ static class DesktopScrollHelper
             return;
 
         var root = e.Target?.Root;
+        double scale = e.DeltaMode == WheelDeltaMode.Page ? 1.0 : UpdateAndComputeScale(e, dx, dy);
         bool hasOverflowOnRequestedAxis = false;
         var cur = e.Target;
 
@@ -69,22 +149,21 @@ static class DesktopScrollHelper
                     }
                     else
                     {
-                        double scale = e.IsPrecise ? TouchpadMultiplier : WheelMultiplier;
                         stepX = dx * scale;
                         stepY = dy * scale;
                     }
 
-                    bool overflowY = hasY && Math.Abs(stepY) >= 0.001 && sc.MaxOffset.Y > 0.5;
-                    bool overflowX = hasX && Math.Abs(stepX) >= 0.001 && sc.MaxOffset.X > 0.5;
+                    bool overflowY = hasY && Math.Abs(stepY) >= 0.001 && sc.MaxOffset.Y > 0.01;
+                    bool overflowX = hasX && Math.Abs(stepX) >= 0.001 && sc.MaxOffset.X > 0.01;
                     if (overflowY || overflowX)
                         hasOverflowOnRequestedAxis = true;
 
                     bool canMoveY = overflowY
-                        && ((stepY > 0 && sc.OffsetY < sc.MaxOffset.Y - 0.5)
-                            || (stepY < 0 && sc.OffsetY > 0.5));
+                        && ((stepY > 0 && sc.OffsetY < sc.MaxOffset.Y - 0.01)
+                            || (stepY < 0 && sc.OffsetY > 0.01));
                     bool canMoveX = overflowX
-                        && ((stepX > 0 && sc.OffsetX < sc.MaxOffset.X - 0.5)
-                            || (stepX < 0 && sc.OffsetX > 0.5));
+                        && ((stepX > 0 && sc.OffsetX < sc.MaxOffset.X - 0.01)
+                            || (stepX < 0 && sc.OffsetX > 0.01));
 
                     if (canMoveX || canMoveY)
                     {
@@ -242,6 +321,80 @@ static class DesktopScrollHelper
             var found = FindFirstVerticalScroller(root, child);
             if (found is not null)
                 return found;
+        }
+
+        return null;
+    }
+
+    public static bool ScrollChildIntoView(Element? container, Element? child, double margin = 6.0)
+    {
+        if (container is null || child is null || !container.IsAttached || !child.IsAttached)
+            return false;
+
+        var viewRect = container.BoundingRect;
+        var childRect = child.BoundingRect;
+        if (viewRect.Height <= 0.5 || childRect.Height <= 0.5)
+            return false;
+
+        var sc = container.ScrollController;
+        if (sc.MaxOffset.Y <= 0.5)
+            return true;
+
+        double pad = Math.Clamp(margin, 0.0, Math.Max(0.0, (viewRect.Height - childRect.Height) * 0.5));
+        double viewTop = viewRect.Y + pad;
+        double viewBottom = viewRect.Y + viewRect.Height - pad;
+        double childTop = childRect.Y;
+        double childBottom = childRect.Y + childRect.Height;
+
+        double deltaY = childTop < viewTop
+            ? childTop - viewTop
+            : childBottom > viewBottom
+                ? childBottom - viewBottom
+                : 0.0;
+
+        if (Math.Abs(deltaY) >= 0.5)
+        {
+            double nextY = Math.Clamp(sc.OffsetY + deltaY, 0.0, sc.MaxOffset.Y);
+            if (Math.Abs(nextY - sc.OffsetY) >= 0.5)
+                sc.JumpTo(sc.OffsetX, nextY);
+        }
+
+        return true;
+    }
+
+    public static Element? FindDescendantByAttribute(Element? root, string attributeName, string expectedValue)
+    {
+        if (root is null || string.IsNullOrEmpty(attributeName))
+            return null;
+
+        foreach (var child in root.Children)
+        {
+            if (string.Equals(child.GetAttribute(attributeName), expectedValue, StringComparison.Ordinal))
+                return child;
+            if (FindDescendantByAttribute(child, attributeName, expectedValue) is { } nested)
+                return nested;
+        }
+
+        return null;
+    }
+
+    public static Element? FindSelectedThreadRow(Element? root)
+    {
+        if (root is null)
+            return null;
+
+        foreach (var child in root.Children)
+        {
+            string cls = child.ClassName ?? string.Empty;
+            if (cls.Contains("selected", StringComparison.Ordinal)
+                && (cls.Contains("mln-aw-thread-row", StringComparison.Ordinal)
+                    || cls.Contains("mln-aw-table-row", StringComparison.Ordinal)
+                    || cls.Contains("mln-aw-lens-card", StringComparison.Ordinal)))
+            {
+                return child;
+            }
+            if (FindSelectedThreadRow(child) is { } nested)
+                return nested;
         }
 
         return null;

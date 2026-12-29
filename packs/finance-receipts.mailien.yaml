@@ -37,6 +37,13 @@ perspectives:
           minWidth: 320
           props:
             showLenses: true
+keymaps:
+  - keys: j
+    description: Next conversation
+    actions: [select_next]
+  - keys: k
+    description: Previous conversation
+    actions: [select_prev]
 rules:
   - id: auto-archive-small-receipts
     name: Auto-archive receipts under $25

@@ -331,7 +331,16 @@
 
 .mln-aw-thread-row.selected {
   border-color: var(--primary);
+  border-left: 3px solid var(--primary);
+  padding-left: 7px;
   background-color: var(--mln-surface);
+}
+
+.mln-aw-thread-row.selected:hover {
+  border-color: var(--primary);
+  border-left: 3px solid var(--primary);
+  padding-left: 7px;
+  background-color: var(--mln-surface-hover);
 }
 
 .mln-aw-thread-top {
@@ -472,6 +481,12 @@
 
 .mln-aw-lens-card.warning {
   border-color: var(--mln-warning);
+}
+
+.mln-aw-lens-card.selected {
+  border-left: 3px solid var(--primary);
+  padding-left: 8px;
+  background-color: var(--mln-surface-hover);
 }
 
 .mln-aw-kanban-body {

@@ -55,6 +55,13 @@ perspectives:
             minScore: 25
         - component: ThreadReader
           ratio: 3
+keymaps:
+  - keys: j
+    description: Next conversation
+    actions: [select_next]
+  - keys: k
+    description: Previous conversation
+    actions: [select_prev]
 rules:
   - id: wake-for-outages
     name: Wake me for critical outages

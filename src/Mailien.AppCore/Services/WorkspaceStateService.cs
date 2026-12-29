@@ -8,6 +8,8 @@ public sealed class WorkspaceStateService
 {
     readonly ILocalStore? localStore;
     readonly Lock persistGate = new();
+    readonly Lock visibleThreadsGate = new();
+    readonly List<(string SourceId, IReadOnlyList<string> ThreadIds)> visibleThreadLists = [];
     Task persistChain = Task.CompletedTask;
     readonly List<SpecHistoryEntry> history = [];
     readonly List<string> enabledOverlaySlugs = [];
@@ -566,6 +568,66 @@ public sealed class WorkspaceStateService
         IsMobileScopesOpen = false;
         Changed?.Invoke();
         return true;
+    }
+
+    public void SetVisibleThreadIds(string sourceId, IReadOnlyList<string> threadIds)
+    {
+        if (string.IsNullOrWhiteSpace(sourceId))
+            return;
+
+        List<string> normalized = threadIds is null
+            ? []
+            : [.. threadIds.Where(static id => !string.IsNullOrWhiteSpace(id))];
+
+        lock (visibleThreadsGate)
+        {
+            for (int i = 0; i < visibleThreadLists.Count; i++)
+            {
+                if (string.Equals(visibleThreadLists[i].SourceId, sourceId, StringComparison.Ordinal))
+                {
+                    visibleThreadLists[i] = (sourceId, normalized);
+                    return;
+                }
+            }
+            visibleThreadLists.Add((sourceId, normalized));
+        }
+    }
+
+    public void ClearVisibleThreadIds(string sourceId)
+    {
+        if (string.IsNullOrWhiteSpace(sourceId))
+            return;
+
+        lock (visibleThreadsGate)
+        {
+            _ = visibleThreadLists.RemoveAll(entry => string.Equals(entry.SourceId, sourceId, StringComparison.Ordinal));
+        }
+    }
+
+    public IReadOnlyList<string> GetNavigableThreadIds()
+    {
+        string? selected = SelectedThreadId;
+        lock (visibleThreadsGate)
+        {
+            if (!string.IsNullOrWhiteSpace(selected))
+            {
+                for (int i = 0; i < visibleThreadLists.Count; i++)
+                {
+                    var ids = visibleThreadLists[i].ThreadIds;
+                    if (ids.Contains(selected, StringComparer.Ordinal))
+                        return ids;
+                }
+            }
+
+            for (int i = 0; i < visibleThreadLists.Count; i++)
+            {
+                var ids = visibleThreadLists[i].ThreadIds;
+                if (ids.Count > 0)
+                    return ids;
+            }
+        }
+
+        return [];
     }
 
     public void SelectThread(string? threadId, string? messageId = null)

@@ -73,6 +73,13 @@ perspectives:
             title: Paper Trail
         - component: ThreadReader
           ratio: 3
+keymaps:
+  - keys: j
+    description: Next conversation
+    actions: [select_next]
+  - keys: k
+    description: Previous conversation
+    actions: [select_prev]
 rules:
   - id: route-newsletters-to-feed
     name: Route newsletters to The Feed

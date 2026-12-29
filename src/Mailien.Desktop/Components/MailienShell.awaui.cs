@@ -180,7 +180,29 @@ public partial class MailienShell : Component
 
     void OnPreviewPointerDown(PointerEvent e) => lastPointerTarget = e.Target;
 
-    void OnPreviewKeyDown(KeyEvent e) => _ = DesktopScrollHelper.TryHandlePageKey(Root, e, lastPointerTarget);
+    void OnPreviewKeyDown(KeyEvent e)
+    {
+        if (DesktopScrollHelper.TryHandlePageKey(Root, e, lastPointerTarget))
+            return;
+
+        if (!e.DefaultPrevented && ShouldHandleUnfocusedShellKey(e))
+            HandleKeyDown(e);
+    }
+
+    bool ShouldHandleUnfocusedShellKey(KeyEvent e) =>
+        !HasShellRootAncestor(e.Target) && Root?.Overlay?.LayerOf(e.Target) is null;
+
+    static bool HasShellRootAncestor(Element? element)
+    {
+        var cur = element;
+        while (cur is not null)
+        {
+            if ((cur.ClassName ?? string.Empty).Contains("mln-aw-root", StringComparison.Ordinal))
+                return true;
+            cur = cur.Parent;
+        }
+        return false;
+    }
 
     static void HandleWheel(WheelEvent e) => DesktopScrollHelper.HandleWheel(e);
 
@@ -273,7 +295,7 @@ public partial class MailienShell : Component
 
     void HandleKeyDown(KeyEvent e)
     {
-        if (e.DefaultPrevented)
+        if (e.DefaultPrevented || e.IsComposing)
             return;
 
         if (string.Equals(e.Key, "Escape", StringComparison.Ordinal))
@@ -287,7 +309,9 @@ public partial class MailienShell : Component
             return;
         }
 
-        bool isTextInput = e.Target is InputElement || Root?.FocusManager.FocusedElement is InputElement;
+        bool isTextInput = e.Target is InputElement
+            || Root?.FocusManager.FocusedElement is InputElement
+            || Root?.Input.ActiveTextInputElement is not null;
         if (isTextInput)
             return;
 
@@ -300,11 +324,16 @@ public partial class MailienShell : Component
                         Host.State.IsPackPickerOpen || Host.State.IsSculptorOpen ||
                         Host.State.InspectedLens is not null ||
                         labelThread is not null;
-        if (modalOpen && !ctrl && !meta)
+        bool popupOpen = Root is not null && (Root.IsScrollLockActive || Root.IsPointerBlockingActive);
+        if ((modalOpen || popupOpen) && !ctrl && !meta)
             return;
 
         string chord = KeymapService.NormalizeKeyChord(e.Key, ctrl, shift, alt, meta);
         if (!string.IsNullOrWhiteSpace(chord))
-            _ = Host.Keymaps.TryDispatchKeyAsync(chord);
+        {
+            var dispatchTask = Host.Keymaps.TryDispatchKeyAsync(chord);
+            if (dispatchTask.IsCompletedSuccessfully && dispatchTask.Result)
+                e.PreventDefault();
+        }
     }
 }

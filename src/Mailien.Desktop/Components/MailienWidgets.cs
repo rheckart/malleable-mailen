@@ -200,6 +200,7 @@ sealed partial class ThreadRowItem : Component
         var rowDiv = new Div
         {
             Class = rowClass,
+            Attributes = { ["data-thread-id"] = thread.Id },
             OnClick = _ => OnSelectThread(thread.Id),
             Children = [.. rowChildren]
         };
@@ -247,10 +248,14 @@ sealed partial class ThreadRowItem : Component
 
 public sealed partial class QueryThreadListView : MailienWidgetBase
 {
+    readonly string listSourceId = $"query-list:{Guid.NewGuid():N}";
+    readonly Ref<Element> listScrollRef = new();
+    readonly ScrollController listScrollController = new();
     MailienAwAuiHost? host;
     IReadOnlyList<UiThreadSummary> threads = [];
     string? lastQuery;
     string? lastRenderedSelectedThreadId;
+    string? lastScrolledThreadId;
     WorkspaceSpec? lastRenderedSpec;
     int lastOwnedThreadIndex = -1;
     int loadGeneration;
@@ -277,6 +282,7 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
     {
         if (host is not null)
         {
+            host.State.ClearVisibleThreadIds(listSourceId);
             host.State.Changed -= OnStateChanged;
             host.State.DataChanged -= OnDataChanged;
         }
@@ -342,6 +348,13 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
         {
             if (generation != System.Threading.Volatile.Read(ref loadGeneration))
                 return;
+
+            host.State.SetVisibleThreadIds(listSourceId, [.. loadedThreads.Select(static t => t.Id)]);
+            if (queryChanged)
+            {
+                lastScrolledThreadId = null;
+                listScrollController.JumpTo(0, 0);
+            }
 
             string? currentSelected = host.State.SelectedThreadId;
             bool selectedStillInList = !string.IsNullOrWhiteSpace(currentSelected)
@@ -437,12 +450,36 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
             }
         }
 
+        var paneBody = UiHelpers.ScrollBox("mln-aw-pane-body", body);
+        paneBody.Ref = listScrollRef;
+        paneBody.ScrollController = listScrollController;
+
+        if (host.State.SelectedThreadId is { } selectedId
+            && !string.IsNullOrWhiteSpace(selectedId)
+            && !string.Equals(lastScrolledThreadId, selectedId, StringComparison.Ordinal)
+            && threads.Any(t => string.Equals(t.Id, selectedId, StringComparison.Ordinal)))
+        {
+            ScheduleScrollSelectedIntoView(host, selectedId);
+        }
+
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header",
                 UiHelpers.Label(Title),
                 UiHelpers.Label(threads.Count.ToString(CultureInfo.InvariantCulture), "mln-aw-muted")),
-            UiHelpers.ScrollBox("mln-aw-pane-body", body));
+            paneBody);
     }
+
+    void ScheduleScrollSelectedIntoView(MailienAwAuiHost host, string targetId) =>
+        Root?.RequestAfterLayout(() =>
+        {
+            if (!string.Equals(host.State.SelectedThreadId, targetId, StringComparison.Ordinal))
+                return;
+            var listScroll = listScrollRef.Current;
+            var rowEl = DesktopScrollHelper.FindDescendantByAttribute(listScroll, "data-thread-id", targetId)
+                ?? DesktopScrollHelper.FindSelectedThreadRow(listScroll);
+            if (DesktopScrollHelper.ScrollChildIntoView(listScroll, rowEl))
+                lastScrolledThreadId = targetId;
+        });
 
     internal static string ResolveMenuLabel(ContextMenuItemSpec item, UiThreadSummary thread) => string.IsNullOrWhiteSpace(item.AltLabel)
             ? item.Label
@@ -490,6 +527,7 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
         PlainText
     }
 
+    readonly ScrollController readerScrollController = new();
     MailienAwAuiHost? host;
     string? loadedThreadId;
     int loadGeneration;
@@ -543,6 +581,7 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
             messages = [];
             lensCards = [];
             preParsedAstByMessageId = [with(StringComparer.Ordinal)];
+            MailienAwAuiHost.PostToUi(Root, () => readerScrollController.JumpTo(0, 0));
         }
 
         if (string.IsNullOrWhiteSpace(nextThreadId))
@@ -587,7 +626,8 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
             || messages.Count == 0)
         {
             var emptyBody = UiHelpers.ScrollBox("mln-aw-pane-body", UiHelpers.Box("mln-aw-empty", new UIText("Select a conversation to read.")));
-            emptyBody.Key = "reader-body-empty";
+            emptyBody.Key = "reader-body";
+            emptyBody.ScrollController = readerScrollController;
             return UiHelpers.Box("mln-aw-pane",
                 UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Reader")),
                 emptyBody);
@@ -760,7 +800,8 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
         }
 
         var paneBody = UiHelpers.ScrollBox("mln-aw-pane-body", body);
-        paneBody.Key = $"reader-body-{threadId}";
+        paneBody.Key = "reader-body";
+        paneBody.ScrollController = readerScrollController;
 
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header",
@@ -803,6 +844,7 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
                 messages = [];
                 lensCards = [];
                 preParsedAstByMessageId = [with(StringComparer.Ordinal)];
+                readerScrollController.JumpTo(0, 0);
                 host.State.SelectThread(null);
             });
         }
@@ -854,6 +896,7 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
                 messages = [];
                 lensCards = [];
                 preParsedAstByMessageId = [with(StringComparer.Ordinal)];
+                readerScrollController.JumpTo(0, 0);
                 host.State.SelectThread(null);
             });
         }
@@ -902,6 +945,7 @@ public sealed partial class ThreadReaderView : MailienWidgetBase
                 messages = [];
                 lensCards = [];
                 preParsedAstByMessageId = [with(StringComparer.Ordinal)];
+                readerScrollController.JumpTo(0, 0);
                 host.State.SelectThread(null);
             }
             host.State.RaiseDataChanged();
@@ -1022,9 +1066,12 @@ public sealed partial class CorrespondentDossierView : MailienWidgetBase
 
 public sealed partial class KanbanBoardView : MailienWidgetBase
 {
+    readonly string listSourceId = $"kanban:{Guid.NewGuid():N}";
+    readonly Dictionary<string, Ref<Element>> columnScrollRefs = [with(StringComparer.Ordinal)];
     MailienAwAuiHost? host;
     List<(string Title, string Query, IReadOnlyList<UiThreadSummary> Threads)> columns = [];
     string? lastSearchQuery;
+    string? lastScrolledThreadId;
 
     string BoardTitle => WidgetHelpers.GetString(Props, "title",
         WidgetHelpers.IsLabelSourceKanban(Props) ? "Label Swimlanes" : "Kanban Board");
@@ -1044,6 +1091,7 @@ public sealed partial class KanbanBoardView : MailienWidgetBase
     {
         if (host is not null)
         {
+            host.State.ClearVisibleThreadIds(listSourceId);
             host.State.Changed -= OnStateChanged;
             host.State.DataChanged -= OnDataChanged;
         }
@@ -1095,6 +1143,7 @@ public sealed partial class KanbanBoardView : MailienWidgetBase
         var previousColumns = columns;
         columns = cols;
         var allThreads = cols.SelectMany(c => c.Threads).ToList();
+        host.State.SetVisibleThreadIds(listSourceId, [.. allThreads.Select(static t => t.Id).Distinct(StringComparer.Ordinal)]);
         string? currentSelected = host.State.SelectedThreadId;
         bool stillPresent = !string.IsNullOrWhiteSpace(currentSelected)
             && allThreads.Any(t => string.Equals(t.Id, currentSelected, StringComparison.Ordinal));
@@ -1120,9 +1169,17 @@ public sealed partial class KanbanBoardView : MailienWidgetBase
         int colWidth = ColumnWidth;
         string colStyle = $"flex: 1 0 {colWidth}px; min-width: {colWidth}px;";
         var cols = new List<Node>(columns.Count);
+        Ref<Element>? scrollColumnRef = null;
+        string? selectedId = host.State.SelectedThreadId;
 
         foreach (var col in columns)
         {
+            if (!columnScrollRefs.TryGetValue(col.Title, out var colRef))
+            {
+                colRef = new Ref<Element>();
+                columnScrollRefs[col.Title] = colRef;
+            }
+
             int unreadCount = col.Threads.Sum(t => t.UnreadCount);
             var headerBadges = new List<Node>();
             if (unreadCount > 0)
@@ -1138,7 +1195,9 @@ public sealed partial class KanbanBoardView : MailienWidgetBase
             {
                 foreach (var t in col.Threads)
                 {
-                    bool selected = string.Equals(t.Id, host.State.SelectedThreadId, StringComparison.Ordinal);
+                    bool selected = string.Equals(t.Id, selectedId, StringComparison.Ordinal);
+                    if (selected && scrollColumnRef is null)
+                        scrollColumnRef = colRef;
                     bool unread = t.UnreadCount > 0;
                     var cardChildren = new List<Node>
                     {
@@ -1167,11 +1226,15 @@ public sealed partial class KanbanBoardView : MailienWidgetBase
                     {
                         Key = $"{col.Title}:{t.Id}",
                         Class = selected ? "mln-aw-thread-row selected" : "mln-aw-thread-row",
+                        Attributes = { ["data-thread-id"] = t.Id },
                         OnClick = _ => host.State.SelectThread(t.Id),
                         Children = [.. cardChildren]
                     });
                 }
             }
+
+            var colBody = UiHelpers.ScrollBox("mln-aw-kanban-col-body", cardNodes);
+            colBody.Ref = colRef;
 
             cols.Add(new Div
             {
@@ -1183,8 +1246,26 @@ public sealed partial class KanbanBoardView : MailienWidgetBase
                     UiHelpers.Box("mln-aw-kanban-col-head",
                         UiHelpers.Label(col.Title, "mln-aw-thread-sender"),
                         UiHelpers.Box("mln-aw-row", headerBadges)),
-                    UiHelpers.ScrollBox("mln-aw-kanban-col-body", cardNodes)
+                    colBody
                 ]
+            });
+        }
+
+        if (scrollColumnRef is not null
+            && !string.IsNullOrWhiteSpace(selectedId)
+            && !string.Equals(lastScrolledThreadId, selectedId, StringComparison.Ordinal))
+        {
+            var capturedColRef = scrollColumnRef;
+            string targetId = selectedId;
+            Root?.RequestAfterLayout(() =>
+            {
+                if (!string.Equals(host.State.SelectedThreadId, targetId, StringComparison.Ordinal))
+                    return;
+                var listScroll = capturedColRef.Current;
+                var rowEl = DesktopScrollHelper.FindDescendantByAttribute(listScroll, "data-thread-id", targetId)
+                    ?? DesktopScrollHelper.FindSelectedThreadRow(listScroll);
+                if (DesktopScrollHelper.ScrollChildIntoView(listScroll, rowEl))
+                    lastScrolledThreadId = targetId;
             });
         }
 
@@ -1198,8 +1279,12 @@ public sealed partial class KanbanBoardView : MailienWidgetBase
 
 public sealed partial class AnnotationTableView : MailienWidgetBase
 {
+    readonly string listSourceId = $"annotations:{Guid.NewGuid():N}";
+    readonly Ref<Element> listScrollRef = new();
+    readonly ScrollController listScrollController = new();
     MailienAwAuiHost? host;
     IReadOnlyList<UiAnnotationRow> rows = [];
+    string? lastScrolledThreadId;
 
     protected override void OnMount()
     {
@@ -1213,6 +1298,7 @@ public sealed partial class AnnotationTableView : MailienWidgetBase
     {
         if (host is not null)
         {
+            host.State.ClearVisibleThreadIds(listSourceId);
             host.State.Changed -= OnStateChanged;
             host.State.DataChanged -= OnDataChanged;
         }
@@ -1230,6 +1316,7 @@ public sealed partial class AnnotationTableView : MailienWidgetBase
     {
         string ns = WidgetHelpers.GetString(Props, "namespace", "mailien.receipt");
         rows = await host.Data.QueryAnnotationsAsync(ns, WidgetHelpers.GetString(Props, "query"), WidgetHelpers.GetString(Props, "sortBy")).ConfigureAwait(false);
+        host.State.SetVisibleThreadIds(listSourceId, [.. rows.Select(static r => r.ThreadId).Where(static id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal)]);
         MailienAwAuiHost.PostToUi(Root, Invalidate);
     }
 
@@ -1272,36 +1359,78 @@ public sealed partial class AnnotationTableView : MailienWidgetBase
                 body.Add(new Div
                 {
                     Class = selected ? "mln-aw-table-row selected" : "mln-aw-table-row",
+                    Attributes = { ["data-thread-id"] = row.ThreadId },
                     OnClick = _ => host.State.SelectThread(row.ThreadId),
                     Children = [.. cells]
                 });
             }
         }
+        var paneBody = UiHelpers.ScrollBox("mln-aw-pane-body", body);
+        paneBody.Ref = listScrollRef;
+        paneBody.ScrollController = listScrollController;
+        if (host.State.SelectedThreadId is { } selectedId
+            && !string.IsNullOrWhiteSpace(selectedId)
+            && !string.Equals(lastScrolledThreadId, selectedId, StringComparison.Ordinal)
+            && rows.Any(r => string.Equals(r.ThreadId, selectedId, StringComparison.Ordinal)))
+        {
+            Root?.RequestAfterLayout(() =>
+            {
+                if (!string.Equals(host.State.SelectedThreadId, selectedId, StringComparison.Ordinal))
+                    return;
+                var listScroll = listScrollRef.Current;
+                var rowEl = DesktopScrollHelper.FindDescendantByAttribute(listScroll, "data-thread-id", selectedId)
+                    ?? DesktopScrollHelper.FindSelectedThreadRow(listScroll);
+                if (DesktopScrollHelper.ScrollChildIntoView(listScroll, rowEl))
+                    lastScrolledThreadId = selectedId;
+            });
+        }
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header",
                 UiHelpers.Label($"Annotations ({ns})"),
                 UiHelpers.Label(rows.Count.ToString(CultureInfo.InvariantCulture), "mln-aw-muted")),
-            UiHelpers.ScrollBox("mln-aw-pane-body", body));
+            paneBody);
     }
 }
 
 public sealed partial class DigestPanelView : MailienWidgetBase
 {
+    readonly string listSourceId = $"digest:{Guid.NewGuid():N}";
+    readonly Ref<Element> listScrollRef = new();
+    readonly ScrollController listScrollController = new();
     MailienAwAuiHost? host;
     IReadOnlyList<UiThreadSummary> threads = [];
+    string? lastRenderedSelectedThreadId;
+    string? lastScrolledThreadId;
 
     protected override void OnMount()
     {
         host = Use<MailienAwAuiHost>();
+        lastRenderedSelectedThreadId = host.State.SelectedThreadId;
+        host.State.Changed += OnStateChanged;
         host.State.DataChanged += OnDataChanged;
         _ = LoadAsync(host);
     }
 
-    protected override void OnUnmount() => host?.State.DataChanged -= OnDataChanged;
+    protected override void OnUnmount()
+    {
+        if (host is not null)
+        {
+            host.State.ClearVisibleThreadIds(listSourceId);
+            host.State.Changed -= OnStateChanged;
+            host.State.DataChanged -= OnDataChanged;
+        }
+    }
 
     protected override void OnPropsUpdated()
     {
         if (host is not null) _ = LoadAsync(host);
+    }
+
+    void OnStateChanged()
+    {
+        if (host is null || string.Equals(lastRenderedSelectedThreadId, host.State.SelectedThreadId, StringComparison.Ordinal))
+            return;
+        MailienAwAuiHost.PostToUi(Root, Invalidate);
     }
 
     void OnDataChanged() { if (host is not null) _ = LoadAsync(host); }
@@ -1309,26 +1438,52 @@ public sealed partial class DigestPanelView : MailienWidgetBase
     async Task LoadAsync(MailienAwAuiHost host)
     {
         threads = await host.Data.QueryThreadsAsync(WidgetHelpers.GetString(Props, "query", "in:inbox")).ConfigureAwait(false);
+        host.State.SetVisibleThreadIds(listSourceId, [.. threads.Select(static t => t.Id)]);
         MailienAwAuiHost.PostToUi(Root, Invalidate);
     }
 
     protected override Node Build()
     {
         var host = this.host ?? Use<MailienAwAuiHost>();
+        lastRenderedSelectedThreadId = host.State.SelectedThreadId;
         string title = WidgetHelpers.GetString(Props, "title", "Digest");
         var body = threads.Count == 0
             ? new List<Node> { UiHelpers.Box("mln-aw-empty", new UIText($"No items match '{WidgetHelpers.GetString(Props, "query", "in:inbox")}'.")) }
-            : [.. threads.Select(t => (Node)new Div
+            : [.. threads.Select(t =>
             {
-                Class = "mln-aw-thread-row",
-                OnClick = _ => host.State.SelectThread(t.Id),
-                Children = [UiHelpers.Label(t.Subject, "mln-aw-thread-subject"), UiHelpers.Label(t.Snippet, "mln-aw-thread-snippet")]
+                bool selected = string.Equals(t.Id, host.State.SelectedThreadId, StringComparison.Ordinal);
+                return (Node)new Div
+                {
+                    Class = selected ? "mln-aw-thread-row selected" : "mln-aw-thread-row",
+                    Attributes = { ["data-thread-id"] = t.Id },
+                    OnClick = _ => host.State.SelectThread(t.Id),
+                    Children = [UiHelpers.Label(t.Subject, "mln-aw-thread-subject"), UiHelpers.Label(t.Snippet, "mln-aw-thread-snippet")]
+                };
             })];
+        var paneBody = UiHelpers.ScrollBox("mln-aw-pane-body", body);
+        paneBody.Ref = listScrollRef;
+        paneBody.ScrollController = listScrollController;
+        if (host.State.SelectedThreadId is { } selectedId
+            && !string.IsNullOrWhiteSpace(selectedId)
+            && !string.Equals(lastScrolledThreadId, selectedId, StringComparison.Ordinal)
+            && threads.Any(t => string.Equals(t.Id, selectedId, StringComparison.Ordinal)))
+        {
+            Root?.RequestAfterLayout(() =>
+            {
+                if (!string.Equals(host.State.SelectedThreadId, selectedId, StringComparison.Ordinal))
+                    return;
+                var listScroll = listScrollRef.Current;
+                var rowEl = DesktopScrollHelper.FindDescendantByAttribute(listScroll, "data-thread-id", selectedId)
+                    ?? DesktopScrollHelper.FindSelectedThreadRow(listScroll);
+                if (DesktopScrollHelper.ScrollChildIntoView(listScroll, rowEl))
+                    lastScrolledThreadId = selectedId;
+            });
+        }
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header",
                 UiHelpers.Label(title),
                 UiHelpers.Label(threads.Count.ToString(CultureInfo.InvariantCulture), "mln-aw-muted")),
-            UiHelpers.ScrollBox("mln-aw-pane-body", body));
+            paneBody);
     }
 }
 
@@ -1369,21 +1524,43 @@ public sealed partial class CardRailView : MailienWidgetBase
 
 public sealed partial class ScamFeedView : MailienWidgetBase
 {
+    readonly string listSourceId = $"scam:{Guid.NewGuid():N}";
+    readonly Ref<Element> listScrollRef = new();
+    readonly ScrollController listScrollController = new();
     MailienAwAuiHost? host;
     IReadOnlyList<UiScamAlertView> alerts = [];
+    string? lastRenderedSelectedThreadId;
+    string? lastScrolledThreadId;
 
     protected override void OnMount()
     {
         host = Use<MailienAwAuiHost>();
+        lastRenderedSelectedThreadId = host.State.SelectedThreadId;
+        host.State.Changed += OnStateChanged;
         host.State.DataChanged += OnDataChanged;
         _ = LoadAsync(host);
     }
 
-    protected override void OnUnmount() => host?.State.DataChanged -= OnDataChanged;
+    protected override void OnUnmount()
+    {
+        if (host is not null)
+        {
+            host.State.ClearVisibleThreadIds(listSourceId);
+            host.State.Changed -= OnStateChanged;
+            host.State.DataChanged -= OnDataChanged;
+        }
+    }
 
     protected override void OnPropsUpdated()
     {
         if (host is not null) _ = LoadAsync(host);
+    }
+
+    void OnStateChanged()
+    {
+        if (host is null || string.Equals(lastRenderedSelectedThreadId, host.State.SelectedThreadId, StringComparison.Ordinal))
+            return;
+        MailienAwAuiHost.PostToUi(Root, Invalidate);
     }
 
     void OnDataChanged() { if (host is not null) _ = LoadAsync(host); }
@@ -1391,29 +1568,57 @@ public sealed partial class ScamFeedView : MailienWidgetBase
     async Task LoadAsync(MailienAwAuiHost host)
     {
         alerts = await host.Data.GetScamAlertsAsync(WidgetHelpers.GetInt(Props, "minScore", 25), WidgetHelpers.GetBool(Props, "includeTrusted", false)).ConfigureAwait(false);
+        host.State.SetVisibleThreadIds(listSourceId, [.. alerts.Select(static a => a.ThreadId).Where(static id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal)]);
         MailienAwAuiHost.PostToUi(Root, Invalidate);
     }
 
     protected override Node Build()
     {
         var host = this.host ?? Use<MailienAwAuiHost>();
+        lastRenderedSelectedThreadId = host.State.SelectedThreadId;
         var body = alerts.Count == 0
             ? new List<Node> { UiHelpers.Box("mln-aw-empty", new UIText("No flagged scam alerts.")) }
-            : [.. alerts.Select(a => (Node)UiHelpers.Box("mln-aw-lens-card danger",
-                UiHelpers.Box("mln-aw-thread-top",
-                    UiHelpers.Label(a.Subject, "mln-aw-thread-sender"),
-                    UiHelpers.Chip($"Score {a.LocalScore}", BadgeVariant.Destructive)),
-                UiHelpers.Label($"{a.SenderName} <{a.SenderEmail}> · Domain age: {a.DomainAgeDays}d", "mln-aw-muted"),
-                UiHelpers.Box("mln-aw-row",
-                    UiHelpers.Btn("Inspect", () => host.State.SelectThread(a.ThreadId), ButtonVariant.Outline, ButtonSize.Xs),
-                    UiHelpers.Btn("Mark Safe", () => _ = host.RunUiAsync(Root, async () =>
-                    {
-                        await host.Data.SetScamVerdictAsync(a.MessageId, "safe").ConfigureAwait(false);
-                        await LoadAsync(host).ConfigureAwait(false);
-                    }, Invalidate), ButtonVariant.Outline, ButtonSize.Xs))))];
+            : [.. alerts.Select(a =>
+            {
+                bool selected = string.Equals(a.ThreadId, host.State.SelectedThreadId, StringComparison.Ordinal);
+                var card = UiHelpers.Box(
+                    selected ? "mln-aw-lens-card danger selected" : "mln-aw-lens-card danger",
+                    UiHelpers.Box("mln-aw-thread-top",
+                        UiHelpers.Label(a.Subject, "mln-aw-thread-sender"),
+                        UiHelpers.Chip($"Score {a.LocalScore}", BadgeVariant.Destructive)),
+                    UiHelpers.Label($"{a.SenderName} <{a.SenderEmail}> · Domain age: {a.DomainAgeDays}d", "mln-aw-muted"),
+                    UiHelpers.Box("mln-aw-row",
+                        UiHelpers.Btn("Inspect", () => host.State.SelectThread(a.ThreadId), ButtonVariant.Outline, ButtonSize.Xs),
+                        UiHelpers.Btn("Mark Safe", () => _ = host.RunUiAsync(Root, async () =>
+                        {
+                            await host.Data.SetScamVerdictAsync(a.MessageId, "safe").ConfigureAwait(false);
+                            await LoadAsync(host).ConfigureAwait(false);
+                        }, Invalidate), ButtonVariant.Outline, ButtonSize.Xs)));
+                card.Attributes["data-thread-id"] = a.ThreadId;
+                return (Node)card;
+            })];
+        var paneBody = UiHelpers.ScrollBox("mln-aw-pane-body", body);
+        paneBody.Ref = listScrollRef;
+        paneBody.ScrollController = listScrollController;
+        if (host.State.SelectedThreadId is { } selectedId
+            && !string.IsNullOrWhiteSpace(selectedId)
+            && !string.Equals(lastScrolledThreadId, selectedId, StringComparison.Ordinal)
+            && alerts.Any(a => string.Equals(a.ThreadId, selectedId, StringComparison.Ordinal)))
+        {
+            Root?.RequestAfterLayout(() =>
+            {
+                if (!string.Equals(host.State.SelectedThreadId, selectedId, StringComparison.Ordinal))
+                    return;
+                var listScroll = listScrollRef.Current;
+                var rowEl = DesktopScrollHelper.FindDescendantByAttribute(listScroll, "data-thread-id", selectedId)
+                    ?? DesktopScrollHelper.FindSelectedThreadRow(listScroll);
+                if (DesktopScrollHelper.ScrollChildIntoView(listScroll, rowEl))
+                    lastScrolledThreadId = selectedId;
+            });
+        }
         return UiHelpers.Box("mln-aw-pane",
             UiHelpers.Box("mln-aw-pane-header", UiHelpers.Label("Scam Shield Feed")),
-            UiHelpers.ScrollBox("mln-aw-pane-body", body));
+            paneBody);
     }
 }
 

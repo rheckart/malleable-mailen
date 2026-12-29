@@ -123,4 +123,52 @@ public sealed class WorkspaceStateAndKeymapTests
         Assert.True(await keymaps.TryDispatchKeyAsync("Ctrl+Shift+Z"));
         Assert.Contains(state.ActiveSpec.Keymaps, k => k.Keys == "g i");
     }
+
+    [Fact]
+    public async Task KeymapService_VisibleThreadIds_DriveSyncNavigationAndFallbackRespectsPerspective()
+    {
+        var data = new InMemoryUiDataAdapter();
+        var state = new WorkspaceStateService();
+        var keymaps = new KeymapService(state, data);
+
+        // Registered visible list order wins synchronously over default in:inbox query order.
+        state.SetVisibleThreadIds("list-a", ["custom-1", "custom-2", "custom-3"]);
+        state.SelectThread("custom-1");
+
+        var nextTask = keymaps.TryDispatchKeyAsync("j", "mail");
+        Assert.True(nextTask.IsCompletedSuccessfully);
+        Assert.True(await nextTask);
+        Assert.Equal("custom-2", state.SelectedThreadId);
+
+        var nextTask2 = keymaps.TryDispatchKeyAsync("j", "mail");
+        Assert.True(nextTask2.IsCompletedSuccessfully);
+        Assert.True(await nextTask2);
+        Assert.Equal("custom-3", state.SelectedThreadId);
+
+        var prevTask = keymaps.TryDispatchKeyAsync("k", "mail");
+        Assert.True(prevTask.IsCompletedSuccessfully);
+        Assert.True(await prevTask);
+        Assert.Equal("custom-2", state.SelectedThreadId);
+
+        // Clearing visible IDs drops back to empty when nothing else is registered.
+        state.ClearVisibleThreadIds("list-a");
+        Assert.Empty(state.GetNavigableThreadIds());
+
+        // Fallback j/k works when spec omits explicit keymaps on a list perspective,
+        // and returns false on non-list perspectives (calendar / contacts).
+        var spec = WorkspaceSpecCodec.DeserializeYaml(state.ActiveSpecYaml);
+        _ = spec.Keymaps.RemoveAll(k => k.Keys is "j" or "k");
+        Assert.True(state.ApplySpec(spec, "Remove explicit j/k bindings").IsValid);
+
+        state.SetPerspective("mail");
+        Assert.True(await keymaps.TryDispatchKeyAsync("j"));
+
+        state.SetPerspective("calendar");
+        Assert.False(await keymaps.TryDispatchKeyAsync("j"));
+        Assert.False(await keymaps.TryDispatchKeyAsync("k"));
+
+        state.SetPerspective("contacts");
+        Assert.False(await keymaps.TryDispatchKeyAsync("j"));
+        Assert.False(await keymaps.TryDispatchKeyAsync("k"));
+    }
 }

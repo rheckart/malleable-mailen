@@ -614,6 +614,7 @@ public sealed class EmailComposerView : Component
         {
             Class = CompactMode ? "mln-aw-compose-root compact" : "mln-aw-compose-root",
             OnKeyDown = e => HandleComposerKeyDown(host, e),
+            OnWheel = DesktopScrollHelper.HandleWheel,
             Children = [.. rootChildren]
         };
     }

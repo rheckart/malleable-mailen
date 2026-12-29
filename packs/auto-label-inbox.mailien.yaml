@@ -102,19 +102,15 @@ perspectives:
             showLenses: true
 keymaps:
   - keys: j
-    context: mail
     description: Next conversation
     actions: [select_next]
   - keys: k
-    context: mail
     description: Previous conversation
     actions: [select_prev]
   - keys: s
-    context: mail
     description: Toggle star
     actions: [toggle_star]
   - keys: u
-    context: mail
     description: Toggle unread
     actions: [toggle_read]
   - keys: c

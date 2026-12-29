@@ -1990,6 +1990,16 @@ public sealed class MailienAwAuiSmokeTests
     [Fact]
     public void FastWheelScrolling_ScalesWheelAndTouchpadAndDisablesSmoothScrollingOnSoftwareBackend()
     {
+        DesktopScrollHelper.ResetTouchpadGestureState();
+        Assert.Equal(DesktopScrollHelper.TouchpadMultiplier, DesktopScrollHelper.ComputeScale(isPrecise: true, rawSpeedUnitsPerSecond: 50.0, isWayland: false), precision: 4);
+        Assert.Equal(DesktopScrollHelper.WaylandTouchpadMultiplier, DesktopScrollHelper.ComputeScale(isPrecise: true, rawSpeedUnitsPerSecond: 50.0, isWayland: true), precision: 4);
+        Assert.Equal(DesktopScrollHelper.WheelMultiplier, DesktopScrollHelper.ComputeScale(isPrecise: false, rawSpeedUnitsPerSecond: 900.0, isWayland: true), precision: 4);
+
+        double fastNonWayland = DesktopScrollHelper.ComputeScale(isPrecise: true, rawSpeedUnitsPerSecond: 1000.0, isWayland: false);
+        double fastWayland = DesktopScrollHelper.ComputeScale(isPrecise: true, rawSpeedUnitsPerSecond: 1000.0, isWayland: true);
+        Assert.Equal(DesktopScrollHelper.TouchpadMultiplier * DesktopScrollHelper.TouchpadMaxAccelBoost, fastNonWayland, precision: 4);
+        Assert.Equal(DesktopScrollHelper.WaylandTouchpadMultiplier * DesktopScrollHelper.TouchpadMaxAccelBoost, fastWayland, precision: 4);
+
         string css = LoadMailienAwAuiCss();
         var plat = new HeadlessPlatform();
         var disp = new ImmediateDispatcher();
@@ -2000,7 +2010,7 @@ public sealed class MailienAwAuiSmokeTests
         uiHost.AddStyleSheet(css, "mailien-awaui.css");
 
         var sc = new ScrollController();
-        var paragraphs = Enumerable.Range(1, 80)
+        var paragraphs = Enumerable.Range(1, 200)
             .Select(i => (Node)new Paragraph { Class = "mln-aw-html-p", Children = [with([new Text($"Scrollable line {i}")])] })
             .ToArray();
         var paneBody = UiHelpers.ScrollBox("mln-aw-pane-body", paragraphs);
@@ -2017,13 +2027,15 @@ public sealed class MailienAwAuiSmokeTests
         Assert.False(pipeline.SmoothScrolling);
         Assert.False(pipeline.InterpolatePreciseWheel);
         Assert.Equal(ScrollAnimation.Instant, pipeline.WheelAnimation);
+        Assert.Equal(ScrollAnimation.Instant, pipeline.PreciseWheelAnimation);
 
         uiHost.Mount(pane);
         for (int i = 0; i < 4; i++)
             uiHost.RunFrame();
 
-        Assert.True(sc.MaxOffset.Y > 600);
+        Assert.True(sc.MaxOffset.Y > 1000);
         var target = uiHost.Root.RootElement.Children[0].Children[0].Children[0];
+        double baseTouchpad = DesktopScrollHelper.EffectiveTouchpadBaseMultiplier;
 
         // 1. Discrete mouse wheel notch (100px raw delta -> 180px immediate jump in 1 frame).
         var mouseWheel = new RawPointerEvent(
@@ -2043,7 +2055,7 @@ public sealed class MailienAwAuiSmokeTests
         uiHost.RunFrame();
         Assert.Equal(180.0, sc.OffsetY, precision: 1);
 
-        // 2. Precise touchpad delta (50px raw -> 80px jump at 1.6x).
+        // 2. Isolated precise touchpad delta uses the effective base multiplier.
         var touchpadWheel = new RawPointerEvent(
             RawPointerEventType.Wheel,
             PointerType.Mouse,
@@ -2055,11 +2067,73 @@ public sealed class MailienAwAuiSmokeTests
             TimeSpan.FromMilliseconds(40),
             0f,
             0f,
-            -50f,
+            -10f,
             true);
         uiHost.Root.Input.DispatchPointer(in touchpadWheel, target);
         uiHost.RunFrame();
-        Assert.Equal(260.0, sc.OffsetY, precision: 1);
+        Assert.Equal(180.0 + (10.0 * baseTouchpad), sc.OffsetY, precision: 1);
+
+        // 3. Rapid sequence of small touchpad deltas accelerates beyond base multiplier.
+        DesktopScrollHelper.ResetTouchpadGestureState();
+        double beforeBurst = sc.OffsetY;
+        for (int i = 0; i < 6; i++)
+        {
+            var burst = new RawPointerEvent(
+                RawPointerEventType.Wheel,
+                PointerType.Mouse,
+                1L,
+                new Point(300f, 250f),
+                PointerButtons.None,
+                PointerButtons.None,
+                KeyModifiers.None,
+                TimeSpan.FromMilliseconds(100 + (i * 10)),
+                0f,
+                0f,
+                -5f,
+                true);
+            uiHost.Root.Input.DispatchPointer(in burst, target);
+            uiHost.RunFrame();
+        }
+        double burstDistance = sc.OffsetY - beforeBurst;
+        double unacceleratedDistance = 6 * 5.0 * baseTouchpad;
+        Assert.True(burstDistance > unacceleratedDistance, $"Expected accelerated burst {burstDistance} > {unacceleratedDistance}");
+
+        // 4. Direction reversal and long pause reset acceleration back to base scale.
+        double beforeReverse = sc.OffsetY;
+        var reverseWheel = new RawPointerEvent(
+            RawPointerEventType.Wheel,
+            PointerType.Mouse,
+            1L,
+            new Point(300f, 250f),
+            PointerButtons.None,
+            PointerButtons.None,
+            KeyModifiers.None,
+            TimeSpan.FromMilliseconds(160),
+            0f,
+            0f,
+            10f,
+            true);
+        uiHost.Root.Input.DispatchPointer(in reverseWheel, target);
+        uiHost.RunFrame();
+        Assert.Equal(beforeReverse - (10.0 * baseTouchpad), sc.OffsetY, precision: 1);
+
+        double beforeAfterPause = sc.OffsetY;
+        var afterPause = new RawPointerEvent(
+            RawPointerEventType.Wheel,
+            PointerType.Mouse,
+            1L,
+            new Point(300f, 250f),
+            PointerButtons.None,
+            PointerButtons.None,
+            KeyModifiers.None,
+            TimeSpan.FromMilliseconds(400),
+            0f,
+            0f,
+            -10f,
+            true);
+        uiHost.Root.Input.DispatchPointer(in afterPause, target);
+        uiHost.RunFrame();
+        Assert.Equal(beforeAfterPause + (10.0 * baseTouchpad), sc.OffsetY, precision: 1);
     }
 
     [Fact]
@@ -2315,5 +2389,273 @@ public sealed class MailienAwAuiSmokeTests
             return (long)(await cmd.ExecuteScalarAsync(ct) ?? 0L);
         });
         Assert.Equal(151L, ftsCount);
+    }
+
+    [Fact]
+    public async Task JKNavigation_WorksFromUnfocusedStartupAndEmailBody_AndKeepsCenterListHighlightedAndScrolledIntoView()
+    {
+        await using var store = new LocalDbStore(":memory:");
+        await store.InitializeAsync();
+        var now = DateTimeOffset.UtcNow;
+        await store.UpsertAccountAsync(new AccountRecord("acc-1", "rob@example.com", "Rob", "demo", null, "rob@example.com", true, now, now));
+
+        var msgs = new List<MessageRecord>();
+        for (int i = 0; i < 25; i++)
+        {
+            string body = string.Join("\n\n", Enumerable.Range(1, 40).Select(n => $"Message {i} paragraph {n} long enough to scroll."));
+            msgs.Add(new MessageRecord(
+                $"msg-{i}", "acc-1", $"thr-{i}",
+                new EmailAddress($"Sender {i}", $"s{i}@example.com"),
+                [new EmailAddress("Rob", "rob@example.com")],
+                [],
+                $"Subject {i}",
+                $"Snippet {i}",
+                body,
+                now.AddMinutes(-i),
+                IsRead: false,
+                IsStarred: false,
+                HasListUnsubscribe: false,
+                AuthResults: string.Empty,
+                Labels: ["inbox"],
+                Attachments: [],
+                LinkHosts: []));
+        }
+        await store.UpsertMessagesAsync(msgs);
+
+        var syncEngine = new SyncEngine(store, []);
+        var query = new ReactiveQueryService(store);
+        using var chat = new ConfigurableChatClient();
+        using var http = new HttpClient();
+        var scam = new ScamShieldEngine(store, new DomainIntelChecker(store, http), new ScamShieldAiAnalyzer(chat));
+        var options = new DesktopLaunchOptions(Demo: false, Mcp: false, Background: false);
+        var adapter = new LocalCoreUiDataAdapter(store, query, syncEngine, scam, new HtmlEmailSanitizer(), new LensRuntime(), options);
+
+        string css = LoadMailienAwAuiCss();
+        var plat = new HeadlessPlatform();
+        var services = new ServiceCollection();
+        _ = services.AddMailienUiServices();
+        _ = services.AddSingleton<IMailienUiDataAdapter>(adapter);
+        var provider = services.BuildServiceProvider();
+        var host = new MailienAwAuiHost(provider, options);
+
+        var disp = new ImmediateDispatcher();
+        Reactive.DefaultDispatcher = disp;
+        var textEngine = new DefaultTextEngine(new FontCollection(), new OpenTypeShaper());
+        var win = plat.CreateWindow(new WindowOptions { Size = new Size(1280f, 600f) });
+        using var uiHost = new UIHost(win, new SoftwareRenderBackend(), textEngine, disp);
+        uiHost.AddStyleSheet(css, "mailien-awaui.css");
+        uiHost.Mount(Context.Provide(host, new MailienShell()));
+
+        await Task.Delay(150);
+        for (int i = 0; i < 6; i++)
+            uiHost.RunFrame();
+
+        void PressKey(PhysicalKey pk, string key)
+        {
+            var raw = new RawKeyEvent(RawKeyEventType.Down, pk, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(10), key);
+            uiHost.Root.Input.DispatchKey(in raw, null);
+            for (int i = 0; i < 4; i++)
+                uiHost.RunFrame();
+        }
+
+        List<Element> GetPaneBodies() =>
+            [.. Walk(uiHost.Root.RootElement).Where(e => (e.ClassName ?? string.Empty).Contains("mln-aw-pane-body", StringComparison.Ordinal))];
+
+        void AssertSelectedRowHighlightedAndVisible(string expectedThreadId, string expectedSubject)
+        {
+            Assert.Equal(expectedThreadId, host.State.SelectedThreadId);
+            var panes = GetPaneBodies();
+            var listPane = panes[1];
+            var selectedRows = Walk(listPane)
+                .Where(e => (e.ClassName ?? string.Empty).Contains("mln-aw-thread-row", StringComparison.Ordinal)
+                    && (e.ClassName ?? string.Empty).Contains("selected", StringComparison.Ordinal))
+                .ToList();
+            var row = Assert.Single(selectedRows);
+            Assert.Equal(expectedThreadId, row.GetAttribute("data-thread-id"));
+
+            var listRect = listPane.BoundingRect;
+            var rowRect = row.BoundingRect;
+            Assert.True(rowRect.Y >= listRect.Y - 1.0f, $"Row top {rowRect.Y} above list top {listRect.Y} for {expectedThreadId}");
+            Assert.True(rowRect.Y + rowRect.Height <= listRect.Y + listRect.Height + 1.0f, $"Row bottom {rowRect.Y + rowRect.Height} below list bottom {listRect.Y + listRect.Height} for {expectedThreadId}");
+
+            var readerSubject = Walk(uiHost.Root.RootElement)
+                .FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-reader-subject", StringComparison.Ordinal));
+            Assert.NotNull(readerSubject);
+            Assert.Equal(expectedSubject, (readerSubject!.TextContent ?? string.Empty).Trim());
+        }
+
+        // 1. Pressing j immediately after mount (unfocused) works and highlights thr-1.
+        Assert.Null(uiHost.Root.FocusManager.FocusedElement);
+        Assert.Equal("thr-0", host.State.SelectedThreadId);
+        PressKey(PhysicalKey.KeyJ, "j");
+        await Task.Delay(80);
+        for (int i = 0; i < 6; i++)
+            uiHost.RunFrame();
+        AssertSelectedRowHighlightedAndVisible("thr-1", "Subject 1");
+
+        // 2. Click inside the email body, scroll reader down, then navigate repeatedly with j/k.
+        var bodyEl = Walk(uiHost.Root.RootElement)
+            .First(e => (e.ClassName ?? string.Empty).Contains("mln-aw-message-body", StringComparison.Ordinal)
+                || (e.ClassName ?? string.Empty).Contains("mln-aw-html-surface", StringComparison.Ordinal));
+        var down = new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1L, new Point(800f, 300f), PointerButtons.Left, PointerButtons.Left, KeyModifiers.None, TimeSpan.FromMilliseconds(20), 1f, 0f, 0f, false);
+        var up = new RawPointerEvent(RawPointerEventType.Up, PointerType.Mouse, 1L, new Point(800f, 300f), PointerButtons.Left, PointerButtons.None, KeyModifiers.None, TimeSpan.FromMilliseconds(30), 0f, 0f, 0f, false);
+        uiHost.Root.Input.DispatchPointer(in down, bodyEl);
+        uiHost.Root.Input.DispatchPointer(in up, bodyEl);
+        uiHost.RunFrame();
+        Assert.NotNull(uiHost.Root.FocusManager.FocusedElement);
+
+        var readerPane = GetPaneBodies()[2];
+        readerPane.ScrollController.JumpTo(0, 220);
+        uiHost.RunFrame();
+        Assert.True(readerPane.ScrollController.OffsetY > 100);
+
+        PressKey(PhysicalKey.KeyJ, "j");
+        await Task.Delay(80);
+        for (int i = 0; i < 6; i++)
+            uiHost.RunFrame();
+        Assert.NotNull(uiHost.Root.FocusManager.FocusedElement);
+        Assert.Equal(0.0, GetPaneBodies()[2].ScrollController.OffsetY, precision: 1);
+        AssertSelectedRowHighlightedAndVisible("thr-2", "Subject 2");
+
+        // 3. Navigate past viewport down to thr-12 and verify list scrolls and highlights thr-12.
+        for (int step = 3; step <= 12; step++)
+            PressKey(PhysicalKey.KeyJ, "j");
+        await Task.Delay(120);
+        for (int i = 0; i < 8; i++)
+            uiHost.RunFrame();
+        Assert.True(GetPaneBodies()[1].ScrollController.OffsetY > 0);
+        AssertSelectedRowHighlightedAndVisible("thr-12", "Subject 12");
+
+        // 4. Navigate back up to thr-0 and verify list scrolls back up.
+        for (int step = 11; step >= 0; step--)
+            PressKey(PhysicalKey.KeyK, "k");
+        await Task.Delay(120);
+        for (int i = 0; i < 8; i++)
+            uiHost.RunFrame();
+        AssertSelectedRowHighlightedAndVisible("thr-0", "Subject 0");
+
+        // 5. Clicking a button inside the reader (Star) and pressing j still works.
+        var starBtn = Walk(uiHost.Root.RootElement)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                && string.Equals((e.TextContent ?? string.Empty).Trim(), "Star", StringComparison.Ordinal));
+        _ = uiHost.Root.Input.DispatchClick(starBtn);
+        await Task.Delay(80);
+        for (int i = 0; i < 6; i++)
+            uiHost.RunFrame();
+        PressKey(PhysicalKey.KeyJ, "j");
+        await Task.Delay(80);
+        for (int i = 0; i < 6; i++)
+            uiHost.RunFrame();
+        AssertSelectedRowHighlightedAndVisible("thr-1", "Subject 1");
+
+        // 6. Opening a ContextMenu blocks j while the popup is open.
+        var trigger = WalkAll(uiHost.Root)
+            .First(e => string.Equals(e.GetAttribute("data-slot"), "context-menu-trigger", StringComparison.Ordinal));
+        var rDown = new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1L, new Point(300f, 160f), PointerButtons.Right, PointerButtons.Right, KeyModifiers.None, TimeSpan.FromMilliseconds(40), 1f, 0f, 0f, false);
+        var rUp = new RawPointerEvent(RawPointerEventType.Up, PointerType.Mouse, 1L, new Point(300f, 160f), PointerButtons.Right, PointerButtons.None, KeyModifiers.None, TimeSpan.FromMilliseconds(50), 0f, 0f, 0f, false);
+        uiHost.Root.Input.DispatchPointer(in rDown, trigger);
+        uiHost.Root.Input.DispatchPointer(in rUp, trigger);
+        for (int i = 0; i < 6; i++)
+            uiHost.RunFrame();
+        Assert.True(uiHost.Root.IsScrollLockActive || uiHost.Root.IsPointerBlockingActive);
+
+        PressKey(PhysicalKey.KeyJ, "j");
+        await Task.Delay(60);
+        for (int i = 0; i < 4; i++)
+            uiHost.RunFrame();
+        Assert.Equal("thr-1", host.State.SelectedThreadId);
+    }
+
+    [Fact]
+    public async Task JKNavigation_WorksAcrossStarterPacks_AndMatchesActiveListOrder()
+    {
+        var (root, host) = MountShell();
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        void PressKey(PhysicalKey pk, string key)
+        {
+            var raw = new RawKeyEvent(RawKeyEventType.Down, pk, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(10), key);
+            root.Input.DispatchKey(in raw, null);
+            PumpFrames(root);
+        }
+
+        // 1. auto-label-inbox: inbox & unlabeled perspectives
+        Assert.True(host.State.SwitchStarterPack("auto-label-inbox"));
+        await Task.Delay(100);
+        PumpFrames(root);
+        string? startInbox = host.State.SelectedThreadId;
+        Assert.NotNull(startInbox);
+        PressKey(PhysicalKey.KeyJ, "j");
+        Assert.NotEqual(startInbox, host.State.SelectedThreadId);
+
+        host.State.SetPerspective("unlabeled");
+        await Task.Delay(100);
+        PumpFrames(root);
+        var unlabeledExpected = await host.Data.QueryThreadsAsync("in:inbox -has:userlabels");
+        Assert.NotEmpty(unlabeledExpected);
+        host.State.SelectThread(null);
+        PumpFrames(root);
+        PressKey(PhysicalKey.KeyJ, "j");
+        Assert.Equal(unlabeledExpected[0].Id, host.State.SelectedThreadId);
+        if (unlabeledExpected.Count >= 2)
+        {
+            PressKey(PhysicalKey.KeyJ, "j");
+            Assert.Equal(unlabeledExpected[1].Id, host.State.SelectedThreadId);
+            PressKey(PhysicalKey.KeyK, "k");
+            Assert.Equal(unlabeledExpected[0].Id, host.State.SelectedThreadId);
+        }
+        else
+        {
+            PressKey(PhysicalKey.KeyJ, "j");
+            Assert.Equal(unlabeledExpected[0].Id, host.State.SelectedThreadId);
+        }
+
+        // 2. hey-screener: DigestPanel highlights selected row and responds to j/k
+        Assert.True(host.State.SwitchStarterPack("hey-screener"));
+        host.State.SetPerspective("feed");
+        await Task.Delay(100);
+        PumpFrames(root);
+        var feedThreads = await host.Data.QueryThreadsAsync("has:unsubscribe");
+        Assert.NotEmpty(feedThreads);
+        host.State.SelectThread(null);
+        PumpFrames(root);
+        PressKey(PhysicalKey.KeyJ, "j");
+        string expectedFeedId = feedThreads[0].Id;
+        if (feedThreads.Count >= 2)
+        {
+            PressKey(PhysicalKey.KeyJ, "j");
+            expectedFeedId = feedThreads[1].Id;
+        }
+        Assert.Equal(expectedFeedId, host.State.SelectedThreadId);
+        var selectedFeedRows = Walk(root.RootElement)
+            .Where(e => (e.ClassName ?? string.Empty).Contains("mln-aw-thread-row", StringComparison.Ordinal)
+                && (e.ClassName ?? string.Empty).Contains("selected", StringComparison.Ordinal))
+            .ToList();
+        var selectedFeedRow = Assert.Single(selectedFeedRows);
+        Assert.Equal(expectedFeedId, selectedFeedRow.GetAttribute("data-thread-id"));
+
+        // 3. dev-triage
+        Assert.True(host.State.SwitchStarterPack("dev-triage"));
+        await Task.Delay(100);
+        PumpFrames(root);
+        var triageThreads = await host.Data.QueryThreadsAsync("in:inbox");
+        Assert.True(triageThreads.Count >= 2);
+        host.State.SelectThread(triageThreads[0].Id);
+        PumpFrames(root);
+        PressKey(PhysicalKey.KeyJ, "j");
+        Assert.Equal(triageThreads[1].Id, host.State.SelectedThreadId);
+
+        // 4. finance-receipts: AnnotationTable
+        Assert.True(host.State.SwitchStarterPack("finance-receipts"));
+        await Task.Delay(100);
+        PumpFrames(root);
+        var financeRows = await host.Data.QueryAnnotationsAsync("finance.invoice");
+        var financeThreadIds = financeRows.Select(static r => r.ThreadId).Distinct(StringComparer.Ordinal).ToList();
+        Assert.True(financeThreadIds.Count >= 2);
+        host.State.SelectThread(financeThreadIds[0]);
+        PumpFrames(root);
+        PressKey(PhysicalKey.KeyJ, "j");
+        Assert.Equal(financeThreadIds[1], host.State.SelectedThreadId);
     }
 }
