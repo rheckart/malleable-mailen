@@ -22,7 +22,7 @@
                      role="button"
                      tabindex="0"
                      data-thread-id="@thread.Id"
-                     @onclick="() => State.SelectThread(thread.Id)"
+                     @onclick="() => OnThreadClick(thread.Id)"
                      @oncontextmenu="(e) => OnThreadContextMenu(e, thread)"
                      @oncontextmenu:preventDefault="true"
                      @oncontextmenu:stopPropagation="true">
@@ -176,6 +176,14 @@
             await LoadAsync();
             StateHasChanged();
         });
+    }
+
+    private void OnThreadClick(string threadId)
+    {
+        if (State.IsMobile)
+            State.OpenMobileReader(threadId);
+        else
+            State.SelectThread(threadId);
     }
 
     private void OnThreadContextMenu(MouseEventArgs e, UiThreadSummary thread)

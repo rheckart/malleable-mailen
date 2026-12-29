@@ -4,8 +4,9 @@
              xmlns:b="clr-namespace:Microsoft.AspNetCore.Components.WebView.Maui;assembly=Microsoft.AspNetCore.Components.WebView.Maui"
              xmlns:local="clr-namespace:Mailien.Mobile"
              x:Class="Mailien.Mobile.MainPage"
+             BackgroundColor="#161b18"
              Title="Mailien">
-    <b:BlazorWebView HostPage="wwwroot/index.html">
+    <b:BlazorWebView HostPage="wwwroot/index.html" BackgroundColor="#161b18">
         <b:BlazorWebView.RootComponents>
             <b:RootComponent Selector="#app" ComponentType="{x:Type local:Routes}" />
         </b:BlazorWebView.RootComponents>

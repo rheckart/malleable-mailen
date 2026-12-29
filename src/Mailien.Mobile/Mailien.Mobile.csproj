@@ -1,6 +1,9 @@
 <Project Sdk="Microsoft.NET.Sdk.Razor">
   <PropertyGroup>
-    <TargetFrameworks>net11.0-android;net11.0-ios</TargetFrameworks>
+    <!-- Clear single TargetFramework inherited from Directory.Build.props before declaring mobile TargetFrameworks. -->
+    <TargetFramework></TargetFramework>
+    <TargetFrameworks>net11.0-android</TargetFrameworks>
+    <TargetFrameworks Condition="$([MSBuild]::IsOSPlatform('osx'))">$(TargetFrameworks);net11.0-ios</TargetFrameworks>
     <OutputType>Exe</OutputType>
     <RootNamespace>Mailien.Mobile</RootNamespace>
     <UseMaui>true</UseMaui>
@@ -12,20 +15,32 @@
     <ApplicationId>com.mailien.mobile</ApplicationId>
     <ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
     <ApplicationVersion>1</ApplicationVersion>
+    <AndroidPackageFormat>apk</AndroidPackageFormat>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'ios'">16.0</SupportedOSPlatformVersion>
     <SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">26.0</SupportedOSPlatformVersion>
     <!-- Exclude CS1591 to prevent XML doc slop while keeping GenerateDocumentationFile enabled for IDE0005. -->
     <NoWarn>$(NoWarn);CS1591</NoWarn>
   </PropertyGroup>
   <ItemGroup>
+    <MauiIcon Include="..\..\assets\icon.png" Color="#161b18" />
+    <MauiSplashScreen Include="..\..\assets\icon.png" Color="#161b18" BaseSize="128,128" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\Mailien.Desktop.Core\Mailien.Desktop.Core.csproj" />
+    <ProjectReference Include="..\Mailien.AppCore\Mailien.AppCore.csproj" />
     <ProjectReference Include="..\Mailien.UI\Mailien.UI.csproj" />
     <ProjectReference Include="..\Mailien.Domain\Mailien.Domain.csproj" />
     <ProjectReference Include="..\Mailien.Specs\Mailien.Specs.csproj" />
     <ProjectReference Include="..\Mailien.Scripting\Mailien.Scripting.csproj" />
     <ProjectReference Include="..\Mailien.AI\Mailien.AI.csproj" />
+    <ProjectReference Include="..\Mailien.Data\Mailien.Data.csproj" />
+    <ProjectReference Include="..\Mailien.Query\Mailien.Query.csproj" />
+    <ProjectReference Include="..\Mailien.Crypto\Mailien.Crypto.csproj" />
+    <ProjectReference Include="..\Mailien.Providers\Mailien.Providers.csproj" />
+    <ProjectReference Include="..\Mailien.Intelligence\Mailien.Intelligence.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Maui.Controls" Version="$(MauiVersion)" />
-    <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Maui" Version="$(MauiVersion)" />
+    <PackageReference Include="Microsoft.Maui.Controls" />
+    <PackageReference Include="Microsoft.AspNetCore.Components.WebView.Maui" />
   </ItemGroup>
 </Project>

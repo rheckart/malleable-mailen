@@ -71,6 +71,8 @@ public sealed class WorkspaceStateService
 
     public string Breakpoint { get; private set; } = "desktop";
     public bool IsMobile => string.Equals(Breakpoint, "mobile", StringComparison.OrdinalIgnoreCase);
+    public bool IsMobileReaderOpen { get; private set; }
+    public bool IsMobileScopesOpen { get; private set; }
     public string? SelectedThreadId { get; private set; }
     public string? SelectedMessageId { get; private set; }
     public string SearchQuery { get; private set; } = string.Empty;
@@ -547,6 +549,8 @@ public sealed class WorkspaceStateService
         if (ActiveSpec.Perspectives.Any(p => string.Equals(p.Id, perspectiveId, StringComparison.Ordinal)))
         {
             ActivePerspectiveId = perspectiveId;
+            IsMobileReaderOpen = false;
+            IsMobileScopesOpen = false;
             Changed?.Invoke();
         }
     }
@@ -558,20 +562,57 @@ public sealed class WorkspaceStateService
             return false;
 
         ActivePerspectiveId = ActiveSpec.Perspectives[idx].Id;
+        IsMobileReaderOpen = false;
+        IsMobileScopesOpen = false;
         Changed?.Invoke();
         return true;
     }
 
     public void SelectThread(string? threadId, string? messageId = null)
     {
+        bool closeReader = string.IsNullOrWhiteSpace(threadId) && IsMobileReaderOpen;
         if (string.Equals(SelectedThreadId, threadId, StringComparison.Ordinal) &&
-            string.Equals(SelectedMessageId, messageId, StringComparison.Ordinal))
+            string.Equals(SelectedMessageId, messageId, StringComparison.Ordinal) &&
+            !closeReader)
         {
             return;
         }
 
         SelectedThreadId = threadId;
         SelectedMessageId = messageId;
+        if (closeReader)
+            IsMobileReaderOpen = false;
+        Changed?.Invoke();
+    }
+
+    public void OpenMobileReader(string threadId, string? messageId = null)
+    {
+        if (string.IsNullOrWhiteSpace(threadId))
+            return;
+
+        SelectedThreadId = threadId;
+        SelectedMessageId = messageId;
+        IsMobileReaderOpen = true;
+        IsMobileScopesOpen = false;
+        Changed?.Invoke();
+    }
+
+    public void CloseMobileReader()
+    {
+        if (!IsMobileReaderOpen)
+            return;
+
+        IsMobileReaderOpen = false;
+        Changed?.Invoke();
+    }
+
+    public void ToggleMobileScopes(bool? open = null)
+    {
+        bool next = open ?? !IsMobileScopesOpen;
+        if (IsMobileScopesOpen == next)
+            return;
+
+        IsMobileScopesOpen = next;
         Changed?.Invoke();
     }
 
@@ -584,16 +625,24 @@ public sealed class WorkspaceStateService
             return;
 
         Breakpoint = normalized;
+        if (!IsMobile)
+        {
+            IsMobileReaderOpen = false;
+            IsMobileScopesOpen = false;
+        }
         Changed?.Invoke();
     }
 
     public void SetSearchQuery(string? query)
     {
         string normalized = query ?? string.Empty;
-        if (string.Equals(SearchQuery, normalized, StringComparison.Ordinal))
+        bool closeScopes = IsMobileScopesOpen;
+        if (string.Equals(SearchQuery, normalized, StringComparison.Ordinal) && !closeScopes)
             return;
 
         SearchQuery = normalized;
+        if (closeScopes)
+            IsMobileScopesOpen = false;
         Changed?.Invoke();
     }
 

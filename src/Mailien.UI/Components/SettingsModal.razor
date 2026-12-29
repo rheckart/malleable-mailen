@@ -121,7 +121,15 @@
                 else if (_activeTab == "accounts")
                 {
                     <div class="mln-settings-section">
-                        <div class="mln-section-label">Connected Accounts</div>
+                        <div class="mln-settings-row mln-space-between">
+                            <div class="mln-section-label">Connected Accounts</div>
+                            @if (_accounts.Count > 0)
+                            {
+                                <button type="button" class="mln-btn mln-btn-sm mln-btn-accent" disabled="@_busy" @onclick="SyncAllAccountsAsync">
+                                    @(_busy ? "Syncing..." : "Sync All")
+                                </button>
+                            }
+                        </div>
                         @if (_accounts.Count == 0)
                         {
                             <div class="mln-empty-card">No mail accounts configured yet. Add Fastmail or Gmail below.</div>
@@ -189,13 +197,88 @@
                             </p>
                         </div>
 
+                        <div class="mln-action-row">
+                            <button type="button" class="mln-btn" disabled="@_busy" @onclick="SaveCloudAsync">Save Cloud Settings</button>
+                        </div>
+
+                        <div class="mln-settings-divider"></div>
+
+                        @if (_cloudStatus is { SignedIn: true } signedStatus)
+                        {
+                            <div class="mln-account-row">
+                                <div>
+                                    <strong>@(signedStatus.AccountEmail ?? "Signed in")</strong>
+                                    <div class="mln-small mln-muted">
+                                        Vault seq @signedStatus.LastSeq
+                                        @if (signedStatus.LastSyncedAt is { } syncedAt)
+                                        {
+                                            <span> · Last synced @syncedAt.LocalDateTime.ToString("g")</span>
+                                        }
+                                    </div>
+                                </div>
+                                <button type="button" class="mln-btn mln-btn-sm" disabled="@_busy" @onclick="SignOutCloudAsync">Sign Out</button>
+                            </div>
+
+                            <div class="mln-settings-field-group">
+                                <label class="mln-field-label" for="mln-cloud-pass">E2EE Vault Passphrase</label>
+                                <input id="mln-cloud-pass"
+                                       type="password"
+                                       class="mln-input"
+                                       autocomplete="off"
+                                       placeholder="@(signedStatus.HasPassphrase ? "Leave blank to keep stored passphrase" : "Enter E2EE vault passphrase...")"
+                                       @bind="_cloudPassphrase" />
+                            </div>
+
+                            <div class="mln-action-row">
+                                <button type="button" class="mln-btn mln-btn-accent" disabled="@_busy" @onclick="SyncCloudNowAsync">
+                                    @(_busy ? "Syncing..." : "Sync Vault Now")
+                                </button>
+                            </div>
+                        }
+                        else
+                        {
+                            <div class="mln-section-label">Sign In to Cloud Sync</div>
+                            <div class="mln-settings-field-group">
+                                <label class="mln-field-label" for="mln-cloud-email">Email Address</label>
+                                <div class="mln-settings-row">
+                                    <input id="mln-cloud-email" type="email" class="mln-input" placeholder="you@example.com" @bind="_cloudEmail" />
+                                    <button type="button" class="mln-btn mln-btn-accent" disabled="@_busy" @onclick="StartCloudSignInAsync">
+                                        @(_busy ? "Sending..." : "Send Code")
+                                    </button>
+                                </div>
+                            </div>
+
+                            @if (!string.IsNullOrWhiteSpace(_cloudChallengeId))
+                            {
+                                <div class="mln-settings-field-group">
+                                    <label class="mln-field-label" for="mln-cloud-code">6-Digit Verification Code</label>
+                                    <input id="mln-cloud-code" class="mln-input" inputmode="numeric" placeholder="123456" @bind="_cloudOtpCode" />
+                                </div>
+                                <div class="mln-settings-field-group">
+                                    <label class="mln-field-label" for="mln-cloud-verify-pass">E2EE Vault Passphrase</label>
+                                    <input id="mln-cloud-verify-pass"
+                                           type="password"
+                                           class="mln-input"
+                                           autocomplete="off"
+                                           placeholder="Same passphrase used on desktop"
+                                           @bind="_cloudPassphrase" />
+                                </div>
+                                <div class="mln-action-row">
+                                    <button type="button" class="mln-btn mln-btn-accent" disabled="@_busy" @onclick="VerifyCloudSignInAsync">
+                                        @(_busy ? "Verifying..." : "Verify & Sync")
+                                    </button>
+                                </div>
+                            }
+                        }
+
                         @if (!string.IsNullOrWhiteSpace(_feedback))
                         {
                             <div class="mln-success-box" role="status">@_feedback</div>
                         }
-                        <div class="mln-action-row">
-                            <button type="button" class="mln-btn mln-btn-accent" @onclick="SaveCloudAsync">Save Cloud Settings</button>
-                        </div>
+                        @if (!string.IsNullOrWhiteSpace(_error))
+                        {
+                            <div class="mln-error-box" role="alert">@_error</div>
+                        }
                     </div>
                 }
                 else if (_activeTab == "security")
@@ -272,6 +355,11 @@
     private string _gmAppPassword = string.Empty;
 
     private string _cloudServerUrl = UiCloudSettings.DefaultServerUrl;
+    private UiCloudSyncStatus? _cloudStatus;
+    private string _cloudEmail = string.Empty;
+    private string? _cloudChallengeId;
+    private string _cloudOtpCode = string.Empty;
+    private string _cloudPassphrase = string.Empty;
 
     private bool _scamShieldEnabled = true;
     private bool _scamAiEscalation = true;
@@ -299,6 +387,7 @@
 
         var cloud = await Settings.GetCloudSettingsAsync();
         _cloudServerUrl = cloud.ServerUrl;
+        _cloudStatus = await Settings.GetCloudSyncStatusAsync();
 
         var sec = await Settings.GetSecurityMcpSettingsAsync();
         _scamShieldEnabled = sec.ScamShieldEnabled;
@@ -456,18 +545,179 @@
 
     private async Task SyncAccountAsync(string accountId)
     {
-        var message = await Settings.SyncAccountAsync(accountId);
-        _accounts = await Settings.GetAccountsAsync();
-        _feedback = message;
+        _busy = true;
+        _feedback = null;
+        _error = null;
+        try
+        {
+            var message = await Settings.SyncAccountAsync(accountId);
+            _accounts = await Settings.GetAccountsAsync();
+            _feedback = message;
+            State.RaiseDataChanged();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SyncAllAccountsAsync()
+    {
+        _busy = true;
+        _feedback = null;
+        _error = null;
+        try
+        {
+            var result = await Settings.SyncAllAccountsDetailedAsync();
+            _accounts = await Settings.GetAccountsAsync();
+            _cloudStatus = await Settings.GetCloudSyncStatusAsync();
+            if (result.Ok)
+                _feedback = result.Summary;
+            else
+                _error = result.Summary;
+            State.RaiseDataChanged();
+            State.Notify(result.Summary);
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private void ResetCloudUrl() => _cloudServerUrl = UiCloudSettings.DefaultServerUrl;
 
     private async Task SaveCloudAsync()
     {
+        _feedback = null;
+        _error = null;
         await Settings.SaveCloudSettingsAsync(new UiCloudSettings(_cloudServerUrl));
+        _cloudStatus = await Settings.GetCloudSyncStatusAsync();
         _feedback = "Cloud sync URL saved.";
         State.Notify(_feedback);
+    }
+
+    private async Task StartCloudSignInAsync()
+    {
+        _busy = true;
+        _feedback = null;
+        _error = null;
+        try
+        {
+            var res = await Settings.StartCloudSignInAsync(_cloudEmail, _cloudServerUrl);
+            if (res.Ok)
+            {
+                _cloudChallengeId = res.ChallengeId;
+                _feedback = res.Message ?? "Verification code sent.";
+            }
+            else
+            {
+                _error = res.Message ?? "Failed to send verification code.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task VerifyCloudSignInAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_cloudChallengeId))
+            return;
+
+        _busy = true;
+        _feedback = null;
+        _error = null;
+        try
+        {
+            _cloudStatus = await Settings.VerifyCloudSignInAsync(_cloudChallengeId, _cloudOtpCode, _cloudPassphrase, _cloudServerUrl);
+            if (_cloudStatus.Ok)
+            {
+                _cloudChallengeId = null;
+                _cloudOtpCode = string.Empty;
+                _cloudPassphrase = string.Empty;
+                _feedback = _cloudStatus.Message ?? "Signed in to cloud sync.";
+                State.RaiseDataChanged();
+                State.Notify(_feedback);
+            }
+            else
+            {
+                _error = _cloudStatus.Message ?? "Cloud sign-in verification failed.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SyncCloudNowAsync()
+    {
+        _busy = true;
+        _feedback = null;
+        _error = null;
+        try
+        {
+            _cloudStatus = await Settings.SyncCloudNowAsync(string.IsNullOrWhiteSpace(_cloudPassphrase) ? null : _cloudPassphrase);
+            if (_cloudStatus.Ok)
+            {
+                _cloudPassphrase = string.Empty;
+                _feedback = _cloudStatus.Message ?? "Cloud vault synced.";
+                State.RaiseDataChanged();
+                State.Notify(_feedback);
+            }
+            else
+            {
+                _error = _cloudStatus.Message ?? "Cloud sync failed.";
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SignOutCloudAsync()
+    {
+        _busy = true;
+        _feedback = null;
+        _error = null;
+        try
+        {
+            _cloudStatus = await Settings.SignOutCloudAsync();
+            _cloudChallengeId = null;
+            _cloudOtpCode = string.Empty;
+            _cloudPassphrase = string.Empty;
+            _feedback = _cloudStatus.Message ?? "Signed out of cloud sync.";
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private async Task SaveSecurityAsync()

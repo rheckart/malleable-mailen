@@ -131,13 +131,19 @@ docker compose -f docker-compose.selfhost.yml up -d
 
 ## Mobile Build (`Mailien.Mobile`)
 
-`Mailien.Mobile` is intentionally excluded from `Mailien.slnx` so Linux CI/dev environments do not need Android/iOS workloads installed. On a machine with `.NET MAUI` workloads:
+`Mailien.Mobile` is intentionally excluded from `Mailien.slnx` so Linux CI environments do not need Android/iOS workloads installed. It wires the shared SQLite store (`FileSystem.AppDataDirectory/mailien.db`), `.NET MAUI` `SecureStorage` (Android Keystore / iOS Keychain), all mail/calendar/contacts providers, E2EE cloud sync, and mobile thread reader/mailbox drawer UI.
+
+On a machine with `.NET MAUI` workloads and JDK 21–25:
 
 ```sh
-# Install MAUI workloads once
-dotnet workload install maui-android maui-ios
+# Install Android MAUI workload once
+dotnet workload install maui-android
 
-# Android APK/AAB
+# Build signed Release APK (or pass --debug / --install / --launch)
+./scripts/build-android.sh
+./scripts/build-android.sh --install --launch
+
+# Or invoke dotnet directly (requires JDK 21-25 and Android SDK API 37)
 dotnet build src/Mailien.Mobile/Mailien.Mobile.csproj -f net11.0-android -c Release
 
 # iOS (macOS with Xcode required)

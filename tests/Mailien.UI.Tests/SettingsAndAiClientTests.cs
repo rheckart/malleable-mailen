@@ -61,6 +61,62 @@ public sealed class SettingsAndAiClientTests : BunitContext
     }
 
     [Fact]
+    public void MalleableShell_MobileMode_OpensThreadReaderOnTap_AndScopesDrawer()
+    {
+        _ = Services.AddMailienUiServices();
+        var state = Services.GetRequiredService<WorkspaceStateService>();
+        state.SetBreakpoint("mobile");
+
+        var cut = Render<MalleableShell>();
+
+        // Initially on mobile list view, reader overlay is closed even though first thread is selected
+        Assert.Empty(cut.FindAll(".mln-mobile-reader"));
+        Assert.NotEmpty(cut.FindAll(".mln-thread-row"));
+
+        // Tapping a thread opens full-screen mobile reader with Back button
+        cut.FindAll(".mln-thread-row")[0].Click();
+        Assert.NotNull(cut.Find(".mln-mobile-reader"));
+        Assert.NotNull(cut.Find(".mln-thread-reader"));
+
+        // Clicking Back closes the reader and returns to the list
+        cut.Find(".mln-mobile-reader-bar button").Click();
+        Assert.Empty(cut.FindAll(".mln-mobile-reader"));
+
+        // Opening Mailboxes drawer shows ScopeTreeWidget and selecting a scope closes it
+        cut.Find("button[aria-label='Mailboxes']").Click();
+        Assert.NotNull(cut.Find(".mln-mobile-drawer"));
+        cut.FindAll(".mln-mobile-drawer .mln-scope-item").First(b => b.TextContent.Contains("Sent", StringComparison.Ordinal)).Click();
+        Assert.Empty(cut.FindAll(".mln-mobile-drawer"));
+        Assert.Equal("in:sent", state.SearchQuery);
+    }
+
+    [Fact]
+    public void SettingsModal_CloudTab_SupportsSignInVerificationAndVaultSync()
+    {
+        _ = Services.AddMailienUiServices();
+        var cut = Render<MalleableShell>();
+
+        cut.FindAll("button").First(b => b.TextContent.Trim() == "Settings").Click();
+        cut.Find("[data-settings-tab='cloud']").Click();
+
+        // Send verification code
+        cut.Find("#mln-cloud-email").Change("rob@example.com");
+        cut.FindAll(".mln-settings-modal button").First(b => b.TextContent.Trim() == "Send Code").Click();
+        cut.WaitForAssertion(() => Assert.NotNull(cut.Find("#mln-cloud-code")));
+
+        // Verify with OTP code and passphrase
+        cut.Find("#mln-cloud-code").Change("123456");
+        cut.Find("#mln-cloud-verify-pass").Change("correct-horse-battery-staple");
+        cut.FindAll(".mln-settings-modal button").First(b => b.TextContent.Trim() == "Verify & Sync").Click();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("rob@example.com", cut.Find(".mln-settings-modal").TextContent, StringComparison.Ordinal);
+            Assert.Contains("Sync Vault Now", cut.Find(".mln-settings-modal").TextContent, StringComparison.Ordinal);
+        });
+    }
+
+    [Fact]
     public async Task LocalDesktopSettingsService_StoresSecretsOnlyInSecretStore_AndHotSwapsSculptorWithoutRestart()
     {
         await using var store = new LocalDbStore(":memory:");

@@ -1,6 +1,7 @@
 @implements IDisposable
 @inject WorkspaceStateService State
 @inject KeymapService Keymaps
+@inject ISettingsService Settings
 
 <div class="mln-shell mln-density-@State.ActiveSpec.Theme.Density @(State.IsMobile ? "mln-mobile" : "mln-desktop")"
      style="@BuildThemeStyle()"
@@ -9,9 +10,22 @@
 
     <header class="mln-topbar">
         <div class="mln-topbar-brand">
+            @if (State.IsMobile)
+            {
+                <button type="button"
+                        class="mln-btn mln-btn-sm"
+                        aria-label="Mailboxes"
+                        title="Mailboxes & Labels"
+                        @onclick="() => State.ToggleMobileScopes()">
+                    ☰
+                </button>
+            }
             <img class="mln-logo-icon" src="_content/Mailien.UI/mailien-icon.png" alt="Mailien" />
             <span class="mln-brand-name">Mailien</span>
-            <span class="mln-pack-badge" title="Active workspace pack">@State.ActiveSpec.Metadata.Name</span>
+            @if (!State.IsMobile)
+            {
+                <span class="mln-pack-badge" title="Active workspace pack">@State.ActiveSpec.Metadata.Name</span>
+            }
         </div>
 
         @if (!State.IsMobile)
@@ -43,34 +57,49 @@
         </div>
 
         <div class="mln-topbar-actions">
-            <div class="mln-timemachine" aria-label="Spec Time-Machine">
-                <button type="button"
-                        class="mln-btn mln-btn-sm"
-                        title="Undo workspace spec change (Ctrl+Z)"
-                        disabled="@(!State.CanUndo)"
-                        @onclick="() => State.Undo()">
-                    Undo
-                </button>
-                <button type="button"
-                        class="mln-btn mln-btn-sm"
-                        title="Redo workspace spec change (Ctrl+Shift+Z)"
-                        disabled="@(!State.CanRedo)"
-                        @onclick="() => State.Redo()">
-                    Redo
-                </button>
-                <span class="mln-history-pill">@(State.HistoryIndex + 1)/@State.History.Count</span>
-            </div>
-
-            <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.TogglePackPicker()">Packs</button>
-            <button type="button" class="mln-btn mln-btn-sm mln-btn-accent" @onclick="() => State.ToggleSculptor()">Sculpt</button>
-            <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.ToggleCompose()">Compose</button>
-            <button type="button" class="mln-btn mln-btn-sm" title="Settings (Ctrl+,)" @onclick="() => State.OpenSettings()">Settings</button>
             <button type="button"
                     class="mln-btn mln-btn-sm"
-                    title="Toggle desktop/mobile layout preview"
-                    @onclick="ToggleBreakpoint">
-                @(State.IsMobile ? "Desktop" : "Mobile")
+                    disabled="@_syncing"
+                    title="Sync mail accounts and cloud vault"
+                    @onclick="SyncNowAsync">
+                @(_syncing ? "Syncing..." : "Sync")
             </button>
+
+            @if (!State.IsMobile)
+            {
+                <div class="mln-timemachine" aria-label="Spec Time-Machine">
+                    <button type="button"
+                            class="mln-btn mln-btn-sm"
+                            title="Undo workspace spec change (Ctrl+Z)"
+                            disabled="@(!State.CanUndo)"
+                            @onclick="() => State.Undo()">
+                        Undo
+                    </button>
+                    <button type="button"
+                            class="mln-btn mln-btn-sm"
+                            title="Redo workspace spec change (Ctrl+Shift+Z)"
+                            disabled="@(!State.CanRedo)"
+                            @onclick="() => State.Redo()">
+                        Redo
+                    </button>
+                    <span class="mln-history-pill">@(State.HistoryIndex + 1)/@State.History.Count</span>
+                </div>
+
+                <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.TogglePackPicker()">Packs</button>
+                <button type="button" class="mln-btn mln-btn-sm mln-btn-accent" @onclick="() => State.ToggleSculptor()">Sculpt</button>
+                <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.ToggleCompose()">Compose</button>
+                <button type="button" class="mln-btn mln-btn-sm" title="Settings (Ctrl+,)" @onclick="() => State.OpenSettings()">Settings</button>
+                <button type="button"
+                        class="mln-btn mln-btn-sm"
+                        title="Toggle desktop/mobile layout preview"
+                        @onclick="ToggleBreakpoint">
+                    Mobile
+                </button>
+            }
+            else
+            {
+                <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.TogglePackPicker()">Packs</button>
+            }
         </div>
     </header>
 
@@ -83,7 +112,17 @@
     }
 
     <main class="mln-workspace">
-        @if (State.ActivePerspective is { } perspective)
+        @if (State.IsMobile && State.IsMobileReaderOpen && !string.IsNullOrWhiteSpace(State.SelectedThreadId))
+        {
+            <div class="mln-mobile-reader">
+                <div class="mln-mobile-reader-bar">
+                    <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.CloseMobileReader()">← Back</button>
+                    <span class="mln-small mln-muted">Conversation</span>
+                </div>
+                <ThreadReaderWidget ThreadId="@State.SelectedThreadId" />
+            </div>
+        }
+        else if (State.ActivePerspective is { } perspective)
         {
             var rootNode = State.IsMobile && perspective.MobileLayout is not null
                 ? perspective.MobileLayout
@@ -95,6 +134,19 @@
             <div class="mln-empty-card">No perspectives defined in active WorkspaceSpec.</div>
         }
     </main>
+
+    @if (State.IsMobile && State.IsMobileScopesOpen)
+    {
+        <div class="mln-modal-backdrop mln-mobile-drawer-backdrop" @onclick="() => State.ToggleMobileScopes(false)">
+            <div class="mln-mobile-drawer" @onclick:stopPropagation="true">
+                <div class="mln-overlay-header">
+                    <strong>Mailboxes &amp; Labels</strong>
+                    <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.ToggleMobileScopes(false)">Close</button>
+                </div>
+                <ScopeTreeWidget />
+            </div>
+        </div>
+    }
 
     @if (State.IsMobile)
     {
@@ -301,6 +353,7 @@
     private bool _savePackIncludeRules = true;
     private bool _savePackIncludeOverlays = true;
     private string? _savePackError;
+    private bool _syncing;
 
     protected override void OnInitialized()
     {
@@ -420,6 +473,28 @@
         State.SetBreakpoint(State.IsMobile ? "desktop" : "mobile");
     }
 
+    private async Task SyncNowAsync()
+    {
+        if (_syncing)
+            return;
+
+        _syncing = true;
+        try
+        {
+            var result = await Settings.SyncAllAccountsDetailedAsync();
+            State.RaiseDataChanged();
+            State.Notify(result.Summary);
+        }
+        catch (Exception ex)
+        {
+            State.Notify($"Sync failed: {ex.Message}");
+        }
+        finally
+        {
+            _syncing = false;
+        }
+    }
+
     private async Task HandleKeyDown(KeyboardEventArgs e)
     {
         if (string.Equals(e.Key, "Escape", StringComparison.Ordinal))
@@ -430,6 +505,8 @@
             if (State.IsComposeOpen) { State.ToggleCompose(false); return; }
             if (State.IsPackPickerOpen) { State.TogglePackPicker(false); return; }
             if (State.IsSculptorOpen) { State.ToggleSculptor(false); return; }
+            if (State.IsMobileScopesOpen) { State.ToggleMobileScopes(false); return; }
+            if (State.IsMobileReaderOpen) { State.CloseMobileReader(); return; }
             return;
         }
 
