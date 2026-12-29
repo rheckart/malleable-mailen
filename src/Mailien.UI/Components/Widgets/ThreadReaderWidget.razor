@@ -27,7 +27,7 @@
             </div>
         </div>
 
-        <div class="mln-pane-body mln-reader-body">
+        <div class="mln-pane-body mln-reader-body @(_messages.Count == 1 ? "mln-single-message" : "")">
             @if (_showLenses && _lensCards.Count > 0)
             {
                 <div class="mln-lens-card-list">
@@ -87,15 +87,25 @@
                     @if (_showHeaders)
                     {
                         <header class="mln-message-header">
-                            <div>
+                            <div class="mln-message-header-meta">
                                 <strong>@msg.From.Formatted</strong>
                                 <div class="mln-muted mln-small">To: @string.Join(", ", msg.To.Select(t => t.Email))</div>
                             </div>
-                            <span class="mln-muted mln-small">@msg.Date.ToString("MMM d, yyyy HH:mm")</span>
+                            <div class="mln-action-row">
+                                @if (msg.HasHtmlBody && !string.IsNullOrWhiteSpace(msg.BodyText))
+                                {
+                                    <button type="button"
+                                            class="mln-btn mln-btn-sm"
+                                            @onclick="() => TogglePlainText(msg.Id)">
+                                        @(IsPlainText(msg.Id) ? "HTML" : "Text")
+                                    </button>
+                                }
+                                <span class="mln-muted mln-small">@msg.Date.ToString("MMM d, yyyy HH:mm")</span>
+                            </div>
                         </header>
                     }
 
-                    @if (msg.HasBlockedRemoteImages)
+                    @if (msg.HasBlockedRemoteImages && !IsPlainText(msg.Id))
                     {
                         <div class="mln-remote-img-banner" role="alert">
                             <span>Remote images blocked to protect your privacy (@msg.BlockedImageUrls.Count).</span>
@@ -106,12 +116,22 @@
                         </div>
                     }
 
-                    <div class="mln-email-frame-wrap">
-                        <iframe class="mln-email-frame"
-                                sandbox="allow-popups allow-popups-to-escape-sandbox"
-                                srcdoc="@msg.SanitizedHtml"
-                                title="@msg.Subject"></iframe>
-                    </div>
+                    @if (IsPlainText(msg.Id))
+                    {
+                        <pre class="mln-plain-text-body">@msg.BodyText</pre>
+                    }
+                    else
+                    {
+                        var frameHtml = !string.IsNullOrWhiteSpace(msg.RichHtmlDocument)
+                            ? msg.RichHtmlDocument
+                            : msg.SanitizedHtml;
+                        <div class="mln-email-frame-wrap">
+                            <iframe class="mln-email-frame"
+                                    sandbox="allow-popups allow-popups-to-escape-sandbox"
+                                    srcdoc="@frameHtml"
+                                    title="@msg.Subject"></iframe>
+                        </div>
+                    }
 
                     @if (msg.Attachments.Count > 0)
                     {
@@ -138,8 +158,17 @@
     private bool _showHeaders = true;
     private bool _allowRemoteImages;
     private string? _loadedThreadId;
+    private readonly HashSet<string> _plainTextMessageIds = new(StringComparer.Ordinal);
 
     private string? EffectiveThreadId => ThreadId ?? State.SelectedThreadId;
+
+    private bool IsPlainText(string messageId) => _plainTextMessageIds.Contains(messageId);
+
+    private void TogglePlainText(string messageId)
+    {
+        if (!_plainTextMessageIds.Remove(messageId))
+            _plainTextMessageIds.Add(messageId);
+    }
 
     protected override async Task OnInitializedAsync()
     {

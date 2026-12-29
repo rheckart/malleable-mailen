@@ -333,6 +333,27 @@ public sealed class HtmlEmailDocumentParserTests
         Assert.Contains("img-src data: http: https:;", allowed.Html, StringComparison.Ordinal);
         Assert.Contains("src=\"https://cdn.example/pic.png\"", allowed.Html, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("url(https://cdn.example/bg.png)", allowed.Html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("name=\"viewport\"", allowed.Html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("color-scheme: light", allowed.Html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("target=\"_blank\"", allowed.Html, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void SanitizeForWebEngine_UnwrapsFormTagsWithoutDroppingInnerText()
+    {
+        const string html = """
+            <html><body>
+              <form action="https://evil.test/submit">
+                <p>Your monthly balance is $142.00 due Jan 1.</p>
+                <input type="text" name="cc" />
+              </form>
+            </body></html>
+            """;
+
+        var result = HtmlEmailSanitizer.SanitizeForWebEngine(html, allowRemoteImages: false);
+        Assert.DoesNotContain("<form", result.Html, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("<input", result.Html, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("Your monthly balance is $142.00 due Jan 1.", result.Html, StringComparison.Ordinal);
     }
 
     [Fact]

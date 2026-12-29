@@ -155,12 +155,15 @@ public sealed partial class LocalCoreUiDataAdapter(
             bool hasHtml = !string.IsNullOrWhiteSpace(m.BodyHtml) || HtmlTagRegex().IsMatch(m.BodyText);
             string rawHtml = !string.IsNullOrWhiteSpace(m.BodyHtml) ? m.BodyHtml! : FormatMessageHtml(m.BodyText);
             var sanitized = this.sanitizer.Sanitize(rawHtml, allow);
+            var webSanitized = HtmlEmailSanitizer.SanitizeForWebEngine(rawHtml, allow);
+            bool hasBlockedRemoteImages = sanitized.HasBlockedRemoteImages || webSanitized.HasBlockedRemoteImages;
+            var blockedImageUrls = MergeBlockedImageUrls(sanitized.BlockedImageUrls, webSanitized.BlockedImageUrls);
 
             result.Add(new UiMessageView(
                 m.Id, m.ThreadId, m.From, m.To, m.Cc, m.Subject, m.BodyText,
                 sanitized.Html, m.Date, m.IsRead, m.IsStarred, m.HasListUnsubscribe,
-                m.AuthResults, sanitized.HasBlockedRemoteImages, sanitized.BlockedImageUrls,
-                m.Attachments, m.Labels, m.LocalScamScore, hasHtml, RichHtmlDocument: null,
+                m.AuthResults, hasBlockedRemoteImages, blockedImageUrls,
+                m.Attachments, m.Labels, m.LocalScamScore, hasHtml, RichHtmlDocument: webSanitized.Html,
                 AccountId: m.AccountId));
         }
 
@@ -1181,6 +1184,13 @@ public sealed partial class LocalCoreUiDataAdapter(
         }
         return chips;
     }
+
+    static IReadOnlyList<string> MergeBlockedImageUrls(IReadOnlyList<string> primary, IReadOnlyList<string> secondary) =>
+        primary.Count == 0
+            ? secondary
+            : secondary.Count == 0
+                ? primary
+                : [.. primary.Concat(secondary).Distinct(StringComparer.OrdinalIgnoreCase)];
 
     static string FormatMessageHtml(string bodyText)
     {

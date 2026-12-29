@@ -112,7 +112,7 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
                         m.Date, m.IsRead, m.IsStarred, m.HasListUnsubscribe, m.AuthResults,
                         hasBlocked, blockedUrls, m.Attachments, [.. m.Labels], m.LocalScamScore,
                         HasHtmlBody: !string.IsNullOrWhiteSpace(m.RawHtml),
-                        RichHtmlDocument: !string.IsNullOrWhiteSpace(m.RawHtml) ? m.RawHtml : null,
+                        RichHtmlDocument: !string.IsNullOrWhiteSpace(sanitized) ? sanitized : null,
                         AccountId: m.AccountId);
                 })
                 .ToList();

@@ -272,13 +272,20 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         var forbiddenTags = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "SCRIPT", "IFRAME", "FRAME", "FRAMESET", "OBJECT", "EMBED", "APPLET",
-            "BASE", "FORM", "INPUT", "BUTTON", "TEXTAREA", "SELECT", "LINK",
+            "BASE", "INPUT", "BUTTON", "TEXTAREA", "SELECT", "LINK",
             "NOSCRIPT", "SVG", "MATH"
         };
 
         var toRemove = new List<IElement>();
+        var toUnwrap = new List<IElement>();
         foreach (var el in doc.QuerySelectorAll("*"))
         {
+            if (el.TagName.Equals("FORM", StringComparison.OrdinalIgnoreCase))
+            {
+                toUnwrap.Add(el);
+                continue;
+            }
+
             if (forbiddenTags.Contains(el.TagName))
             {
                 toRemove.Add(el);
@@ -295,6 +302,15 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                     toRemove.Add(el);
                 }
             }
+        }
+        foreach (var el in toUnwrap)
+        {
+            if (el.Parent is { } parent)
+            {
+                while (el.FirstChild is { } child)
+                    _ = parent.InsertBefore(child, el);
+            }
+            el.Remove();
         }
         foreach (var el in toRemove)
             el.Remove();
@@ -338,6 +354,11 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
                 else
                 {
                     RecordLinkHost(val);
+                    if (navAttr == "href" && el.TagName.Equals("A", StringComparison.OrdinalIgnoreCase))
+                    {
+                        el.SetAttribute("target", "_blank");
+                        el.SetAttribute("rel", "noopener noreferrer nofollow");
+                    }
                 }
             }
 
@@ -432,14 +453,16 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
 
         var baseStyle = doc.CreateElement("style");
         baseStyle.TextContent = """
-            html, body { margin: 0; padding: 12px; font-family: system-ui, -apple-system, sans-serif; font-size: 14px; line-height: 1.5; background-color: #ffffff; color: #1a1d21; word-wrap: break-word; overflow-wrap: break-word; }
-            img { max-width: 100%; height: auto; }
+            * { box-sizing: border-box; }
+            html, body { margin: 0; padding: 10px; font-family: system-ui, -apple-system, sans-serif; font-size: 14px; line-height: 1.5; background-color: #ffffff; color: #1a1d21; color-scheme: light; word-wrap: break-word; overflow-wrap: break-word; -webkit-text-size-adjust: 100%; }
+            img { max-width: 100% !important; height: auto !important; }
+            table { max-width: 100% !important; }
             a { color: #1d4ed8; }
-            @media (prefers-color-scheme: dark) {
-              html, body { background-color: #161b18; color: #e4ece7; }
-              a { color: #7ab89d; }
-            }
             """;
+
+        var viewportMeta = doc.CreateElement("meta");
+        viewportMeta.SetAttribute("name", "viewport");
+        viewportMeta.SetAttribute("content", "width=device-width, initial-scale=1.0");
 
         var cspMeta = doc.CreateElement("meta");
         cspMeta.SetAttribute("http-equiv", "Content-Security-Policy");
@@ -452,6 +475,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
 
         var firstChild = head.FirstChild;
         _ = head.InsertBefore(charsetMeta, firstChild);
+        _ = head.InsertBefore(viewportMeta, firstChild);
         _ = head.InsertBefore(cspMeta, firstChild);
         _ = head.InsertBefore(baseStyle, firstChild);
 

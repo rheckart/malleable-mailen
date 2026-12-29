@@ -53,4 +53,25 @@ public sealed class ThreadReaderSecurityTests : BunitContext
         Assert.NotNull(state.InspectedLens);
         Assert.Equal("invoice-extractor", state.InspectedLens!.Id);
     }
+
+    [Fact]
+    public void ThreadReaderWidget_SingleMessageAppliesFullHeightClass_AndSupportsPlainTextToggle()
+    {
+        var state = Services.GetRequiredService<WorkspaceStateService>();
+        state.SelectThread("th-otp-1");
+
+        var cut = Render<ThreadReaderWidget>();
+        Assert.NotNull(cut.Find(".mln-reader-body.mln-single-message"));
+        Assert.NotNull(cut.Find("iframe.mln-email-frame"));
+
+        // If message has HTML body and plain text, toggle button switches cleanly.
+        var toggleBtn = cut.FindAll(".mln-message-header button").FirstOrDefault(b => b.TextContent.Trim() == "Text");
+        if (toggleBtn is not null)
+        {
+            toggleBtn.Click();
+            Assert.NotNull(cut.Find(".mln-plain-text-body"));
+            cut.FindAll(".mln-message-header button").First(b => b.TextContent.Trim() == "HTML").Click();
+            Assert.NotNull(cut.Find("iframe.mln-email-frame"));
+        }
+    }
 }
