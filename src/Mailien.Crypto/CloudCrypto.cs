@@ -404,7 +404,8 @@ public static class CloudCrypto
             WorkspaceSpecs = snapshot.WorkspaceSpecs ?? [],
             InstalledPacks = snapshot.InstalledPacks ?? [],
             Keymaps = snapshot.Keymaps ?? new Dictionary<string, string>(StringComparer.Ordinal),
-            Annotations = snapshot.Annotations ?? []
+            Annotations = snapshot.Annotations ?? [],
+            Accounts = snapshot.Accounts ?? []
         };
     }
 

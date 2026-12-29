@@ -175,6 +175,41 @@ public static class CloudSyncMerger
         foreach (var a in baseState.Annotations) AddAnnotation(a);
         foreach (var a in incoming.Annotations) AddAnnotation(a);
 
+        // 10. Synced accounts (LWW by UpdatedAt; preserve secrets unless deleted)
+        var accounts = new Dictionary<string, SyncedAccountEntry>(StringComparer.Ordinal);
+        void AddAccount(SyncedAccountEntry acc)
+        {
+            if (string.IsNullOrWhiteSpace(acc.Id))
+                return;
+
+            var normalized = acc.Deleted
+                ? acc with { Enabled = false, Secrets = null }
+                : acc;
+            if (!accounts.TryGetValue(normalized.Id, out var existing))
+            {
+                accounts[normalized.Id] = normalized;
+                return;
+            }
+
+            if (normalized.UpdatedAt >= existing.UpdatedAt)
+            {
+                accounts[normalized.Id] = normalized.Deleted
+                    ? normalized with { Enabled = false, Secrets = null }
+                    : normalized with
+                    {
+                        Secrets = normalized.Secrets is { Count: > 0 } ? normalized.Secrets : existing.Secrets
+                    };
+            }
+            else if (!existing.Deleted &&
+                     (existing.Secrets is null || existing.Secrets.Count == 0) &&
+                     normalized.Secrets is { Count: > 0 })
+            {
+                accounts[normalized.Id] = existing with { Secrets = normalized.Secrets };
+            }
+        }
+        foreach (var a in baseState.Accounts) AddAccount(a);
+        foreach (var a in incoming.Accounts) AddAccount(a);
+
         return new SyncableStateSnapshot
         {
             SchemaVersion = Math.Max(baseState.SchemaVersion, incoming.SchemaVersion),
@@ -189,7 +224,8 @@ public static class CloudSyncMerger
             Keymaps = keymaps,
             Annotations = [.. annotations.Values.OrderBy(a => a.EntityType, StringComparer.Ordinal)
                 .ThenBy(a => a.EntityId, StringComparer.Ordinal)
-                .ThenBy(a => a.Namespace, StringComparer.Ordinal)]
+                .ThenBy(a => a.Namespace, StringComparer.Ordinal)],
+            Accounts = [.. accounts.Values.OrderBy(a => a.CreatedAt).ThenBy(a => a.Id, StringComparer.Ordinal)]
         };
     }
 }

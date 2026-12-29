@@ -653,14 +653,20 @@ html, body {
 }
 
 .mln-mobile .mln-modal-backdrop {
-    padding: 8px;
+    padding: 0;
+    align-items: stretch;
+    justify-content: stretch;
 }
 
 .mln-mobile .mln-modal,
 .mln-mobile .mln-modal-wide,
 .mln-mobile .mln-settings-modal {
     width: 100%;
-    max-height: 92dvh;
+    height: 100%;
+    max-height: 100dvh;
+    border: none;
+    padding-top: env(safe-area-inset-top, 0px);
+    padding-bottom: env(safe-area-inset-bottom, 0px);
 }
 
 .mln-mobile .mln-account-row {

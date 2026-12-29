@@ -380,7 +380,44 @@ public sealed class LocalDesktopSettingsService(
                     if (cloudResult.Ok)
                     {
                         string cloudNote = $"Vault synced (seq {cloudResult.LastSeq}).";
-                        summary = enabledCount == 0 ? cloudNote : $"{summary} {cloudNote}";
+                        if (enabledCount == 0)
+                        {
+                            var syncedAccounts = await this.store.GetAccountsAsync(ct).ConfigureAwait(false);
+                            int newlyEnabled = syncedAccounts.Count(a => a.Enabled);
+                            if (newlyEnabled > 0)
+                            {
+                                enabledCount = newlyEnabled;
+                                try
+                                {
+                                    await this.syncEngine.SyncAllAccountsAsync(ct).ConfigureAwait(false);
+                                    string ruleSuffix = await TryRunRulesAfterSyncAsync(accountId: null, ct).ConfigureAwait(false);
+                                    var refreshed = await this.store.GetAccountsAsync(ct).ConfigureAwait(false);
+                                    var failing = refreshed.Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.LastError)).ToList();
+                                    ok = failing.Count == 0;
+                                    failedCount = failing.Count;
+                                    firstError = failing.FirstOrDefault()?.LastError;
+                                    string mailNote = failing.Count == 0
+                                        ? $"Synced {newlyEnabled} account(s).{ruleSuffix}"
+                                        : $"Synced {newlyEnabled} account(s) ({failing.Count} with errors).{ruleSuffix}";
+                                    summary = $"{cloudNote} {mailNote}";
+                                }
+                                catch (Exception ex) when (ex is not OperationCanceledException)
+                                {
+                                    ok = false;
+                                    failedCount = newlyEnabled;
+                                    firstError = ex.Message;
+                                    summary = $"{cloudNote} Mail sync failed: {ex.Message}";
+                                }
+                            }
+                            else
+                            {
+                                summary = cloudNote;
+                            }
+                        }
+                        else
+                        {
+                            summary = $"{summary} {cloudNote}";
+                        }
                     }
                     else
                     {

@@ -685,6 +685,113 @@ public sealed class DesktopSyncWiringTests
     }
 
     [Fact]
+    public async Task DesktopCloudSyncService_SyncsAccountsAndEncryptedCredentialsAcrossDevices()
+    {
+        long latestSeq = 0;
+        string kdfSaltB64 = string.Empty;
+        object? snapshot = null;
+
+        using var cloudHandler = new StubHttpHandler((req, body) =>
+        {
+            if (req.RequestUri?.AbsolutePath == "/v1/sync")
+            {
+                if (req.Method == HttpMethod.Get)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = JsonContent.Create(new
+                        {
+                            latest_seq = latestSeq,
+                            key_version = 1,
+                            kdf_salt_b64 = kdfSaltB64,
+                            snapshot,
+                            deltas = Array.Empty<object>()
+                        })
+                    };
+                }
+
+                if (req.Method == HttpMethod.Post)
+                {
+                    using var doc = JsonDocument.Parse(body);
+                    var root = doc.RootElement;
+                    latestSeq++;
+                    kdfSaltB64 = root.GetProperty("kdf_salt_b64").GetString()!;
+                    snapshot = new
+                    {
+                        seq = latestSeq,
+                        schema_version = root.GetProperty("schema_version").GetInt16(),
+                        key_version = root.GetProperty("key_version").GetInt16(),
+                        alg = root.GetProperty("alg").GetString()!,
+                        nonce_b64 = root.GetProperty("nonce_b64").GetString()!,
+                        ciphertext_b64 = root.GetProperty("ciphertext_b64").GetString()!,
+                        updated_at = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()
+                    };
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = JsonContent.Create(new { new_seq = latestSeq, needs_compaction = false })
+                    };
+                }
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.NotFound);
+        });
+
+        const string userId = "11111111-2222-3333-4444-555555555555";
+        const string passphrase = "correct-horse-battery-staple";
+
+        // Device A (Desktop): add Fastmail JMAP + Gmail OAuth accounts with credentials and sync to vault.
+        await using var storeA = new LocalDbStore(":memory:");
+        await storeA.InitializeAsync();
+        await storeA.SetSettingAsync(DesktopCloudSyncService.KeyServerUrl, "https://sync.test.local");
+        var secretsA = new InMemorySecretStore();
+        var workspaceA = new WorkspaceStateService(localStore: storeA);
+        await workspaceA.LoadPersistedRevisionsAsync();
+        var cloudA = new DesktopCloudSyncService(storeA, secretsA, workspaceA, KdfParams.FastForTests, cloudHandler);
+        var syncEngineA = new SyncEngine(storeA, []);
+        using var chatA = new ConfigurableChatClient();
+        var settingsA = new LocalDesktopSettingsService(storeA, secretsA, chatA, syncEngineA, cloudA, workspaceState: workspaceA);
+
+        var fmAcct = await settingsA.AddAccountAsync(new UiAddAccountRequest(
+            "rob@fastmail.com", "Rob", "jmap", "fmu1-secret-jmap-token", "https://api.fastmail.com/jmap/session", DavSecret: "fm-dav-pass"));
+        var gmAcct = await settingsA.AddAccountAsync(new UiAddAccountRequest(
+            "rob@gmail.com", "Rob Gmail", "gmail_oauth", "gm-access-token"));
+        _ = await settingsA.UpdateAccountCredentialsAsync(new UiUpdateAccountCredentialsRequest(
+            gmAcct.Id,
+            RefreshToken: "gm-refresh-token",
+            OAuthClientJson: """{"installed":{"client_id":"cid-123","client_secret":"csec-456"}}"""));
+
+        var pushRes = await cloudA.SyncNowAsync(passphrase, "bearer-a", userId);
+        Assert.True(pushRes.Ok, pushRes.Message);
+        Assert.Equal(1, pushRes.LastSeq);
+
+        // Device B (Android): fresh empty DB & empty secret store pulls from the same E2EE vault.
+        await using var storeB = new LocalDbStore(":memory:");
+        await storeB.InitializeAsync();
+        await storeB.SetSettingAsync(DesktopCloudSyncService.KeyServerUrl, "https://sync.test.local");
+        var secretsB = new InMemorySecretStore();
+        var workspaceB = new WorkspaceStateService(localStore: storeB);
+        await workspaceB.LoadPersistedRevisionsAsync();
+        var cloudB = new DesktopCloudSyncService(storeB, secretsB, workspaceB, KdfParams.FastForTests, cloudHandler);
+
+        var pullRes = await cloudB.SyncNowAsync(passphrase, "bearer-b", userId);
+        Assert.True(pullRes.Ok, pullRes.Message);
+        Assert.True(pullRes.LastSeq >= 1);
+
+        var accountsB = await storeB.GetAccountsAsync();
+        Assert.Equal(2, accountsB.Count);
+        Assert.Contains(accountsB, a => a.Id == fmAcct.Id && a.Email == "rob@fastmail.com" && a.Provider == "jmap");
+        Assert.Contains(accountsB, a => a.Id == gmAcct.Id && a.Email == "rob@gmail.com" && a.Provider == "gmail_oauth");
+
+        Assert.Equal("fmu1-secret-jmap-token", await AccountSecretKeys.GetFirstSecretAsync(secretsB, default, AccountSecretKeys.JmapTokenKeys(fmAcct.Id)));
+        Assert.Equal("fm-dav-pass", await AccountSecretKeys.GetFirstSecretAsync(secretsB, default, AccountSecretKeys.CalDavPasswordKeys(fmAcct.Id)));
+        Assert.Equal("gm-access-token", await AccountSecretKeys.GetFirstSecretAsync(secretsB, default, AccountSecretKeys.OAuthAccessTokenKeys(gmAcct.Id)));
+        Assert.Equal("gm-refresh-token", await AccountSecretKeys.GetFirstSecretAsync(secretsB, default, AccountSecretKeys.OAuthRefreshTokenKeys(gmAcct.Id)));
+        var (cidB, csecB) = await AccountSecretKeys.GetOAuthClientCredentialsAsync(secretsB, gmAcct.Id);
+        Assert.Equal("cid-123", cidB);
+        Assert.Equal("csec-456", csecB);
+    }
+
+    [Fact]
     public void UiCloudSettings_NormalizeServerUrl_MigratesLegacyWebHostToApiHost()
     {
         Assert.Equal("https://mailien-api.caballus.tech", UiCloudSettings.DefaultServerUrl);

@@ -14,7 +14,10 @@ namespace Mailien.Mobile;
         | ConfigChanges.UiMode
         | ConfigChanges.ScreenLayout
         | ConfigChanges.SmallestScreenSize
-        | ConfigChanges.Density)]
+        | ConfigChanges.Density
+        | ConfigChanges.Keyboard
+        | ConfigChanges.KeyboardHidden
+        | ConfigChanges.Navigation)]
 public sealed class MainActivity : MauiAppCompatActivity
 {
 }

@@ -6,7 +6,9 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Mailien.Crypto;
 using Mailien.Data;
+using Mailien.Domain;
 using Mailien.Domain.Contracts;
+using Mailien.Providers;
 using Mailien.UI.Services;
 
 namespace Mailien.Desktop;
@@ -549,6 +551,7 @@ public sealed class DesktopCloudSyncService(
             if (pull.MergedSnapshot is not null)
             {
                 await this.store.MergeSyncableStateAsync(pull.MergedSnapshot, ct).ConfigureAwait(false);
+                await ApplySyncedAccountSecretsAsync(pull.MergedSnapshot.Accounts, ct).ConfigureAwait(false);
                 await this.workspaceState.LoadPersistedRevisionsAsync(ct).ConfigureAwait(false);
             }
 
@@ -557,6 +560,7 @@ public sealed class DesktopCloudSyncService(
 
             await this.workspaceState.EnsureLocalCustomPacksPersistedAsync(ct).ConfigureAwait(false);
             var localSnapshot = await this.store.ExportSyncableStateAsync(ct: ct).ConfigureAwait(false);
+            localSnapshot = await EnrichAccountsWithSecretsAsync(localSnapshot, ct).ConfigureAwait(false);
             string localHash = CloudCrypto.ComputeCanonicalContentHash(localSnapshot);
             string? lastPushedHash = await this.store.GetSettingAsync(KeyLastPushedHash, ct).ConfigureAwait(false);
 
@@ -615,6 +619,7 @@ public sealed class DesktopCloudSyncService(
                 if (push.Conflict && push.MergedSnapshot is not null)
                 {
                     await this.store.MergeSyncableStateAsync(push.MergedSnapshot, ct).ConfigureAwait(false);
+                    await ApplySyncedAccountSecretsAsync(push.MergedSnapshot.Accounts, ct).ConfigureAwait(false);
                     await this.workspaceState.LoadPersistedRevisionsAsync(ct).ConfigureAwait(false);
                 }
 
@@ -643,8 +648,10 @@ public sealed class DesktopCloudSyncService(
                 if (!string.Equals(mergedHash, localHash, StringComparison.Ordinal))
                 {
                     await this.store.MergeSyncableStateAsync(push.MergedSnapshot, ct).ConfigureAwait(false);
+                    await ApplySyncedAccountSecretsAsync(push.MergedSnapshot.Accounts, ct).ConfigureAwait(false);
                     await this.workspaceState.LoadPersistedRevisionsAsync(ct).ConfigureAwait(false);
                     var postMergeSnapshot = await this.store.ExportSyncableStateAsync(ct: ct).ConfigureAwait(false);
+                    postMergeSnapshot = await EnrichAccountsWithSecretsAsync(postMergeSnapshot, ct).ConfigureAwait(false);
                     finalHash = CloudCrypto.ComputeCanonicalContentHash(postMergeSnapshot);
                 }
             }
@@ -887,6 +894,95 @@ public sealed class DesktopCloudSyncService(
             SignedIn: signedIn,
             AccountEmail: accountEmail,
             HasPassphrase: hasPassphrase);
+    }
+
+    async Task<SyncableStateSnapshot> EnrichAccountsWithSecretsAsync(SyncableStateSnapshot snapshot, CancellationToken ct)
+    {
+        if (snapshot.Accounts.Count == 0)
+            return snapshot;
+
+        var enriched = new List<SyncedAccountEntry>(snapshot.Accounts.Count);
+        foreach (var acc in snapshot.Accounts)
+        {
+            if (acc.Deleted || string.IsNullOrWhiteSpace(acc.Id))
+            {
+                enriched.Add(acc with { Secrets = null });
+                continue;
+            }
+
+            string id = acc.Id;
+            var secretMap = new SortedDictionary<string, string>(StringComparer.Ordinal);
+
+            static void AddIfPresent(IDictionary<string, string> map, string slot, string? value)
+            {
+                if (!string.IsNullOrWhiteSpace(value))
+                    map[slot] = value.Trim();
+            }
+
+            AddIfPresent(secretMap, "jmap_token",
+                await AccountSecretKeys.GetFirstSecretAsync(this.secrets, ct, AccountSecretKeys.JmapTokenKeys(id)).ConfigureAwait(false));
+            AddIfPresent(secretMap, "fastmail_app_password",
+                await AccountSecretKeys.GetFirstSecretAsync(this.secrets, ct, AccountSecretKeys.FastmailAppPasswordKeys(id)).ConfigureAwait(false));
+            AddIfPresent(secretMap, "imap_password",
+                await AccountSecretKeys.GetFirstSecretAsync(this.secrets, ct, AccountSecretKeys.ImapPasswordKeys(id)).ConfigureAwait(false));
+            AddIfPresent(secretMap, "caldav_password",
+                await AccountSecretKeys.GetFirstSecretAsync(this.secrets, ct, AccountSecretKeys.CalDavPasswordKeys(id)).ConfigureAwait(false));
+            AddIfPresent(secretMap, "carddav_password",
+                await AccountSecretKeys.GetFirstSecretAsync(this.secrets, ct, AccountSecretKeys.CardDavPasswordKeys(id)).ConfigureAwait(false));
+            AddIfPresent(secretMap, "oauth_access_token",
+                await AccountSecretKeys.GetFirstSecretAsync(this.secrets, ct, AccountSecretKeys.OAuthAccessTokenKeys(id)).ConfigureAwait(false));
+            AddIfPresent(secretMap, "oauth_refresh_token",
+                await AccountSecretKeys.GetFirstSecretAsync(this.secrets, ct, AccountSecretKeys.OAuthRefreshTokenKeys(id)).ConfigureAwait(false));
+
+            var (clientId, clientSecret) = await AccountSecretKeys.GetOAuthClientCredentialsAsync(this.secrets, id, ct).ConfigureAwait(false);
+            AddIfPresent(secretMap, "oauth_client_id", clientId);
+            AddIfPresent(secretMap, "oauth_client_secret", clientSecret);
+
+            enriched.Add(acc with { Secrets = secretMap.Count > 0 ? secretMap : null });
+        }
+
+        return snapshot with { Accounts = enriched };
+    }
+
+    async Task ApplySyncedAccountSecretsAsync(IReadOnlyList<SyncedAccountEntry> syncedAccounts, CancellationToken ct)
+    {
+        if (syncedAccounts.Count == 0)
+            return;
+
+        var localAccounts = await this.store.GetAccountsAsync(ct).ConfigureAwait(false);
+        foreach (var entry in syncedAccounts)
+        {
+            if (entry.Deleted || entry.Secrets is null || entry.Secrets.Count == 0)
+                continue;
+
+            var local = localAccounts.FirstOrDefault(a => string.Equals(a.Id, entry.Id, StringComparison.Ordinal))
+                ?? localAccounts.FirstOrDefault(a =>
+                    string.Equals(a.Email, entry.Email, StringComparison.OrdinalIgnoreCase) &&
+                    string.Equals(a.Provider, entry.Provider, StringComparison.OrdinalIgnoreCase));
+            string targetId = local?.Id ?? entry.Id;
+            if (string.IsNullOrWhiteSpace(targetId))
+                continue;
+
+            async Task SetPairAsync(string slot, string canonicalKey, string desktopKey)
+            {
+                if (entry.Secrets.TryGetValue(slot, out string? value) && !string.IsNullOrWhiteSpace(value))
+                {
+                    string trimmed = value.Trim();
+                    await this.secrets.SetAsync(canonicalKey, trimmed, ct).ConfigureAwait(false);
+                    await this.secrets.SetAsync(desktopKey, trimmed, ct).ConfigureAwait(false);
+                }
+            }
+
+            await SetPairAsync("jmap_token", AccountSecretKeys.JmapToken(targetId), AccountSecretKeys.DesktopJmapToken(targetId)).ConfigureAwait(false);
+            await SetPairAsync("fastmail_app_password", AccountSecretKeys.FastmailAppPassword(targetId), AccountSecretKeys.DesktopAppPassword(targetId)).ConfigureAwait(false);
+            await SetPairAsync("imap_password", AccountSecretKeys.ImapPassword(targetId), AccountSecretKeys.DesktopAppPassword(targetId)).ConfigureAwait(false);
+            await SetPairAsync("caldav_password", AccountSecretKeys.CalDavPassword(targetId), AccountSecretKeys.DesktopCalDavPassword(targetId)).ConfigureAwait(false);
+            await SetPairAsync("carddav_password", AccountSecretKeys.CardDavPassword(targetId), AccountSecretKeys.DesktopCardDavPassword(targetId)).ConfigureAwait(false);
+            await SetPairAsync("oauth_access_token", AccountSecretKeys.OAuthAccessToken(targetId), AccountSecretKeys.DesktopOAuthAccessToken(targetId)).ConfigureAwait(false);
+            await SetPairAsync("oauth_refresh_token", AccountSecretKeys.OAuthRefreshToken(targetId), AccountSecretKeys.DesktopOAuthRefreshToken(targetId)).ConfigureAwait(false);
+            await SetPairAsync("oauth_client_id", AccountSecretKeys.OAuthClientId(targetId), AccountSecretKeys.DesktopOAuthClientId(targetId)).ConfigureAwait(false);
+            await SetPairAsync("oauth_client_secret", AccountSecretKeys.OAuthClientSecret(targetId), AccountSecretKeys.DesktopOAuthClientSecret(targetId)).ConfigureAwait(false);
+        }
     }
 
     static bool IsUnauthorizedError(string? error) =>

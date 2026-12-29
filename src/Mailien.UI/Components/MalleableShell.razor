@@ -168,7 +168,7 @@
 
     @if (State.IsSculptorOpen)
     {
-        <div class="mln-overlay-drawer">
+        <div class="mln-overlay-drawer" @onkeydown:stopPropagation="true">
             <div class="mln-overlay-header">
                 <strong>AI Workspace Sculptor</strong>
                 <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.ToggleSculptor(false)">× Close</button>
@@ -179,8 +179,8 @@
 
     @if (State.IsComposeOpen)
     {
-        <div class="mln-modal-backdrop" @onclick="() => State.ToggleCompose(false)">
-            <div class="mln-modal" @onclick:stopPropagation="true">
+        <div class="mln-modal-backdrop" @onclick="() => { if (!State.IsMobile) State.ToggleCompose(false); }">
+            <div class="mln-modal" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true">
                 <div class="mln-modal-header">
                     <strong>New Message</strong>
                     <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.ToggleCompose(false)">Close</button>
@@ -192,8 +192,8 @@
 
     @if (State.IsPackPickerOpen)
     {
-        <div class="mln-modal-backdrop" @onclick="() => State.TogglePackPicker(false)">
-            <div class="mln-modal mln-modal-wide" @onclick:stopPropagation="true">
+        <div class="mln-modal-backdrop" @onclick="() => { if (!State.IsMobile) State.TogglePackPicker(false); }">
+            <div class="mln-modal mln-modal-wide" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true">
                 <div class="mln-modal-header">
                     <strong>Workspace Packs</strong>
                     <div class="mln-action-row">
@@ -302,8 +302,8 @@
 
     @if (State.InspectedLens is { } lens)
     {
-        <div class="mln-modal-backdrop" @onclick="() => State.CloseLensInspector()">
-            <div class="mln-modal mln-modal-wide" @onclick:stopPropagation="true">
+        <div class="mln-modal-backdrop" @onclick="() => { if (!State.IsMobile) State.CloseLensInspector(); }">
+            <div class="mln-modal mln-modal-wide" @onclick:stopPropagation="true" @onkeydown:stopPropagation="true">
                 <div class="mln-modal-header">
                     <strong>Inspect / Fork Lens — @lens.Name</strong>
                     <button type="button" class="mln-btn mln-btn-sm" @onclick="() => State.CloseLensInspector()">Close</button>

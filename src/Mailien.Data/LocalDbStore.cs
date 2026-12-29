@@ -2500,6 +2500,41 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 }
             }
 
+            // 10. v2 Accounts (non-secret metadata only; E2EE credential enrichment happens in cloud sync layer)
+            var accounts = new List<SyncedAccountEntry>();
+            using (var cmd = CreateCmd(conn, null, """
+                SELECT id, email, display_name, provider, server_url, username, enabled,
+                       created_at, updated_at, last_synced_at, last_error,
+                       supports_jmap, supports_caldav, supports_carddav,
+                       caldav_url, carddav_url
+                FROM accounts
+                WHERE updated_at >= @since
+                ORDER BY created_at ASC, id ASC;
+                """))
+            {
+                _ = cmd.Parameters.AddWithValue("@since", sinceMs);
+                using var reader = await cmd.ExecuteReaderAsync(token).ConfigureAwait(false);
+                while (await reader.ReadAsync(token).ConfigureAwait(false))
+                {
+                    var rec = ReadAccount(reader);
+                    accounts.Add(new SyncedAccountEntry(
+                        Id: rec.Id,
+                        Email: rec.Email,
+                        DisplayName: rec.DisplayName,
+                        Provider: rec.Provider,
+                        ServerUrl: rec.ServerUrl,
+                        Username: rec.Username,
+                        Enabled: rec.Enabled,
+                        CreatedAt: rec.CreatedAt,
+                        UpdatedAt: rec.UpdatedAt,
+                        SupportsJmap: rec.SupportsJmap,
+                        SupportsCalDav: rec.SupportsCalDav,
+                        SupportsCardDav: rec.SupportsCardDav,
+                        CalDavUrl: rec.CalDavUrl,
+                        CardDavUrl: rec.CardDavUrl));
+                }
+            }
+
             return new SyncableStateSnapshot
             {
                 SchemaVersion = SyncableStateSnapshot.SchemaVersionV2,
@@ -2512,7 +2547,8 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                 WorkspaceSpecs = specs,
                 InstalledPacks = packs,
                 Keymaps = keymaps,
-                Annotations = annotations
+                Annotations = annotations,
+                Accounts = accounts
             };
         }, ct).ConfigureAwait(false);
 
@@ -2735,6 +2771,95 @@ public sealed class LocalDbStore : ILocalStore, IDisposable, IAsyncDisposable
                     _ = cmd.Parameters.AddWithValue("@json_payload", payload);
                     _ = cmd.Parameters.AddWithValue("@updated_at", Math.Max(0L, ann.UpdatedAt.ToUnixTimeMilliseconds()));
                     _ = await cmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                }
+
+                // 10. v2 Accounts (LWW by updated_at; preserve local last_synced_at & last_error; avoid duplicate email+provider)
+                foreach (var acc in snapshot.Accounts)
+                {
+                    if (string.IsNullOrWhiteSpace(acc.Id))
+                        continue;
+
+                    long accUpdatedAt = Math.Max(0L, acc.UpdatedAt.ToUnixTimeMilliseconds());
+                    if (acc.Deleted)
+                    {
+                        using var delCmd = CreateCmd(conn, tx, """
+                            DELETE FROM accounts WHERE id = @id AND updated_at <= @updated_at;
+                            """);
+                        _ = delCmd.Parameters.AddWithValue("@id", acc.Id.Trim());
+                        _ = delCmd.Parameters.AddWithValue("@updated_at", accUpdatedAt);
+                        _ = await delCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    string email = acc.Email.Trim();
+                    string provider = acc.Provider.Trim();
+                    if (email.Length == 0 || provider.Length == 0)
+                        continue;
+
+                    // If another local account already represents the exact same email+provider, update that row instead of duplicating.
+                    string targetId = acc.Id.Trim();
+                    using (var existingByIdCmd = CreateCmd(conn, tx, "SELECT 1 FROM accounts WHERE id = @id LIMIT 1;"))
+                    {
+                        _ = existingByIdCmd.Parameters.AddWithValue("@id", targetId);
+                        object? hasId = await existingByIdCmd.ExecuteScalarAsync(token).ConfigureAwait(false);
+                        if (hasId is null)
+                        {
+                            using var dupCmd = CreateCmd(conn, tx, """
+                                SELECT id FROM accounts
+                                WHERE LOWER(email) = LOWER(@email) AND LOWER(provider) = LOWER(@provider)
+                                LIMIT 1;
+                                """);
+                            _ = dupCmd.Parameters.AddWithValue("@email", email);
+                            _ = dupCmd.Parameters.AddWithValue("@provider", provider);
+                            if (await dupCmd.ExecuteScalarAsync(token).ConfigureAwait(false) is string existingId &&
+                                !string.IsNullOrWhiteSpace(existingId))
+                            {
+                                targetId = existingId;
+                            }
+                        }
+                    }
+
+                    using var upsertCmd = CreateCmd(conn, tx, """
+                        INSERT INTO accounts(
+                            id, email, display_name, provider, server_url, username, enabled,
+                            created_at, updated_at, last_synced_at, last_error,
+                            supports_jmap, supports_caldav, supports_carddav,
+                            caldav_url, carddav_url)
+                        VALUES (
+                            @id, @email, @display_name, @provider, @server_url, @username, @enabled,
+                            @created_at, @updated_at, NULL, NULL,
+                            @supports_jmap, @supports_caldav, @supports_carddav,
+                            @caldav_url, @carddav_url)
+                        ON CONFLICT(id) DO UPDATE SET
+                            email = excluded.email,
+                            display_name = excluded.display_name,
+                            provider = excluded.provider,
+                            server_url = excluded.server_url,
+                            username = excluded.username,
+                            enabled = excluded.enabled,
+                            updated_at = excluded.updated_at,
+                            supports_jmap = excluded.supports_jmap,
+                            supports_caldav = excluded.supports_caldav,
+                            supports_carddav = excluded.supports_carddav,
+                            caldav_url = excluded.caldav_url,
+                            carddav_url = excluded.carddav_url
+                        WHERE excluded.updated_at >= accounts.updated_at;
+                        """);
+                    _ = upsertCmd.Parameters.AddWithValue("@id", targetId);
+                    _ = upsertCmd.Parameters.AddWithValue("@email", email);
+                    _ = upsertCmd.Parameters.AddWithValue("@display_name", string.IsNullOrWhiteSpace(acc.DisplayName) ? email : acc.DisplayName.Trim());
+                    _ = upsertCmd.Parameters.AddWithValue("@provider", provider);
+                    _ = upsertCmd.Parameters.AddWithValue("@server_url", DbVal(acc.ServerUrl));
+                    _ = upsertCmd.Parameters.AddWithValue("@username", DbVal(string.IsNullOrWhiteSpace(acc.Username) ? email : acc.Username));
+                    _ = upsertCmd.Parameters.AddWithValue("@enabled", acc.Enabled ? 1 : 0);
+                    _ = upsertCmd.Parameters.AddWithValue("@created_at", Math.Max(0L, acc.CreatedAt.ToUnixTimeMilliseconds()));
+                    _ = upsertCmd.Parameters.AddWithValue("@updated_at", accUpdatedAt);
+                    _ = upsertCmd.Parameters.AddWithValue("@supports_jmap", acc.SupportsJmap ? 1 : 0);
+                    _ = upsertCmd.Parameters.AddWithValue("@supports_caldav", acc.SupportsCalDav ? 1 : 0);
+                    _ = upsertCmd.Parameters.AddWithValue("@supports_carddav", acc.SupportsCardDav ? 1 : 0);
+                    _ = upsertCmd.Parameters.AddWithValue("@caldav_url", DbVal(acc.CalDavUrl));
+                    _ = upsertCmd.Parameters.AddWithValue("@carddav_url", DbVal(acc.CardDavUrl));
+                    _ = await upsertCmd.ExecuteNonQueryAsync(token).ConfigureAwait(false);
                 }
             }
         }, ct).ConfigureAwait(false);

@@ -3,12 +3,14 @@
 
 @if (State.IsSettingsOpen)
 {
-    <div class="mln-modal-backdrop" @onclick="Close">
+    <div class="mln-modal-backdrop" @onclick="OnBackdropClick">
         <div class="mln-modal mln-modal-wide mln-settings-modal"
              role="dialog"
              aria-modal="true"
              aria-label="Settings"
-             @onclick:stopPropagation="true">
+             @onclick:stopPropagation="true"
+             @onkeydown="OnModalKeyDown"
+             @onkeydown:stopPropagation="true">
             <div class="mln-modal-header">
                 <strong>Settings</strong>
                 <button type="button" class="mln-btn mln-btn-sm" @onclick="Close">Close</button>
@@ -645,10 +647,18 @@
             _cloudStatus = await Settings.VerifyCloudSignInAsync(_cloudChallengeId, _cloudOtpCode, _cloudPassphrase, _cloudServerUrl);
             if (_cloudStatus.Ok)
             {
+                int previousAccountCount = _accounts.Count;
+                _accounts = await Settings.GetAccountsAsync();
                 _cloudChallengeId = null;
                 _cloudOtpCode = string.Empty;
                 _cloudPassphrase = string.Empty;
                 _feedback = _cloudStatus.Message ?? "Signed in to cloud sync.";
+                if (previousAccountCount == 0 && _accounts.Any(a => a.Enabled))
+                {
+                    var mailSync = await Settings.SyncAllAccountsDetailedAsync();
+                    _accounts = await Settings.GetAccountsAsync();
+                    _feedback = $"{_feedback} {mailSync.Summary}".Trim();
+                }
                 State.RaiseDataChanged();
                 State.Notify(_feedback);
             }
@@ -677,8 +687,16 @@
             _cloudStatus = await Settings.SyncCloudNowAsync(string.IsNullOrWhiteSpace(_cloudPassphrase) ? null : _cloudPassphrase);
             if (_cloudStatus.Ok)
             {
+                int previousAccountCount = _accounts.Count;
+                _accounts = await Settings.GetAccountsAsync();
                 _cloudPassphrase = string.Empty;
                 _feedback = _cloudStatus.Message ?? "Cloud vault synced.";
+                if (previousAccountCount == 0 && _accounts.Any(a => a.Enabled))
+                {
+                    var mailSync = await Settings.SyncAllAccountsDetailedAsync();
+                    _accounts = await Settings.GetAccountsAsync();
+                    _feedback = $"{_feedback} {mailSync.Summary}".Trim();
+                }
                 State.RaiseDataChanged();
                 State.Notify(_feedback);
             }
@@ -725,6 +743,19 @@
         await Settings.SaveSecurityMcpSettingsAsync(new UiSecurityMcpSettings(_scamShieldEnabled, _scamAiEscalation, _mcpEnabled, _notificationsEnabled));
         _feedback = "Security and MCP settings saved.";
         State.Notify(_feedback);
+    }
+
+    private void OnBackdropClick()
+    {
+        // On mobile/touch viewports, ignore stray backdrop taps (keyboard resize, edge touches, autofill).
+        if (!State.IsMobile)
+            Close();
+    }
+
+    private void OnModalKeyDown(KeyboardEventArgs e)
+    {
+        if (!State.IsMobile && string.Equals(e.Key, "Escape", StringComparison.Ordinal))
+            Close();
     }
 
     private void Close() => State.ToggleSettings(false);

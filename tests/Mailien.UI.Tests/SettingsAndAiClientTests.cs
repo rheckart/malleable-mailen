@@ -117,6 +117,29 @@ public sealed class SettingsAndAiClientTests : BunitContext
     }
 
     [Fact]
+    public void SettingsModal_OnMobile_DoesNotCloseOnBackdropClickOrTyping_OnlyExplicitClose()
+    {
+        _ = Services.AddMailienUiServices();
+        var state = Services.GetRequiredService<WorkspaceStateService>();
+        state.SetBreakpoint("mobile");
+
+        var cut = Render<MalleableShell>();
+        cut.FindAll(".mln-mobile-nav-btn").First(b => b.TextContent.Trim() == "Settings").Click();
+        Assert.NotNull(cut.Find(".mln-settings-modal"));
+
+        // Clicking backdrop or pressing keys inside modal must not close it on mobile
+        cut.Find(".mln-modal-backdrop").Click();
+        Assert.NotNull(cut.Find(".mln-settings-modal"));
+
+        cut.Find(".mln-settings-modal").KeyDown(new KeyboardEventArgs { Key = "Escape" });
+        Assert.NotNull(cut.Find(".mln-settings-modal"));
+
+        // Explicit Close button closes the modal
+        cut.FindAll(".mln-settings-modal .mln-modal-header button").First(b => b.TextContent.Trim() == "Close").Click();
+        Assert.Empty(cut.FindAll(".mln-settings-modal"));
+    }
+
+    [Fact]
     public async Task LocalDesktopSettingsService_StoresSecretsOnlyInSecretStore_AndHotSwapsSculptorWithoutRestart()
     {
         await using var store = new LocalDbStore(":memory:");

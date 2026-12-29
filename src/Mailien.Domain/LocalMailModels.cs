@@ -150,6 +150,24 @@ public sealed record SyncedPackRef(
     [property: JsonPropertyName("is_custom")] bool IsCustom = false,
     [property: JsonPropertyName("deleted")] bool Deleted = false);
 
+public sealed record SyncedAccountEntry(
+    [property: JsonPropertyName("id")] string Id,
+    [property: JsonPropertyName("email")] string Email,
+    [property: JsonPropertyName("display_name")] string DisplayName,
+    [property: JsonPropertyName("provider")] string Provider,
+    [property: JsonPropertyName("server_url")] string? ServerUrl,
+    [property: JsonPropertyName("username")] string? Username,
+    [property: JsonPropertyName("enabled")] bool Enabled,
+    [property: JsonPropertyName("created_at")] DateTimeOffset CreatedAt,
+    [property: JsonPropertyName("updated_at")] DateTimeOffset UpdatedAt,
+    [property: JsonPropertyName("supports_jmap")] bool SupportsJmap = false,
+    [property: JsonPropertyName("supports_caldav")] bool SupportsCalDav = false,
+    [property: JsonPropertyName("supports_carddav")] bool SupportsCardDav = false,
+    [property: JsonPropertyName("caldav_url")] string? CalDavUrl = null,
+    [property: JsonPropertyName("carddav_url")] string? CardDavUrl = null,
+    [property: JsonPropertyName("deleted")] bool Deleted = false,
+    [property: JsonPropertyName("secrets")] IReadOnlyDictionary<string, string>? Secrets = null);
+
 public sealed record SyncableStateSnapshot
 {
     public const int SchemaVersionV1 = 1;
@@ -210,6 +228,9 @@ public sealed record SyncableStateSnapshot
 
     [JsonPropertyName("annotations")]
     public IReadOnlyList<AnnotationRecord> Annotations { get; init; } = [];
+
+    [JsonPropertyName("accounts")]
+    public IReadOnlyList<SyncedAccountEntry> Accounts { get; init; } = [];
 
     public static bool IsSafePreferenceKey(string key) =>
         SafePreferenceKeys.Contains(key);
