@@ -120,10 +120,10 @@ public sealed class HtmlEmailView : Component
             {
                 var div = new Div
                 {
-                    Class = "mln-aw-html-block",
+                    Class = c.Style.ShrinkBox ? "mln-aw-html-block mln-aw-html-shrink" : "mln-aw-html-block",
                     Children = [.. RenderNodeList(c.Children, c.Style)]
                 };
-                    string css = BuildBlockStyle(c.Style, PaperSurface);
+                string css = BuildBlockStyle(c.Style, PaperSurface);
                 if (css.Length > 0)
                     div.Style = css;
                 return div;
@@ -143,29 +143,45 @@ public sealed class HtmlEmailView : Component
                 var items = new List<Node>(list.Items.Count);
                 for (int i = 0; i < list.Items.Count; i++)
                 {
-                        string marker = list.Ordered
+                    string marker = list.Ordered
                         ? $"{(i + 1).ToString(CultureInfo.InvariantCulture)}."
                         : "•";
+                    var itemStyle = list.Items[i].Style;
+                    string markerCss = BuildListMarkerStyle(itemStyle, list.Style, PaperSurface);
+                    var markerNode = new Div
+                    {
+                        Class = "mln-aw-html-li-marker",
+                        Children = [with([new UIText(marker)])]
+                    };
+                    if (markerCss.Length > 0)
+                        markerNode.Style = markerCss;
                     var liBody = new Div
                     {
                         Class = "mln-aw-html-li-body",
-                        Children = [.. RenderNodeList(list.Items[i].Children)]
+                        Children = [.. RenderNodeList(list.Items[i].Children, itemStyle)]
                     };
                     items.Add(new Div
                     {
                         Class = "mln-aw-html-li",
-                        Children = [with([
-                            new UIText(marker) { Class = "mln-aw-html-li-marker" },
-                            liBody
-                        ])]
+                        Children = [with([markerNode, liBody])]
                     });
                 }
 
-                return new Div
+                var listDiv = new Div
                 {
                     Class = "mln-aw-html-list",
                     Children = [.. items]
                 };
+                if (list.Style.HasBoxStyle)
+                {
+                    var effectiveListStyle = list.Style.HasPadding && list.Style.PaddingLeftPx is null or 0
+                        ? list.Style with { PaddingLeftPx = 14 }
+                        : list.Style;
+                    string listCss = BuildBlockStyle(effectiveListStyle, PaperSurface);
+                    if (listCss.Length > 0)
+                        listDiv.Style = listCss;
+                }
+                return listDiv;
             }
 
             case HtmlBlockquoteNode q:
@@ -220,32 +236,64 @@ public sealed class HtmlEmailView : Component
 
             case HtmlTableNode table:
             {
-                    string tableClass = table.IsDataTable ? "mln-aw-html-table" : "mln-aw-html-layout-table";
-                    string rowClass = table.IsDataTable ? "mln-aw-html-tr" : "mln-aw-html-layout-tr";
-                    string tdClass = table.IsDataTable ? "mln-aw-html-td" : "mln-aw-html-layout-td";
+                string tableClass = table.IsDataTable ? "mln-aw-html-table" : "mln-aw-html-layout-table";
+                string rowClass = table.IsDataTable ? "mln-aw-html-tr" : "mln-aw-html-layout-tr";
+                string tdClass = table.IsDataTable ? "mln-aw-html-td" : "mln-aw-html-layout-td";
 
                 var rowNodes = new List<Node>(table.Rows.Count);
                 foreach (var row in table.Rows)
                 {
+                    string effectiveRowClass = rowClass;
+                    string rowStyle = string.Empty;
+                    if (!table.IsDataTable)
+                    {
+                        if (table.IsCompactInlineRow)
+                        {
+                            effectiveRowClass = "mln-aw-html-layout-tr mln-aw-html-compact-row";
+                            if (table.Style.CenterBox || string.Equals(table.Style.TextAlign, "center", StringComparison.OrdinalIgnoreCase))
+                                rowStyle = "justify-content:center;";
+                            else if (string.Equals(table.Style.TextAlign, "right", StringComparison.OrdinalIgnoreCase))
+                                rowStyle = "justify-content:flex-end;";
+                        }
+                        else if (row.Cells.Count > 1 && row.Cells[0].ShrinkToFit)
+                        {
+                            bool hasBuiltInGap = row.Cells[0].Style.PaddingRightPx is >= 4 || row.Cells[0].WidthPx is >= 16;
+                            effectiveRowClass = hasBuiltInGap
+                                ? "mln-aw-html-layout-tr mln-aw-html-layout-tr-flush"
+                                : "mln-aw-html-layout-tr mln-aw-html-layout-tr-tight";
+                        }
+                    }
+
                     var cellNodes = new List<Node>(row.Cells.Count);
                     foreach (var cell in row.Cells)
                     {
+                        string cellClass = table.IsDataTable && cell.IsHeader ? "mln-aw-html-th" : tdClass;
+                        if (!table.IsDataTable && cell.ShrinkToFit)
+                        {
+                            cellClass += " mln-aw-html-layout-td-shrink";
+                            if (cell.WidthPx is null)
+                                cellClass += " mln-aw-html-layout-td-nowrap";
+                        }
+
                         var cellDiv = new Div
                         {
-                            Class = cell.IsHeader ? "mln-aw-html-th" : tdClass,
+                            Class = cellClass,
                             Children = [.. RenderNodeList(cell.Children, cell.Style)]
                         };
-                            string cellStyle = BuildCellStyle(cell, table.IsDataTable, row.Cells.Count, PaperSurface);
+                        string cellStyle = BuildCellStyle(cell, table.IsDataTable, row.Cells.Count, PaperSurface);
                         if (cellStyle.Length > 0)
                             cellDiv.Style = cellStyle;
                         cellNodes.Add(cellDiv);
                     }
 
-                    rowNodes.Add(new Div
+                    var rowDiv = new Div
                     {
-                        Class = rowClass,
+                        Class = effectiveRowClass,
                         Children = [.. cellNodes]
-                    });
+                    };
+                    if (rowStyle.Length > 0)
+                        rowDiv.Style = rowStyle;
+                    rowNodes.Add(rowDiv);
                 }
 
                 var tableDiv = new Div
@@ -253,7 +301,7 @@ public sealed class HtmlEmailView : Component
                     Class = tableClass,
                     Children = [.. rowNodes]
                 };
-                    string tableCss = BuildBlockStyle(table.Style, PaperSurface);
+                string tableCss = BuildBlockStyle(table.Style, PaperSurface);
                 if (tableCss.Length > 0)
                     tableDiv.Style = tableCss;
                 return tableDiv;
@@ -654,6 +702,10 @@ public sealed class HtmlEmailView : Component
             _ = sb.Append("text-decoration:underline;");
         else if (style.Strike)
             _ = sb.Append("text-decoration:line-through;");
+        else if (style.UnderlineNone)
+            _ = sb.Append("text-decoration:none;");
+        if (!string.IsNullOrWhiteSpace(style.TextTransform))
+            _ = sb.Append("text-transform:").Append(style.TextTransform).Append(';');
         if (style.Monospace)
             _ = sb.Append("font-family:ui-monospace,SFMono-Regular,Menlo,Monaco,Consolas,monospace;");
         if (style.FontSizePx is { } px)
@@ -697,10 +749,29 @@ public sealed class HtmlEmailView : Component
         return sb.ToString();
     }
 
+    static string BuildListMarkerStyle(HtmlStyleInfo itemStyle, HtmlStyleInfo listStyle, bool paperSurface)
+    {
+        var sb = new StringBuilder();
+        string? color = paperSurface ? (itemStyle.Color ?? listStyle.Color) : null;
+        if (!string.IsNullOrWhiteSpace(color))
+            _ = sb.Append("color:").Append(color).Append(';');
+        double? fontSize = itemStyle.FontSizePx ?? listStyle.FontSizePx;
+        if (fontSize is { } px)
+            _ = sb.Append("font-size:").Append(Math.Round(px, 1).ToString(CultureInfo.InvariantCulture)).Append("px;");
+        return sb.ToString();
+    }
+
     static string BuildCellStyle(HtmlTableCellNode cell, bool isDataTable, int rowCellCount, bool paperSurface)
     {
         var sb = new StringBuilder(BuildBlockStyle(cell.Style, paperSurface));
-        if (!isDataTable && rowCellCount > 1 && cell.WidthPx is > 0 and <= 96)
+        if (!isDataTable && rowCellCount > 1 && cell.ShrinkToFit)
+        {
+            if (cell.WidthPx is > 0 and <= 160)
+                _ = sb.Append("flex:0 0 auto;width:").Append(cell.WidthPx.Value.ToString(CultureInfo.InvariantCulture)).Append("px;");
+            else
+                _ = sb.Append("flex:0 0 auto;width:auto;");
+        }
+        else if (!isDataTable && rowCellCount > 1 && cell.WidthPx is > 0 and <= 96)
         {
             _ = sb.Append("flex:0 0 auto;width:").Append(cell.WidthPx.Value.ToString(CultureInfo.InvariantCulture)).Append("px;");
         }

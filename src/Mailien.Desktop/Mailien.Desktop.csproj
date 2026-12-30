@@ -4,7 +4,7 @@
     <OutputType Condition="'$(RuntimeIdentifier)' == 'win-x64' or '$(RuntimeIdentifier)' == 'win-arm64'">WinExe</OutputType>
     <AssemblyName>mailien</AssemblyName>
     <RootNamespace>Mailien.Desktop</RootNamespace>
-    <Version>0.8.13</Version>
+    <Version>0.8.15</Version>
     <Product>Mailien</Product>
     <Description>Malleable Fastmail, Gmail, and IMAP client for Linux and Windows</Description>
     <Authors>Rob Heckart</Authors>

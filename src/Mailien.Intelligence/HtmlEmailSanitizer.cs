@@ -54,6 +54,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         _ = sanitizer.AllowedAttributes.Add("height");
         _ = sanitizer.AllowedAttributes.Add("alt");
         _ = sanitizer.AllowedAttributes.Add("title");
+        _ = sanitizer.AllowedAttributes.Add("role");
 
         foreach (string cssProp in SafeInlinedCssProperties)
             _ = sanitizer.AllowedCssProperties.Add(cssProp);
@@ -554,6 +555,7 @@ public sealed partial class HtmlEmailSanitizer : IHtmlEmailSanitizer
         "text-align",
         "text-decoration",
         "text-decoration-line",
+        "text-transform",
         "line-height",
         "padding",
         "padding-top",

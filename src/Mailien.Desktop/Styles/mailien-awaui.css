@@ -856,6 +856,7 @@
   flex-direction: column;
   gap: 4px;
   padding-left: 14px;
+  width: 100%;
   min-width: 0;
   max-width: 100%;
   flex-shrink: 0;
@@ -866,14 +867,18 @@
   flex-direction: row;
   align-items: flex-start;
   gap: 6px;
+  width: 100%;
   min-width: 0;
   max-width: 100%;
 }
 
 .mln-aw-html-li-marker {
-  flex-shrink: 0;
+  display: flex;
+  flex: 0 0 auto;
   font-weight: 600;
-  min-width: 16px;
+  min-width: 14px;
+  line-height: 1.5;
+  white-space: nowrap;
 }
 
 .mln-aw-html-li-body {
@@ -893,6 +898,7 @@
   padding: 6px 10px;
   border-left: 3px solid #9ca3af;
   color: #4b5563;
+  width: 100%;
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -914,6 +920,7 @@
   font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "Courier New", monospace;
   font-size: 12px;
   white-space: pre-wrap;
+  width: 100%;
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
@@ -944,6 +951,7 @@
   flex-direction: column;
   border: 1px solid #d1d5db;
   border-radius: 4px;
+  width: 100%;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -1023,6 +1031,56 @@
   min-width: 0;
   overflow-wrap: anywhere;
   word-break: break-word;
+}
+
+.mln-aw-html-shrink {
+  width: fit-content;
+  max-width: 100%;
+  box-sizing: border-box;
+}
+
+.mln-aw-html-shrink .mln-aw-html-block,
+.mln-aw-html-shrink .mln-aw-html-p,
+.mln-aw-html-shrink .mln-aw-html-link-block {
+  width: auto;
+  max-width: 100%;
+}
+
+.mln-aw-html-layout-tr-flush {
+  gap: 2px;
+}
+
+.mln-aw-html-layout-tr-tight {
+  gap: 8px;
+}
+
+.mln-aw-html-compact-row {
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px;
+}
+
+.mln-aw-html-layout-td-shrink {
+  flex: 0 0 auto;
+  width: auto;
+  max-width: 45%;
+  box-sizing: border-box;
+}
+
+.mln-aw-html-compact-row .mln-aw-html-layout-td-shrink {
+  max-width: 100%;
+}
+
+.mln-aw-html-layout-td-shrink .mln-aw-html-p,
+.mln-aw-html-layout-td-shrink .mln-aw-html-block,
+.mln-aw-html-layout-td-shrink .mln-aw-html-link-block {
+  width: auto;
+  max-width: 100%;
+}
+
+.mln-aw-html-layout-td-nowrap,
+.mln-aw-html-layout-td-nowrap .mln-aw-html-p {
+  white-space: nowrap;
 }
 
 .mln-aw-html-img {

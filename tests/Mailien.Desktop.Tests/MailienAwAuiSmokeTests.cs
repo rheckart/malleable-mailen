@@ -957,6 +957,219 @@ public sealed class MailienAwAuiSmokeTests
     }
 
     [Fact]
+    public async Task HtmlEmailView_BulletTablesCtaNavSocialStripAndRealList_LayoutCleanly()
+    {
+        string cssPath = Path.GetFullPath(Path.Combine(
+            AppContext.BaseDirectory, "..", "..", "..", "..", "..",
+            "src", "Mailien.Desktop", "Styles", "mailien-awaui.css"));
+        string css = File.ReadAllText(cssPath)
+            .Replace("@import \"tailwindcss\";", string.Empty, StringComparison.Ordinal);
+
+        byte[] iconPng = CreateSolidPngBytes(32, 32);
+        using var handler = new StubHttpMessageHandler(_ =>
+        {
+            var res = new HttpResponseMessage(HttpStatusCode.OK) { Content = new ByteArrayContent(iconPng) };
+            res.Content.Headers.ContentType = new MediaTypeHeaderValue("image/png");
+            return res;
+        });
+        using var http = new HttpClient(handler);
+        using var loader = new EmailImageLoader(http, ownsClient: false);
+
+        string[] iconUrls =
+        [
+            "https://cdn.example/icon1.png",
+            "https://cdn.example/icon2.png",
+            "https://cdn.example/icon3.png",
+            "https://cdn.example/icon4.png",
+            "https://cdn.example/icon5.png"
+        ];
+        foreach (string url in iconUrls)
+            _ = await loader.LoadAsync(url);
+
+        const string rawHtml = """
+            <html>
+              <head>
+                <style>
+                  th { font-weight: normal; }
+                </style>
+              </head>
+              <body>
+                <table width="100%" align="center" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td>
+                      <table width="600" align="center" cellpadding="0" cellspacing="0" border="0" style="background-color:#ffffff;">
+                        <tr>
+                          <td style="padding:20px 28px;text-align:left;">
+                            <p>Your plan will auto-renew in <strong>5 days</strong>.</p>
+                            <table cellpadding="0" cellspacing="0" border="0" width="100%">
+                              <tr>
+                                <td style="padding-right:8px;vertical-align:top;font-size:16px;"><p>&bull;</p></td>
+                                <td style="font-size:16px;"><p>Your new cycle will begin on <strong>January 4, 2027</strong>.</p></td>
+                              </tr>
+                              <tr>
+                                <td style="padding-right:8px;vertical-align:top;font-size:16px;"><p>&bull;</p></td>
+                                <td style="font-size:16px;"><p><strong>$44</strong> will be charged on <strong>January 2, 2027</strong>.</p></td>
+                              </tr>
+                              <tr>
+                                <td style="padding-right:8px;vertical-align:top;font-size:16px;"><p>&bull;</p></td>
+                                <td style="font-size:16px;"><p>Each monthly billing cycle is 30 days long.</p></td>
+                              </tr>
+                            </table>
+                            <ul>
+                              <li>Native unordered list item inside a left-aligned cell.</li>
+                            </ul>
+                          </td>
+                        </tr>
+                        <tr>
+                          <td style="padding:20px 0;text-align:center;">
+                            <table align="center" cellpadding="0" cellspacing="0" border="0" style="background-color:#1D5FF6;border-radius:5px;">
+                              <tr>
+                                <td style="padding:16px 32px;text-align:center;font-size:18px;font-weight:bold;text-transform:uppercase;">
+                                  <a href="https://example.org/line" style="color:#ffffff;text-decoration:none;text-transform:uppercase;">go to my line</a>
+                                </td>
+                              </tr>
+                            </table>
+                          </td>
+                        </tr>
+                        <tr>
+                          <td style="padding-top:12px;">
+                            <table align="center" cellpadding="0" cellspacing="0" border="0">
+                              <tr>
+                                <th style="text-align:center;font-size:14px;"><p><a href="https://example.org/dash">Dashboard</a></p></th>
+                                <th style="text-align:center;font-size:14px;padding-left:12px;padding-right:12px;"><p>|</p></th>
+                                <th style="text-align:center;font-size:14px;"><p><a href="https://example.org/help">Help Center</a></p></th>
+                                <th style="text-align:center;font-size:14px;padding-left:12px;padding-right:12px;"><p>|</p></th>
+                                <th style="text-align:center;font-size:14px;"><p><a href="https://example.org/chat">Chat</a></p></th>
+                              </tr>
+                            </table>
+                          </td>
+                        </tr>
+                        <tr>
+                          <td align="center" style="padding:16px 0;">
+                            <table cellpadding="0" cellspacing="0" border="0">
+                              <tr>
+                                <td style="padding:0 6px;"><a href="https://example.org/1"><img src="https://cdn.example/icon1.png" height="32" alt="Social 1" style="height:32px;width:auto;" /></a></td>
+                                <td style="padding:0 6px;"><a href="https://example.org/2"><img src="https://cdn.example/icon2.png" height="32" alt="Social 2" style="height:32px;width:auto;" /></a></td>
+                                <td style="padding:0 6px;"><a href="https://example.org/3"><img src="https://cdn.example/icon3.png" height="32" alt="Social 3" style="height:32px;width:auto;" /></a></td>
+                                <td style="padding:0 6px;"><a href="https://example.org/4"><img src="https://cdn.example/icon4.png" height="32" alt="Social 4" style="height:32px;width:auto;" /></a></td>
+                                <td style="padding:0 6px;"><a href="https://example.org/5"><img src="https://cdn.example/icon5.png" height="32" alt="Social 5" style="height:32px;width:auto;" /></a></td>
+                              </tr>
+                            </table>
+                          </td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                </table>
+              </body>
+            </html>
+            """;
+
+        var sanitized = new HtmlEmailSanitizer().Sanitize(rawHtml, allowRemoteImages: true);
+
+        var plat = new HeadlessPlatform();
+        var disp = new ImmediateDispatcher();
+        Reactive.DefaultDispatcher = disp;
+        var textEngine = new DefaultTextEngine(new FontCollection(), new OpenTypeShaper());
+        var win = plat.CreateWindow(new WindowOptions { Size = new Size(800f, 1200f) });
+        using var uiHost = new UIHost(win, new SoftwareRenderBackend(), textEngine, disp);
+        uiHost.AddStyleSheet(css, "mailien-awaui.css");
+
+        uiHost.Mount(new Div
+        {
+            Style = "width:800px;height:1200px;display:flex;flex-direction:column;",
+            Children = [with([
+                new HtmlEmailView
+                {
+                    Html = sanitized.Html,
+                    PaperSurface = true,
+                    ImageLoader = loader
+                }
+            ])]
+        });
+
+        for (int i = 0; i < 6; i++)
+            uiHost.RunFrame();
+
+        var allElements = WalkAll(uiHost.Root).ToList();
+        string diag = string.Join("\n", allElements.Select(e =>
+            $"{e.Tag}.{e.ClassName} rect=({e.BoundingRect.X:0},{e.BoundingRect.Y:0},{e.BoundingRect.Width:0}x{e.BoundingRect.Height:0}) style='{e.InlineStyle}' text='{CollectText(e).Replace("\n", " ", StringComparison.Ordinal)}'"));
+
+        // 1. Bullet table rows keep narrow bullet cell adjacent to wide text cell on the same Y.
+        var bulletRows = allElements
+            .Where(e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-layout-tr", StringComparison.Ordinal)
+                        && e.Children.Count == 2
+                        && CollectText(e.Children[0]).Trim() == "•")
+            .ToList();
+        Assert.Equal(3, bulletRows.Count);
+        foreach (var row in bulletRows)
+        {
+            var bulletRect = row.Children[0].BoundingRect;
+            var textRect = row.Children[1].BoundingRect;
+            Assert.True(bulletRect.Width is > 0 and <= 48f, diag);
+            Assert.True(textRect.X - bulletRect.X <= 48f, diag);
+            Assert.True(textRect.Width >= 350f, diag);
+            Assert.True(Math.Abs(textRect.Y - bulletRect.Y) <= 4f, diag);
+        }
+
+        // 2. CTA button link preserves text-decoration:none + text-transform:uppercase and shrinks/centers inside 600px card.
+        var ctaLink = allElements.FirstOrDefault(e =>
+            (e.ClassName ?? string.Empty).Contains("mln-aw-html-link", StringComparison.Ordinal)
+            && CollectText(e).Contains("go to my line", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(ctaLink);
+        Assert.Contains("text-decoration:none", ctaLink!.InlineStyle ?? string.Empty, StringComparison.Ordinal);
+        Assert.Contains("text-transform:uppercase", ctaLink.InlineStyle ?? string.Empty, StringComparison.Ordinal);
+
+        var card = allElements.FirstOrDefault(e => (e.InlineStyle ?? string.Empty).Contains("max-width:600px", StringComparison.Ordinal));
+        Assert.NotNull(card);
+        var ctaBox = allElements.FirstOrDefault(e =>
+            (e.ClassName ?? string.Empty).Contains("mln-aw-html-shrink", StringComparison.Ordinal)
+            && (e.InlineStyle ?? string.Empty).Contains("rgba(29, 95, 246, 1)", StringComparison.OrdinalIgnoreCase));
+        Assert.NotNull(ctaBox);
+        Assert.True(ctaBox!.BoundingRect.Width is >= 100f and <= 360f, diag);
+        float cardCenterX = card!.BoundingRect.X + (card.BoundingRect.Width / 2f);
+        float ctaCenterX = ctaBox.BoundingRect.X + (ctaBox.BoundingRect.Width / 2f);
+        Assert.True(Math.Abs(ctaCenterX - cardCenterX) <= 12f, diag);
+
+        // 3. Single-row <th> nav bar renders without data table classes, aligned on one Y row, narrow separators.
+        Assert.DoesNotContain(allElements, e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-table", StringComparison.Ordinal));
+        Assert.DoesNotContain(allElements, e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-th", StringComparison.Ordinal));
+        var navRow = allElements.FirstOrDefault(e =>
+            (e.ClassName ?? string.Empty).Contains("mln-aw-html-compact-row", StringComparison.Ordinal)
+            && e.Children.Count == 5
+            && CollectText(e).Contains("Dashboard", StringComparison.Ordinal));
+        Assert.NotNull(navRow);
+        float navY = navRow!.Children[0].BoundingRect.Y;
+        foreach (var cell in navRow.Children)
+        {
+            Assert.True(Math.Abs(cell.BoundingRect.Y - navY) <= 4f, diag);
+            if (CollectText(cell).Trim() == "|")
+                Assert.True(cell.BoundingRect.Width <= 60f, diag);
+        }
+
+        // 4. Five-icon social strip lays out as a compact centered horizontal row.
+        var socialImgs = allElements
+            .Where(e => string.Equals(e.Tag, "img", StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        Assert.Equal(5, socialImgs.Count);
+        float imgY = socialImgs[0].BoundingRect.Y;
+        foreach (var img in socialImgs)
+            Assert.True(Math.Abs(img.BoundingRect.Y - imgY) <= 4f, diag);
+        float clusterLeft = socialImgs.Min(i => i.BoundingRect.X);
+        float clusterRight = socialImgs.Max(i => i.BoundingRect.X + i.BoundingRect.Width);
+        Assert.True(clusterRight - clusterLeft < 320f, diag);
+
+        // 5. Real <ul><li> inside left-aligned cell stays full width with narrow marker and wide body on same Y.
+        var liMarker = allElements.FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-li-marker", StringComparison.Ordinal));
+        var liBody = allElements.FirstOrDefault(e => (e.ClassName ?? string.Empty).Contains("mln-aw-html-li-body", StringComparison.Ordinal));
+        Assert.NotNull(liMarker);
+        Assert.NotNull(liBody);
+        Assert.True(liMarker!.BoundingRect.Width is > 0 and <= 40f, diag);
+        Assert.True(liBody!.BoundingRect.Width >= 350f, diag);
+        Assert.True(Math.Abs(liBody.BoundingRect.Y - liMarker.BoundingRect.Y) <= 4f, diag);
+    }
+
+    [Fact]
     public async Task AppIcon_LoadsEmbeddedWindowBitmap_AndRendersInTopbar()
     {
         var bmp = MailienAppIcon.LoadWindowBitmap();

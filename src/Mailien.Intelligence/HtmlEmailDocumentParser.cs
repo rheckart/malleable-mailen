@@ -21,7 +21,10 @@ public sealed record HtmlStyleInfo(
     int? PaddingLeftPx = null,
     int? BorderRadiusPx = null,
     int? MaxWidthPx = null,
-    bool CenterBox = false)
+    bool CenterBox = false,
+    bool UnderlineNone = false,
+    string? TextTransform = null,
+    bool ShrinkBox = false)
 {
     public static HtmlStyleInfo Empty { get; } = new();
 
@@ -34,7 +37,8 @@ public sealed record HtmlStyleInfo(
         || HasPadding
         || BorderRadiusPx is > 0
         || MaxWidthPx is > 0
-        || CenterBox;
+        || CenterBox
+        || ShrinkBox;
 
     public bool IsEmpty =>
         Color is null
@@ -49,7 +53,10 @@ public sealed record HtmlStyleInfo(
         && !HasPadding
         && BorderRadiusPx is null
         && MaxWidthPx is null
-        && !CenterBox;
+        && !CenterBox
+        && !UnderlineNone
+        && TextTransform is null
+        && !ShrinkBox;
 }
 
 public abstract record HtmlEmailNode;
@@ -76,11 +83,11 @@ public sealed record HtmlListItemNode(IReadOnlyList<HtmlEmailNode> Children, Htm
 
 public sealed record HtmlBlockquoteNode(IReadOnlyList<HtmlEmailNode> Children, HtmlStyleInfo Style, bool IsTopLevelQuote = false) : HtmlEmailNode;
 
-public sealed record HtmlTableNode(IReadOnlyList<HtmlTableRowNode> Rows, HtmlStyleInfo Style, bool IsDataTable = true) : HtmlEmailNode;
+public sealed record HtmlTableNode(IReadOnlyList<HtmlTableRowNode> Rows, HtmlStyleInfo Style, bool IsDataTable = true, bool IsCompactInlineRow = false) : HtmlEmailNode;
 
 public sealed record HtmlTableRowNode(IReadOnlyList<HtmlTableCellNode> Cells, HtmlStyleInfo Style) : HtmlEmailNode;
 
-public sealed record HtmlTableCellNode(bool IsHeader, IReadOnlyList<HtmlEmailNode> Children, HtmlStyleInfo Style, int ColSpan = 1, int? WidthPx = null) : HtmlEmailNode;
+public sealed record HtmlTableCellNode(bool IsHeader, IReadOnlyList<HtmlEmailNode> Children, HtmlStyleInfo Style, int ColSpan = 1, int? WidthPx = null, bool ShrinkToFit = false) : HtmlEmailNode;
 
 public sealed record HtmlImageNode(string? Src, string? BlockedSrc, string Alt, int? Width, int? Height, HtmlStyleInfo Style) : HtmlEmailNode;
 
@@ -303,12 +310,12 @@ with(StringComparer.OrdinalIgnoreCase),         "left", "center", "right", "just
 
             case "A":
             {
-                    string? href = el.GetAttribute("href")?.Trim();
-                var children = PruneAndCollapseList(ParseChildNodes(el.ChildNodes, style with { Underline = true }, depth, insideQuote, false));
+                string? href = el.GetAttribute("href")?.Trim();
+                var children = PruneAndCollapseList(ParseChildNodes(el.ChildNodes, style, depth, insideQuote, false));
                 if (children.Count == 0)
                     return null;
-                    return IsSafeLinkHref(href) ? new HtmlLinkNode(href!, children, style with { Underline = true }) : CollapseContainer(children, style);
-                }
+                return IsSafeLinkHref(href) ? new HtmlLinkNode(href!, children, style) : CollapseContainer(children, style);
+            }
 
             case "UL":
             case "OL":
@@ -402,7 +409,15 @@ with(StringComparer.OrdinalIgnoreCase),         "left", "center", "right", "just
         // Do not inherit box-level background/padding/border-radius/max-width onto child cells automatically.
         var inheritedForTable = ClearBoxProperties(parentStyle);
         var style = ApplyTagAndAttributeStyles(tableEl, inheritedForTable);
+        string? roleAttr = tableEl.GetAttribute("role")?.Trim();
+        bool isPresentationRole = string.Equals(roleAttr, "presentation", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(roleAttr, "none", StringComparison.OrdinalIgnoreCase);
+        string tableInlineCss = tableEl.GetAttribute("style") ?? string.Empty;
         int? tableWidth = ParseDimensionPx(tableEl.GetAttribute("width")) ?? style.MaxWidthPx;
+        int? tableCssWidth = ParseCssDimensionPx(tableInlineCss, "width");
+        bool hasExplicitWideOrPercentWidth = HasPercentWidth(tableEl)
+            || tableWidth is >= 420
+            || tableCssWidth is >= 420;
         if (tableWidth is >= 420 and <= 760)
         {
             bool centerTable = style.CenterBox
@@ -411,6 +426,7 @@ with(StringComparer.OrdinalIgnoreCase),         "left", "center", "right", "just
         }
         var rows = new List<HtmlTableRowNode>();
         bool hasHeaderCells = false;
+        bool hasDataCells = false;
         bool hasExplicitBorder = ParsePositiveInt(tableEl.GetAttribute("border")) is > 0;
         int maxCols = 0;
 
@@ -429,10 +445,11 @@ with(StringComparer.OrdinalIgnoreCase),         "left", "center", "right", "just
 
                 if (isTh)
                     hasHeaderCells = true;
+                else
+                    hasDataCells = true;
 
-                var cellStyle = ApplyTagAndAttributeStyles(cellEl, rowStyle);
-                if (isTh)
-                    cellStyle = cellStyle with { Bold = true };
+                var cellBaseStyle = isTh ? rowStyle with { Bold = true } : rowStyle;
+                var cellStyle = ApplyTagAndAttributeStyles(cellEl, cellBaseStyle);
 
                 int colspan = ParsePositiveInt(cellEl.GetAttribute("colspan")) ?? 1;
                 colspan = Math.Clamp(colspan, 1, 16);
@@ -456,10 +473,12 @@ with(StringComparer.OrdinalIgnoreCase),         "left", "center", "right", "just
         if (rows.Count == 0)
             return null;
 
-        // For non-header layout tables (common in marketing & transactional HTML emails),
-        // strip empty spacer <td> cells from every row so empty columns never steal 50% width
+        bool isDataTable = !isPresentationRole && (hasExplicitBorder || (hasHeaderCells && hasDataCells));
+
+        // For non-data layout tables (common in marketing & transactional HTML emails),
+        // strip empty spacer cells from every row so empty columns never steal 50% width
         // and smash real content to the right-hand side.
-        if (!hasHeaderCells)
+        if (!isDataTable)
         {
             rows = [.. rows
                 .Select(r => r with { Cells = [.. r.Cells.Where(c => c.Children.Count > 0)] })
@@ -470,6 +489,20 @@ with(StringComparer.OrdinalIgnoreCase),         "left", "center", "right", "just
 
             if (rows.All(r => r.Cells.Count <= 1))
             {
+                if (rows.Count == 1
+                    && !hasExplicitWideOrPercentWidth
+                    && (style.CenterBox || string.Equals(parentStyle.TextAlign, "center", StringComparison.OrdinalIgnoreCase))
+                    && (style.BackgroundColor is not null
+                        || style.BorderRadiusPx is > 0
+                        || rows[0].Cells[0].Style.BackgroundColor is not null
+                        || rows[0].Cells[0].Style.BorderRadiusPx is > 0)
+                    && TryExtractPlainInlineText(rows[0].Cells[0].Children, out string btnText, out bool multiBlock)
+                    && !multiBlock
+                    && btnText.Length is > 0 and <= 64)
+                {
+                    style = style with { ShrinkBox = true, CenterBox = true };
+                }
+
                 var flattened = new List<HtmlEmailNode>();
                 foreach (var row in rows)
                 {
@@ -480,10 +513,65 @@ with(StringComparer.OrdinalIgnoreCase),         "left", "center", "right", "just
                 var collapsed = PruneAndCollapseList(flattened);
                 return collapsed.Count == 0 ? null : CollapseContainer(collapsed, style);
             }
+
+            bool isCompactInlineRow = rows.Count == 1
+                && rows[0].Cells.Count >= 2
+                && !hasExplicitWideOrPercentWidth
+                && rows[0].Cells.All(cell =>
+                    TryExtractSingleSmallIconSize(cell.Children, out _)
+                    || (TryExtractPlainInlineText(cell.Children, out string t, out bool mb) && !mb && t.Length is > 0 and <= 28)
+                    || cell.WidthPx is > 0 and <= 120);
+
+            if (isCompactInlineRow)
+            {
+                rows[0] = rows[0] with
+                {
+                    Cells = [.. rows[0].Cells.Select(c => c with { IsHeader = false, ShrinkToFit = true })]
+                };
+            }
+            else
+            {
+                for (int r = 0; r < rows.Count; r++)
+                {
+                    var row = rows[r];
+                    if (row.Cells.Count > 1)
+                    {
+                        bool[] candidates = new bool[row.Cells.Count];
+                        bool hasNonCandidate = false;
+                        for (int c = 0; c < row.Cells.Count; c++)
+                        {
+                            var cell = row.Cells[c];
+                            bool isCandidate = cell.WidthPx is > 0 and <= 160
+                                || IsMarkerOrSeparatorCell(cell)
+                                || TryExtractSingleSmallIconSize(cell.Children, out _);
+                            candidates[c] = isCandidate;
+                            if (!isCandidate)
+                                hasNonCandidate = true;
+                        }
+
+                        var updatedCells = new List<HtmlTableCellNode>(row.Cells.Count);
+                        for (int c = 0; c < row.Cells.Count; c++)
+                        {
+                            bool shrink = hasNonCandidate && candidates[c];
+                            updatedCells.Add(row.Cells[c] with { IsHeader = false, ShrinkToFit = shrink });
+                        }
+
+                        rows[r] = row with { Cells = updatedCells };
+                    }
+                    else
+                    {
+                        rows[r] = row with
+                        {
+                            Cells = [.. row.Cells.Select(c => c with { IsHeader = false })]
+                        };
+                    }
+                }
+            }
+
+            return new HtmlTableNode(rows, style, IsDataTable: false, IsCompactInlineRow: isCompactInlineRow);
         }
 
-        bool isDataTable = hasHeaderCells || hasExplicitBorder;
-        return new HtmlTableNode(rows, style, IsDataTable: isDataTable);
+        return new HtmlTableNode(rows, style, IsDataTable: true);
     }
 
     static IEnumerable<IElement> CollectTableRows(IElement tableEl)
@@ -537,7 +625,8 @@ with(StringComparer.OrdinalIgnoreCase),         "left", "center", "right", "just
             PaddingLeftPx = null,
             BorderRadiusPx = null,
             MaxWidthPx = null,
-            CenterBox = false
+            CenterBox = false,
+            ShrinkBox = false
         };
 
     static HtmlStyleInfo ApplyTagAndAttributeStyles(IElement el, HtmlStyleInfo baseStyle)
@@ -556,7 +645,11 @@ with(StringComparer.OrdinalIgnoreCase),         "left", "center", "right", "just
                 s = s with { Italic = true };
                 break;
             case "U":
-                s = s with { Underline = true };
+                s = s with { Underline = true, UnderlineNone = false };
+                break;
+            case "A":
+                if (IsSafeLinkHref(el.GetAttribute("href")?.Trim()))
+                    s = s with { Underline = true, UnderlineNone = false };
                 break;
             case "S":
             case "DEL":
@@ -684,15 +777,25 @@ with(StringComparer.OrdinalIgnoreCase),         "left", "center", "right", "just
                             string td = val.ToLowerInvariant();
                             if (td.Contains("none", StringComparison.Ordinal))
                             {
-                                s = s with { Underline = false, Strike = false };
+                                s = s with { Underline = false, Strike = false, UnderlineNone = true };
                             }
                             else
                             {
                                 if (td.Contains("underline", StringComparison.Ordinal))
-                                    s = s with { Underline = true };
+                                    s = s with { Underline = true, UnderlineNone = false };
                                 if (td.Contains("line-through", StringComparison.Ordinal))
                                     s = s with { Strike = true };
                             }
+                            break;
+                        }
+
+                    case "text-transform":
+                        {
+                            string tt = val.ToLowerInvariant();
+                            if (tt is "uppercase" or "lowercase" or "capitalize")
+                                s = s with { TextTransform = tt };
+                            else if (tt == "none")
+                                s = s with { TextTransform = null };
                             break;
                         }
 
@@ -1045,6 +1148,159 @@ with(StringComparer.OrdinalIgnoreCase),         "left", "center", "right", "just
             : null;
     }
 
+    static bool TryExtractSingleSmallIconSize(IReadOnlyList<HtmlEmailNode> children, out int iconPx)
+    {
+        iconPx = 0;
+        int imageCount = 0;
+        int detectedSize = 0;
+
+        bool Visit(IReadOnlyList<HtmlEmailNode> nodes)
+        {
+            foreach (var node in nodes)
+            {
+                switch (node)
+                {
+                    case HtmlTextRunNode r:
+                        if (!string.IsNullOrWhiteSpace(TrimZeroWidth(r.Text)))
+                            return false;
+                        break;
+                    case HtmlImageNode img:
+                        bool small = img.Width is > 0 and <= 56
+                            || (img.Height is > 0 and <= 56 && img.Width is null or <= 56);
+                        if (!small)
+                            return false;
+                        imageCount++;
+                        if (imageCount > 1)
+                            return false;
+                        detectedSize = Math.Max(img.Width ?? 0, img.Height ?? 0);
+                        break;
+                    case HtmlContainerNode c:
+                        if (!Visit(c.Children))
+                            return false;
+                        break;
+                    case HtmlParagraphNode p:
+                        if (!Visit(p.Children))
+                            return false;
+                        break;
+                    case HtmlLinkNode l:
+                        if (!Visit(l.Children))
+                            return false;
+                        break;
+                    default:
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        if (!Visit(children) || imageCount != 1)
+            return false;
+
+        iconPx = detectedSize;
+        return true;
+    }
+
+    static bool TryExtractPlainInlineText(IReadOnlyList<HtmlEmailNode> children, out string text, out bool hasMultipleBlocks)
+    {
+        var sb = new System.Text.StringBuilder();
+        int blockCount = 0;
+
+        bool Visit(IReadOnlyList<HtmlEmailNode> nodes)
+        {
+            foreach (var node in nodes)
+            {
+                switch (node)
+                {
+                    case HtmlTextRunNode r:
+                        _ = sb.Append(r.Text);
+                        break;
+                    case HtmlContainerNode c:
+                        if (!Visit(c.Children))
+                            return false;
+                        break;
+                    case HtmlParagraphNode p:
+                        blockCount++;
+                        if (!Visit(p.Children))
+                            return false;
+                        break;
+                    case HtmlLinkNode l:
+                        if (!Visit(l.Children))
+                            return false;
+                        break;
+                    default:
+                        return false;
+                }
+            }
+            return true;
+        }
+
+        if (!Visit(children))
+        {
+            text = string.Empty;
+            hasMultipleBlocks = false;
+            return false;
+        }
+
+        text = TrimZeroWidth(sb.ToString()).Trim();
+        hasMultipleBlocks = blockCount > 1;
+        return true;
+    }
+
+    static string TrimZeroWidth(string value) =>
+        value
+            .Replace("\u200B", string.Empty, StringComparison.Ordinal)
+            .Replace("\uFEFF", string.Empty, StringComparison.Ordinal)
+            .Replace("\u034F", string.Empty, StringComparison.Ordinal)
+            .Trim();
+
+    static bool IsMarkerOrSeparatorCell(HtmlTableCellNode cell) =>
+        TryExtractPlainInlineText(cell.Children, out string text, out bool multiBlock)
+        && !multiBlock
+        && text.Length > 0
+        && IsBulletOrMarkerText(text);
+
+    static bool IsBulletOrMarkerText(string text)
+    {
+        if (text.Length == 0)
+            return false;
+
+        if (ListMarkerRegex().IsMatch(text))
+            return true;
+
+        int elementCount = StringInfo.ParseCombiningCharacters(text).Length;
+        return elementCount is >= 1 and <= 2 && !text.Any(char.IsAsciiLetterOrDigit);
+    }
+
+    static bool HasPercentWidth(IElement el)
+    {
+        string? widthAttr = el.GetAttribute("width")?.Trim();
+        if (widthAttr is not null && widthAttr.EndsWith('%'))
+            return true;
+
+        string? style = el.GetAttribute("style");
+        if (string.IsNullOrWhiteSpace(style))
+            return false;
+
+        foreach (string decl in style.Split(';', StringSplitOptions.RemoveEmptyEntries))
+        {
+            int colon = decl.IndexOf(':');
+            if (colon <= 0)
+                continue;
+
+            string prop = decl[..colon].Trim();
+            if (!prop.Equals("width", StringComparison.OrdinalIgnoreCase))
+                continue;
+
+            string val = decl[(colon + 1)..]
+                .Replace("!important", string.Empty, StringComparison.OrdinalIgnoreCase)
+                .Trim();
+            if (val.EndsWith('%'))
+                return true;
+        }
+
+        return false;
+    }
+
     static int? ParseCssDimensionPx(string style, string property)
     {
         if (string.IsNullOrWhiteSpace(style))
@@ -1076,4 +1332,7 @@ with(StringComparer.OrdinalIgnoreCase),         "left", "center", "right", "just
 
     [GeneratedRegex(@"^([0-9]+)(?:\.[0-9]+)?\s*(?:px)?$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant)]
     private static partial Regex DimensionRegex();
+
+    [GeneratedRegex(@"^(?:\(?\d{1,3}[.)]?|\(?[a-zA-Z][.)]|\[[xX✓✔\s]?\])$", RegexOptions.CultureInvariant)]
+    private static partial Regex ListMarkerRegex();
 }

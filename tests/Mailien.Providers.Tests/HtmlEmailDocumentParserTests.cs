@@ -357,6 +357,145 @@ public sealed class HtmlEmailDocumentParserTests
     }
 
     [Fact]
+    public void SanitizeAndParse_TableBulletLists_MarkOnlyMarkerAndIconColumnsShrinkToFit()
+    {
+        const string html = """
+            <html>
+              <body>
+                <table cellpadding="0" cellspacing="0" border="0" width="100%">
+                  <tr>
+                    <td style="padding-right:8px;vertical-align:top;"><p>&bull;</p></td>
+                    <td><p>Your new cycle will begin on <strong>January 4, 2027</strong>.</p></td>
+                  </tr>
+                  <tr>
+                    <td><p>1.</p></td>
+                    <td><p>First numbered step with details.</p></td>
+                  </tr>
+                  <tr>
+                    <td><p>2.</p></td>
+                    <td><p>Second numbered step with details.</p></td>
+                  </tr>
+                  <tr>
+                    <td><img src="https://cdn.example/check.png" alt="Check" width="20" height="20" /></td>
+                    <td><p>Icon bullet item text that should expand across the row.</p></td>
+                  </tr>
+                </table>
+              </body>
+            </html>
+            """;
+
+        var sanitized = new HtmlEmailSanitizer().Sanitize(html, allowRemoteImages: true);
+        var nodes = HtmlEmailDocumentParser.Parse(sanitized.Html);
+        var table = Assert.Single(Flatten<HtmlTableNode>(nodes));
+
+        Assert.False(table.IsDataTable);
+        Assert.False(table.IsCompactInlineRow);
+        Assert.Equal(4, table.Rows.Count);
+        foreach (var row in table.Rows)
+        {
+            Assert.Equal(2, row.Cells.Count);
+            Assert.True(row.Cells[0].ShrinkToFit);
+            Assert.False(row.Cells[1].ShrinkToFit);
+        }
+    }
+
+    [Fact]
+    public void SanitizeAndParse_HeaderOnlyNavBarAndPresentationTable_AreLayoutTablesNotDataTables()
+    {
+        const string navHtml = """
+            <html>
+              <head>
+                <style>
+                  th { font-weight: normal; }
+                </style>
+              </head>
+              <body>
+                <table align="center" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <th><p><a href="https://example.org/dashboard">Dashboard</a></p></th>
+                    <th><p>|</p></th>
+                    <th><p><a href="https://example.org/help">Help Center</a></p></th>
+                    <th><p>|</p></th>
+                    <th><p><a href="https://example.org/chat">Chat</a></p></th>
+                  </tr>
+                </table>
+                <table role="presentation" border="0" cellpadding="0" cellspacing="0">
+                  <tr>
+                    <th><p>Left column copy</p></th>
+                    <td><p>Right column copy</p></td>
+                  </tr>
+                </table>
+              </body>
+            </html>
+            """;
+
+        var sanitized = new HtmlEmailSanitizer().Sanitize(navHtml, allowRemoteImages: true);
+        var nodes = HtmlEmailDocumentParser.Parse(sanitized.Html);
+        var tables = Flatten<HtmlTableNode>(nodes).ToList();
+        Assert.Equal(2, tables.Count);
+
+        var navTable = tables[0];
+        Assert.False(navTable.IsDataTable);
+        Assert.True(navTable.IsCompactInlineRow);
+        _ = Assert.Single(navTable.Rows);
+        Assert.Equal(5, navTable.Rows[0].Cells.Count);
+        Assert.All(navTable.Rows[0].Cells, cell =>
+        {
+            Assert.False(cell.IsHeader);
+            Assert.True(cell.ShrinkToFit);
+            Assert.False(cell.Style.Bold);
+        });
+
+        var presentationTable = tables[1];
+        Assert.False(presentationTable.IsDataTable);
+        Assert.All(presentationTable.Rows[0].Cells, cell => Assert.False(cell.IsHeader));
+    }
+
+    [Fact]
+    public void SanitizeAndParse_LinkTextDecorationNoneTextTransformAndCenteredCtaButton()
+    {
+        const string html = """
+            <html>
+              <body>
+                <p>Regular <a href="https://example.org/regular">underlined link</a>.</p>
+                <table width="600" align="center" cellpadding="0" cellspacing="0" border="0">
+                  <tr>
+                    <td style="text-align:center;">
+                      <table align="center" cellpadding="0" cellspacing="0" border="0" style="background-color:#1D5FF6;border-radius:5px;">
+                        <tr>
+                          <td style="padding:16px 32px;text-align:center;font-weight:bold;text-transform:uppercase;">
+                            <a href="https://example.org/line" style="color:#ffffff;text-decoration:none;text-transform:uppercase;">go to my line</a>
+                          </td>
+                        </tr>
+                      </table>
+                    </td>
+                  </tr>
+                </table>
+              </body>
+            </html>
+            """;
+
+        var sanitized = new HtmlEmailSanitizer().Sanitize(html, allowRemoteImages: true);
+        var nodes = HtmlEmailDocumentParser.Parse(sanitized.Html);
+        var links = Flatten<HtmlLinkNode>(nodes).ToList();
+        Assert.Equal(2, links.Count);
+
+        var regularLink = links.Single(l => l.Href == "https://example.org/regular");
+        Assert.True(regularLink.Style.Underline);
+        Assert.False(regularLink.Style.UnderlineNone);
+
+        var ctaLink = links.Single(l => l.Href == "https://example.org/line");
+        Assert.False(ctaLink.Style.Underline);
+        Assert.True(ctaLink.Style.UnderlineNone);
+        Assert.Equal("uppercase", ctaLink.Style.TextTransform);
+
+        var ctaBox = Flatten<HtmlContainerNode>(nodes).FirstOrDefault(c => c.Style.ShrinkBox);
+        Assert.NotNull(ctaBox);
+        Assert.True(ctaBox!.Style.CenterBox);
+        Assert.Equal("rgba(29, 95, 246, 1)", ctaBox.Style.BackgroundColor);
+    }
+
+    [Fact]
     public async Task FastmailAndGmailProviders_PreserveBodyHtml()
     {
         var fmSecrets = new InMemorySecretStore();
