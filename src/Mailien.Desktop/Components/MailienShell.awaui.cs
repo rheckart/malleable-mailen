@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Threading.Tasks;
 using AwAUI.Platform;
@@ -11,7 +12,7 @@ namespace Mailien.Desktop.Components;
 public partial class MailienShell : Component
 {
     MailienAwAuiHost? host;
-    UiThreadSummary? labelThread;
+    IReadOnlyList<UiThreadSummary>? labelThreads;
     Element? lastPointerTarget;
     string? lastThemeSignature;
     bool syncing;
@@ -229,15 +230,15 @@ public partial class MailienShell : Component
                                       Invalidate();
                                   });
 
-    void OnLabelPromptRequested(UiThreadSummary thread) => MailienAwAuiHost.PostToUi(Root, () =>
+    void OnLabelPromptRequested(IReadOnlyList<UiThreadSummary> threads) => MailienAwAuiHost.PostToUi(Root, () =>
                                                                 {
-                                                                    labelThread = thread;
+                                                                    labelThreads = threads;
                                                                     Invalidate();
                                                                 });
 
     void CloseLabelPrompt()
     {
-        labelThread = null;
+        labelThreads = null;
         Invalidate();
     }
 
@@ -300,12 +301,13 @@ public partial class MailienShell : Component
 
         if (string.Equals(e.Key, "Escape", StringComparison.Ordinal))
         {
-            if (labelThread is not null) { CloseLabelPrompt(); e.PreventDefault(); return; }
+            if (labelThreads is { Count: > 0 }) { CloseLabelPrompt(); e.PreventDefault(); return; }
             if (Host.State.IsSettingsOpen) { Host.State.ToggleSettings(false); e.PreventDefault(); return; }
             if (Host.State.InspectedLens is not null) { Host.State.CloseLensInspector(); e.PreventDefault(); return; }
             if (Host.State.IsComposeOpen) { Host.State.ToggleCompose(false); e.PreventDefault(); return; }
             if (Host.State.IsPackPickerOpen) { Host.State.TogglePackPicker(false); e.PreventDefault(); return; }
             if (Host.State.IsSculptorOpen) { Host.State.ToggleSculptor(false); e.PreventDefault(); return; }
+            if (Host.State.ClearMultiSelection()) { e.PreventDefault(); return; }
             return;
         }
 
@@ -323,7 +325,7 @@ public partial class MailienShell : Component
         bool modalOpen = Host.State.IsSettingsOpen || Host.State.IsComposeOpen ||
                         Host.State.IsPackPickerOpen || Host.State.IsSculptorOpen ||
                         Host.State.InspectedLens is not null ||
-                        labelThread is not null;
+                        labelThreads is { Count: > 0 };
         bool popupOpen = Root is not null && (Root.IsScrollLockActive || Root.IsPointerBlockingActive);
         if ((modalOpen || popupOpen) && !ctrl && !meta)
             return;

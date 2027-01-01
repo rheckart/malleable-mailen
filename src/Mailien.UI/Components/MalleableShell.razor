@@ -507,6 +507,7 @@
             if (State.IsSculptorOpen) { State.ToggleSculptor(false); return; }
             if (State.IsMobileScopesOpen) { State.ToggleMobileScopes(false); return; }
             if (State.IsMobileReaderOpen) { State.CloseMobileReader(); return; }
+            if (State.ClearMultiSelection()) { return; }
             return;
         }
 

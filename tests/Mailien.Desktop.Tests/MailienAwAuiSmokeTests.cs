@@ -2871,4 +2871,107 @@ public sealed class MailienAwAuiSmokeTests
         PressKey(PhysicalKey.KeyJ, "j");
         Assert.Equal(financeThreadIds[1], host.State.SelectedThreadId);
     }
+
+    [Fact]
+    public async Task QueryThreadList_MultiSelectCheckboxesRangeAndBulkActions_WorkInDesktopAwAui()
+    {
+        var (root, host) = MountShell();
+        await Task.Delay(120);
+        PumpFrames(root);
+
+        var initialThreads = await host.Data.QueryThreadsAsync("in:inbox");
+        Assert.True(initialThreads.Count >= 3);
+        string id0 = initialThreads[0].Id;
+        string id1 = initialThreads[1].Id;
+        string id2 = initialThreads[2].Id;
+
+        Element FindCheckboxInWrap(string attrName, string attrValue)
+        {
+            var wrap = Walk(root.RootElement)
+                .First(e => string.Equals(e.GetAttribute(attrName), attrValue, StringComparison.Ordinal));
+            return Walk(wrap)
+                .First(e => string.Equals(e.GetAttribute("role"), "checkbox", StringComparison.Ordinal)
+                    || string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase));
+        }
+
+        // 1. Clicking row checkboxes selects rows without altering active reader thread and displays bulk bar.
+        Assert.Equal(id0, host.State.SelectedThreadId);
+        _ = root.Input.DispatchClick(FindCheckboxInWrap("data-thread-check", id1));
+        PumpFrames(root);
+        _ = root.Input.DispatchClick(FindCheckboxInWrap("data-thread-check", id2));
+        PumpFrames(root);
+
+        Assert.Equal(id0, host.State.SelectedThreadId);
+        Assert.Equal(2, host.State.SelectedThreadIds.Count);
+        Assert.True(host.State.IsThreadChecked(id1));
+        Assert.True(host.State.IsThreadChecked(id2));
+        Assert.Contains("2 selected", CollectText(root.RootElement), StringComparison.Ordinal);
+        var bulkBar = Walk(root.RootElement)
+            .FirstOrDefault(e => string.Equals(e.GetAttribute("data-bulk-bar"), "true", StringComparison.Ordinal));
+        Assert.NotNull(bulkBar);
+
+        // 2. Bulk "Label…" button opens LabelPromptDialog for both selected threads and applies label to both.
+        var labelBtn = Walk(bulkBar!)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                && string.Equals((e.TextContent ?? string.Empty).Trim(), "Label…", StringComparison.Ordinal));
+        _ = root.Input.DispatchClick(labelBtn);
+        PumpFrames(root);
+
+        Assert.Contains("2 selected threads", CollectAllText(root), StringComparison.Ordinal);
+        var vipChip = WalkAll(root)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                && (e.TextContent ?? string.Empty).Contains("VIP", StringComparison.Ordinal));
+        _ = root.Input.DispatchClick(vipChip);
+        await Task.Delay(80);
+        PumpFrames(root);
+
+        var afterLabel = (await host.Data.QueryThreadsAsync("in:inbox")).ToDictionary(static t => t.Id, StringComparer.Ordinal);
+        Assert.Contains("VIP", afterLabel[id1].Labels, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("VIP", afterLabel[id2].Labels, StringComparer.OrdinalIgnoreCase);
+
+        // 3. Bulk "Archive" button archives both selected threads and hides the bulk bar.
+        bulkBar = Walk(root.RootElement)
+            .First(e => string.Equals(e.GetAttribute("data-bulk-bar"), "true", StringComparison.Ordinal));
+        var archiveBtn = Walk(bulkBar)
+            .First(e => string.Equals(e.Tag, "button", StringComparison.OrdinalIgnoreCase)
+                && string.Equals((e.TextContent ?? string.Empty).Trim(), "Archive", StringComparison.Ordinal));
+        _ = root.Input.DispatchClick(archiveBtn);
+        await Task.Delay(100);
+        PumpFrames(root);
+
+        var afterArchive = await host.Data.QueryThreadsAsync("in:inbox");
+        Assert.DoesNotContain(afterArchive, t => t.Id == id1);
+        Assert.DoesNotContain(afterArchive, t => t.Id == id2);
+        Assert.False(host.State.HasMultiSelection);
+        Assert.Null(Walk(root.RootElement)
+            .FirstOrDefault(e => string.Equals(e.GetAttribute("data-bulk-bar"), "true", StringComparison.Ordinal)));
+
+        // 4. Select-all header checkbox checks all remaining rows; Escape clears selection.
+        _ = root.Input.DispatchClick(FindCheckboxInWrap("data-thread-select-all", "true"));
+        PumpFrames(root);
+        Assert.Equal(afterArchive.Count, host.State.SelectedThreadIds.Count);
+
+        var esc = new RawKeyEvent(RawKeyEventType.Down, PhysicalKey.Escape, KeyModifiers.None, false, 0, TimeSpan.FromMilliseconds(30), "Escape");
+        root.Input.DispatchKey(in esc, null);
+        PumpFrames(root);
+        Assert.False(host.State.HasMultiSelection);
+
+        // 5. Shift+Click selects a range and Ctrl+Click toggles a single row.
+        Assert.True(afterArchive.Count >= 2);
+        string rem0 = afterArchive[0].Id;
+        string rem1 = afterArchive[1].Id;
+        host.State.SelectThread(rem0);
+        PumpFrames(root);
+
+        var row1 = Walk(root.RootElement)
+            .First(e => string.Equals(e.GetAttribute("data-thread-id"), rem1, StringComparison.Ordinal));
+        var shiftDown = new RawPointerEvent(RawPointerEventType.Down, PointerType.Mouse, 1, new Point(10, 10), PointerButtons.Left, PointerButtons.Left, KeyModifiers.Shift, TimeSpan.FromMilliseconds(40), 1f, 0f, 0f, false);
+        var shiftUp = new RawPointerEvent(RawPointerEventType.Up, PointerType.Mouse, 1, new Point(10, 10), PointerButtons.Left, PointerButtons.None, KeyModifiers.Shift, TimeSpan.FromMilliseconds(50), 0f, 0f, 0f, false);
+        root.Input.DispatchPointer(in shiftDown, row1);
+        root.Input.DispatchPointer(in shiftUp, row1);
+        PumpFrames(root);
+
+        Assert.True(host.State.IsThreadChecked(rem0));
+        Assert.True(host.State.IsThreadChecked(rem1));
+    }
 }

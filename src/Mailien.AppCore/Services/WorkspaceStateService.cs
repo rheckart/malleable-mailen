@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using Mailien.Domain;
 using Mailien.Domain.Contracts;
 using Mailien.Specs;
@@ -10,6 +11,8 @@ public sealed class WorkspaceStateService
     readonly Lock persistGate = new();
     readonly Lock visibleThreadsGate = new();
     readonly List<(string SourceId, IReadOnlyList<string> ThreadIds)> visibleThreadLists = [];
+    readonly HashSet<string> selectedThreadIds = [with(StringComparer.Ordinal)];
+    readonly ReadOnlySet<string> readOnlySelectedThreadIds;
     Task persistChain = Task.CompletedTask;
     readonly List<SpecHistoryEntry> history = [];
     readonly List<string> enabledOverlaySlugs = [];
@@ -20,6 +23,7 @@ public sealed class WorkspaceStateService
 
     public WorkspaceStateService(StarterPackCatalog? packCatalog = null, ILocalStore? localStore = null)
     {
+        readOnlySelectedThreadIds = new ReadOnlySet<string>(selectedThreadIds);
         PackCatalog = packCatalog ?? new StarterPackCatalog();
         this.localStore = localStore;
         var defaultPack = PackCatalog.DefaultPack;
@@ -77,6 +81,10 @@ public sealed class WorkspaceStateService
     public bool IsMobileScopesOpen { get; private set; }
     public string? SelectedThreadId { get; private set; }
     public string? SelectedMessageId { get; private set; }
+    public IReadOnlySet<string> SelectedThreadIds => readOnlySelectedThreadIds;
+    public int SelectionRevision { get; private set; }
+    public string? SelectionAnchorThreadId { get; private set; }
+    public bool HasMultiSelection => selectedThreadIds.Count > 0;
     public string SearchQuery { get; private set; } = string.Empty;
     public bool IsPackPickerOpen { get; private set; }
     public bool PackPickerStartInSaveMode { get; private set; }
@@ -550,9 +558,12 @@ public sealed class WorkspaceStateService
     {
         if (ActiveSpec.Perspectives.Any(p => string.Equals(p.Id, perspectiveId, StringComparison.Ordinal)))
         {
+            bool perspectiveChanged = !string.Equals(ActivePerspectiveId, perspectiveId, StringComparison.Ordinal);
             ActivePerspectiveId = perspectiveId;
             IsMobileReaderOpen = false;
             IsMobileScopesOpen = false;
+            if (perspectiveChanged)
+                _ = ClearMultiSelectionCore();
             Changed?.Invoke();
         }
     }
@@ -563,9 +574,13 @@ public sealed class WorkspaceStateService
         if (idx < 0 || idx >= ActiveSpec.Perspectives.Count)
             return false;
 
-        ActivePerspectiveId = ActiveSpec.Perspectives[idx].Id;
+        string targetId = ActiveSpec.Perspectives[idx].Id;
+        bool perspectiveChanged = !string.Equals(ActivePerspectiveId, targetId, StringComparison.Ordinal);
+        ActivePerspectiveId = targetId;
         IsMobileReaderOpen = false;
         IsMobileScopesOpen = false;
+        if (perspectiveChanged)
+            _ = ClearMultiSelectionCore();
         Changed?.Invoke();
         return true;
     }
@@ -642,9 +657,238 @@ public sealed class WorkspaceStateService
 
         SelectedThreadId = threadId;
         SelectedMessageId = messageId;
+        if (selectedThreadIds.Count == 0)
+            SelectionAnchorThreadId = threadId;
         if (closeReader)
             IsMobileReaderOpen = false;
         Changed?.Invoke();
+    }
+
+    public bool IsThreadChecked(string? threadId) =>
+        !string.IsNullOrWhiteSpace(threadId) && selectedThreadIds.Contains(threadId);
+
+    public void ToggleThreadChecked(string threadId)
+    {
+        if (string.IsNullOrWhiteSpace(threadId))
+            return;
+
+        if (!selectedThreadIds.Remove(threadId))
+            _ = selectedThreadIds.Add(threadId);
+
+        SelectionAnchorThreadId = threadId;
+        SelectionRevision++;
+        Changed?.Invoke();
+    }
+
+    public void SetThreadChecked(string threadId, bool isChecked)
+    {
+        if (string.IsNullOrWhiteSpace(threadId))
+            return;
+
+        bool changed = isChecked
+            ? selectedThreadIds.Add(threadId)
+            : selectedThreadIds.Remove(threadId);
+
+        if (!changed)
+            return;
+
+        SelectionAnchorThreadId = threadId;
+        SelectionRevision++;
+        Changed?.Invoke();
+    }
+
+    public void SelectThreadRange(string targetThreadId, IReadOnlyList<string> orderedThreadIds, bool additive = false)
+    {
+        if (string.IsNullOrWhiteSpace(targetThreadId) || orderedThreadIds is null || orderedThreadIds.Count == 0)
+            return;
+
+        int targetIndex = -1;
+        for (int i = 0; i < orderedThreadIds.Count; i++)
+        {
+            if (string.Equals(orderedThreadIds[i], targetThreadId, StringComparison.Ordinal))
+            {
+                targetIndex = i;
+                break;
+            }
+        }
+
+        if (targetIndex < 0)
+        {
+            SetThreadChecked(targetThreadId, true);
+            return;
+        }
+
+        string? anchorId = !string.IsNullOrWhiteSpace(SelectionAnchorThreadId)
+            ? SelectionAnchorThreadId
+            : SelectedThreadId;
+        int anchorIndex = -1;
+        if (!string.IsNullOrWhiteSpace(anchorId))
+        {
+            for (int i = 0; i < orderedThreadIds.Count; i++)
+            {
+                if (string.Equals(orderedThreadIds[i], anchorId, StringComparison.Ordinal))
+                {
+                    anchorIndex = i;
+                    break;
+                }
+            }
+        }
+
+        if (anchorIndex < 0)
+        {
+            anchorIndex = targetIndex;
+            SelectionAnchorThreadId = targetThreadId;
+        }
+        else if (string.IsNullOrWhiteSpace(SelectionAnchorThreadId))
+        {
+            SelectionAnchorThreadId = orderedThreadIds[anchorIndex];
+        }
+
+        if (!additive)
+            selectedThreadIds.Clear();
+
+        int start = Math.Min(anchorIndex, targetIndex);
+        int end = Math.Max(anchorIndex, targetIndex);
+        for (int i = start; i <= end; i++)
+        {
+            string id = orderedThreadIds[i];
+            if (!string.IsNullOrWhiteSpace(id))
+                _ = selectedThreadIds.Add(id);
+        }
+
+        SelectedThreadId = targetThreadId;
+        SelectedMessageId = null;
+        SelectionRevision++;
+        Changed?.Invoke();
+    }
+
+    public void SelectAllThreads(IEnumerable<string> threadIds)
+    {
+        if (threadIds is null)
+            return;
+
+        bool changed = false;
+        string? first = null;
+        foreach (string id in threadIds)
+        {
+            if (string.IsNullOrWhiteSpace(id))
+                continue;
+            first ??= id;
+            changed |= selectedThreadIds.Add(id);
+        }
+
+        if (!changed)
+            return;
+
+        SelectionAnchorThreadId ??= first;
+        SelectionRevision++;
+        Changed?.Invoke();
+    }
+
+    public bool ClearMultiSelection()
+    {
+        if (!ClearMultiSelectionCore())
+            return false;
+
+        Changed?.Invoke();
+        return true;
+    }
+
+    public bool UncheckThreads(IEnumerable<string> threadIds)
+    {
+        if (selectedThreadIds.Count == 0 || threadIds is null)
+            return false;
+
+        bool removedAny = false;
+        foreach (string id in threadIds)
+        {
+            if (!string.IsNullOrWhiteSpace(id))
+                removedAny |= selectedThreadIds.Remove(id);
+        }
+
+        if (!removedAny)
+            return false;
+
+        if (SelectionAnchorThreadId is not null && !selectedThreadIds.Contains(SelectionAnchorThreadId))
+            SelectionAnchorThreadId = selectedThreadIds.Count > 0 ? selectedThreadIds.First() : SelectedThreadId;
+
+        SelectionRevision++;
+        Changed?.Invoke();
+        return true;
+    }
+
+    public bool PruneMultiSelection(IEnumerable<string> validThreadIds)
+    {
+        if (selectedThreadIds.Count == 0)
+            return false;
+
+        HashSet<string> valid = validThreadIds is null
+            ? [with(StringComparer.Ordinal)]
+            : [with(StringComparer.Ordinal), .. validThreadIds.Where(static id => !string.IsNullOrWhiteSpace(id))];
+
+        int removed = selectedThreadIds.RemoveWhere(id => !valid.Contains(id));
+        if (removed == 0)
+            return false;
+
+        if (SelectionAnchorThreadId is not null && !valid.Contains(SelectionAnchorThreadId))
+            SelectionAnchorThreadId = selectedThreadIds.Count > 0 ? selectedThreadIds.First() : SelectedThreadId;
+
+        SelectionRevision++;
+        Changed?.Invoke();
+        return true;
+    }
+
+    public IReadOnlyList<string> GetActionTargetThreadIds(string? contextThreadId = null)
+    {
+        if (!string.IsNullOrWhiteSpace(contextThreadId))
+        {
+            if (selectedThreadIds.Count > 0 && selectedThreadIds.Contains(contextThreadId))
+                return OrderSelectedThreadIds();
+            return [contextThreadId];
+        }
+
+        if (selectedThreadIds.Count > 0)
+            return OrderSelectedThreadIds();
+
+        return !string.IsNullOrWhiteSpace(SelectedThreadId)
+            ? [SelectedThreadId]
+            : [];
+    }
+
+    List<string> OrderSelectedThreadIds()
+    {
+        var visible = GetNavigableThreadIds();
+        var ordered = new List<string>(selectedThreadIds.Count);
+        var added = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (string id in visible)
+        {
+            if (selectedThreadIds.Contains(id) && added.Add(id))
+                ordered.Add(id);
+        }
+
+        foreach (string id in selectedThreadIds)
+        {
+            if (added.Add(id))
+                ordered.Add(id);
+        }
+
+        return ordered;
+    }
+
+    bool ClearMultiSelectionCore()
+    {
+        if (selectedThreadIds.Count == 0 && SelectionAnchorThreadId is null)
+            return false;
+
+        bool hadItems = selectedThreadIds.Count > 0;
+        selectedThreadIds.Clear();
+        SelectionAnchorThreadId = SelectedThreadId;
+        if (!hadItems)
+            return false;
+
+        SelectionRevision++;
+        return true;
     }
 
     public void OpenMobileReader(string threadId, string? messageId = null)
@@ -699,10 +943,13 @@ public sealed class WorkspaceStateService
     {
         string normalized = query ?? string.Empty;
         bool closeScopes = IsMobileScopesOpen;
-        if (string.Equals(SearchQuery, normalized, StringComparison.Ordinal) && !closeScopes)
+        bool queryChanged = !string.Equals(SearchQuery, normalized, StringComparison.Ordinal);
+        if (!queryChanged && !closeScopes)
             return;
 
         SearchQuery = normalized;
+        if (queryChanged)
+            _ = ClearMultiSelectionCore();
         if (closeScopes)
             IsMobileScopesOpen = false;
         Changed?.Invoke();
@@ -899,10 +1146,10 @@ public sealed class WorkspaceStateService
         Changed?.Invoke();
     }
 
-    public void OpenThreadContextMenu(UiThreadSummary thread, double clientX, double clientY)
+    public void OpenThreadContextMenu(UiThreadSummary thread, double clientX, double clientY, IReadOnlyList<UiThreadSummary>? targetThreads = null)
     {
         ArgumentNullException.ThrowIfNull(thread);
-        ContextMenu = new UiThreadContextMenuState(thread, clientX, clientY);
+        ContextMenu = new UiThreadContextMenuState(thread, clientX, clientY, targetThreads);
         Changed?.Invoke();
     }
 

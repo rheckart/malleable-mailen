@@ -2239,16 +2239,42 @@ public sealed class LabelPromptDialog : Component
     string labelInput = string.Empty;
 
     public UiThreadSummary? Thread { get; set; }
+    public IReadOnlyList<UiThreadSummary>? Threads { get; set; }
     public Action? OnClose { get; set; }
 
+    IReadOnlyList<UiThreadSummary> ResolveTargetThreads() =>
+        Threads is { Count: > 0 }
+            ? Threads
+            : Thread is not null
+                ? [Thread]
+                : [];
+
     protected override bool PropsEqual(Component other) =>
-        other is LabelPromptDialog o && Equals(Thread?.Id, o.Thread?.Id) && Equals(OnClose, o.OnClose);
+        other is LabelPromptDialog o
+        && Equals(Thread?.Id, o.Thread?.Id)
+        && ThreadListsEqual(Threads, o.Threads)
+        && Equals(OnClose, o.OnClose);
+
+    static bool ThreadListsEqual(IReadOnlyList<UiThreadSummary>? a, IReadOnlyList<UiThreadSummary>? b)
+    {
+        if (ReferenceEquals(a, b))
+            return true;
+        if (a is null || b is null || a.Count != b.Count)
+            return false;
+        for (int i = 0; i < a.Count; i++)
+        {
+            if (!string.Equals(a[i].Id, b[i].Id, StringComparison.Ordinal))
+                return false;
+        }
+        return true;
+    }
 
     protected override void AdoptProps(Component other)
     {
         if (other is LabelPromptDialog o)
         {
             Thread = o.Thread;
+            Threads = o.Threads;
             OnClose = o.OnClose;
         }
     }
@@ -2256,23 +2282,28 @@ public sealed class LabelPromptDialog : Component
     protected override Node Build()
     {
         var host = Use<MailienAwAuiHost>();
-        var thread = Thread;
-        if (thread is null)
+        var targetThreads = ResolveTargetThreads();
+        if (targetThreads.Count == 0)
             return UiHelpers.Box();
 
+        string description = targetThreads.Count == 1
+            ? targetThreads[0].Subject
+            : $"{targetThreads.Count} selected threads";
+
         var builtIns = new HashSet<string>(["Inbox", "Archive", "Trash", "Sent", "Drafts", "Starred", "Snoozed"], StringComparer.OrdinalIgnoreCase);
-        var chips = thread.Labels
+        var chips = targetThreads
+            .SelectMany(static t => t.Labels)
             .Where(l => !builtIns.Contains(l))
             .Concat(QuickLabels)
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .Take(8)
             .Select(lbl =>
             {
-                bool hasIt = thread.Labels.Contains(lbl, StringComparer.OrdinalIgnoreCase);
+                bool allHaveIt = targetThreads.All(t => t.Labels.Contains(lbl, StringComparer.OrdinalIgnoreCase));
                 return (Node)UiHelpers.Btn(
-                    hasIt ? $"× {lbl}" : $"+ {lbl}",
-                    () => _ = ApplyAsync(host, thread, hasIt ? "remove_label" : "label", lbl),
-                    hasIt ? ButtonVariant.Default : ButtonVariant.Outline,
+                    allHaveIt ? $"× {lbl}" : $"+ {lbl}",
+                    () => _ = ApplyAsync(host, targetThreads, allHaveIt ? "remove_label" : "label", lbl),
+                    allHaveIt ? ButtonVariant.Default : ButtonVariant.Outline,
                     ButtonSize.Xs);
             })
             .ToList();
@@ -2296,7 +2327,7 @@ public sealed class LabelPromptDialog : Component
                             Children =
                             [
                                 new DialogTitle { Children = [new UIText("Manage Labels")] },
-                                new DialogDescription { Children = [new UIText(thread.Subject)] }
+                                new DialogDescription { Children = [new UIText(description)] }
                             ]
                         },
                         UiHelpers.Box("mln-aw-col",
@@ -2305,7 +2336,7 @@ public sealed class LabelPromptDialog : Component
                                 UiHelpers.Btn("Add", () =>
                                 {
                                     if (!string.IsNullOrWhiteSpace(labelInput))
-                                        _ = ApplyAsync(host, thread, "label", labelInput.Trim());
+                                        _ = ApplyAsync(host, targetThreads, "label", labelInput.Trim());
                                 }, ButtonVariant.Default)),
                             UiHelpers.Box("mln-aw-tag-row", chips))
                     ]
@@ -2314,14 +2345,18 @@ public sealed class LabelPromptDialog : Component
         };
     }
 
-    async Task ApplyAsync(MailienAwAuiHost host, UiThreadSummary thread, string action, string label)
+    async Task ApplyAsync(MailienAwAuiHost host, IReadOnlyList<UiThreadSummary> targetThreads, string action, string label)
     {
-        await host.Data.ApplyThreadActionAsync(thread.Id, action, label).ConfigureAwait(false);
+        var ids = targetThreads.Select(static t => t.Id).ToList();
+        await host.Data.ApplyThreadsActionAsync(ids, action, label).ConfigureAwait(false);
         MailienAwAuiHost.PostToUi(Root, () =>
         {
             labelInput = string.Empty;
             host.State.RaiseDataChanged();
-            host.ShowToast(action == "label" ? $"Added '{label}'" : $"Removed '{label}'", thread.Subject, ToastVariant.Info);
+            string summary = targetThreads.Count == 1
+                ? targetThreads[0].Subject
+                : $"{targetThreads.Count} threads";
+            host.ShowToast(action == "label" ? $"Added '{label}'" : $"Removed '{label}'", summary, ToastVariant.Info);
             OnClose?.Invoke();
         });
     }

@@ -31,6 +31,18 @@ public interface IMailienUiDataAdapter
     Task<IReadOnlyList<UiAnnotationRow>> QueryAnnotationsAsync(string @namespace, string? query = null, string? sortBy = null, CancellationToken ct = default);
     Task<IReadOnlyList<UiScamAlertView>> GetScamAlertsAsync(int minScore = 25, bool includeTrusted = false, CancellationToken ct = default);
     Task ApplyThreadActionAsync(string threadId, string action, string? value = null, CancellationToken ct = default);
+    async Task ApplyThreadsActionAsync(IReadOnlyList<string> threadIds, string action, string? value = null, CancellationToken ct = default)
+    {
+        if (threadIds is null || threadIds.Count == 0)
+            return;
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string threadId in threadIds)
+        {
+            if (!string.IsNullOrWhiteSpace(threadId) && seen.Add(threadId))
+                await ApplyThreadActionAsync(threadId, action, value, ct).ConfigureAwait(false);
+        }
+    }
     Task AllowRemoteImagesForSenderAsync(string senderEmail, CancellationToken ct = default);
     Task SetScamVerdictAsync(string messageId, string verdict, CancellationToken ct = default);
     Task SendMessageAsync(UiComposeDraft draft, CancellationToken ct = default);

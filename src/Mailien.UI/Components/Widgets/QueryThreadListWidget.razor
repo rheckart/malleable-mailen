@@ -2,11 +2,86 @@
 @inject IMailienUiDataAdapter Data
 @inject WorkspaceStateService State
 
+@{
+    var checkedThreads = _threads.Where(t => State.IsThreadChecked(t.Id)).ToList();
+    var checkedCount = checkedThreads.Count;
+    var allChecked = _threads.Count > 0 && checkedCount == _threads.Count;
+    var anyUnread = checkedThreads.Any(t => t.UnreadCount > 0);
+    var anyUnstarred = checkedThreads.Any(t => !t.IsStarred);
+    var isTrashView = EffectiveQuery.Contains("in:trash", StringComparison.OrdinalIgnoreCase)
+        || (checkedCount > 0 && checkedThreads.All(t => t.Labels.Contains("Trash", StringComparer.OrdinalIgnoreCase)));
+}
+
 <section class="mln-pane mln-thread-list" aria-label="@_title">
     <div class="mln-pane-header">
-        <span>@_title</span>
-        <span class="mln-muted">@_threads.Count</span>
+        <div class="mln-pane-header-left">
+            @if (_threads.Count > 0)
+            {
+                <input type="checkbox"
+                       class="mln-thread-checkbox"
+                       aria-label="Select all threads"
+                       data-thread-select-all="true"
+                       checked="@allChecked"
+                       @onclick="() => ToggleSelectAll(allChecked)" />
+            }
+            <span>@_title</span>
+        </div>
+        @if (checkedCount > 0)
+        {
+            <span class="mln-selection-count">@checkedCount selected</span>
+        }
+        else
+        {
+            <span class="mln-muted">@_threads.Count</span>
+        }
     </div>
+
+    @if (checkedCount > 0)
+    {
+        <div class="mln-bulk-bar" role="toolbar" aria-label="Bulk thread actions" data-bulk-bar="true">
+            <button type="button" class="mln-btn mln-btn-sm" disabled="@_bulkBusy" @onclick='() => RunBulkActionAsync(checkedThreads, "archive", "Archived", clearsSelection: true)'>Archive</button>
+            <button type="button" class="mln-btn mln-btn-sm" disabled="@_bulkBusy" @onclick='() => RunBulkActionAsync(checkedThreads, anyUnread ? "mark_read" : "mark_unread", anyUnread ? "Marked read" : "Marked unread", clearsSelection: false)'>
+                @(anyUnread ? "Mark read" : "Mark unread")
+            </button>
+            <button type="button" class="mln-btn mln-btn-sm" disabled="@_bulkBusy" @onclick='() => RunBulkActionAsync(checkedThreads, anyUnstarred ? "star" : "unstar", anyUnstarred ? "Starred" : "Unstarred", clearsSelection: false)'>
+                @(anyUnstarred ? "Star" : "Unstar")
+            </button>
+            <button type="button" class="mln-btn mln-btn-sm" disabled="@_bulkBusy" @onclick="ToggleBulkLabelBox">Label…</button>
+            <button type="button" class="mln-btn mln-btn-sm" disabled="@_bulkBusy" @onclick='() => RunBulkActionAsync(checkedThreads, "snooze", "Snoozed", value: "16", clearsSelection: true)'>Snooze</button>
+            @if (isTrashView)
+            {
+                <button type="button" class="mln-btn mln-btn-sm mln-btn-danger" disabled="@_bulkBusy" @onclick='() => RunBulkActionAsync(checkedThreads, "purge", "Deleted forever", clearsSelection: true)'>Delete forever</button>
+            }
+            else
+            {
+                <button type="button" class="mln-btn mln-btn-sm mln-btn-danger" disabled="@_bulkBusy" @onclick='() => RunBulkActionAsync(checkedThreads, "trash", "Moved to Trash", clearsSelection: true)'>Trash</button>
+            }
+            <button type="button" class="mln-btn-link" disabled="@_bulkBusy" @onclick="ClearSelection">Clear</button>
+        </div>
+
+        @if (_showBulkLabelBox)
+        {
+            <div class="mln-bulk-label-bar">
+                <input class="mln-input mln-input-sm"
+                       placeholder="Label name..."
+                       @bind="_bulkLabelInput"
+                       @bind:event="oninput"
+                       @onkeydown="(e) => OnBulkLabelKeyDownAsync(e, checkedThreads)" />
+                <button type="button" class="mln-btn mln-btn-sm mln-btn-accent" disabled="@_bulkBusy" @onclick="() => ApplyCustomBulkLabelAsync(checkedThreads)">Add</button>
+                @foreach (var lbl in QuickBulkLabels(checkedThreads))
+                {
+                    var allHave = checkedThreads.All(t => t.Labels.Contains(lbl, StringComparer.OrdinalIgnoreCase));
+                    <button type="button"
+                            class="mln-chip mln-chip-btn @(allHave ? "mln-chip-accent" : "")"
+                            disabled="@_bulkBusy"
+                            @onclick='() => RunBulkActionAsync(checkedThreads, allHave ? "remove_label" : "label", allHave ? $"Removed label \x27{lbl}\x27" : $"Added label \x27{lbl}\x27", value: lbl, clearsSelection: false)'>
+                        @(allHave ? $"× {lbl}" : $"+ {lbl}")
+                    </button>
+                }
+            </div>
+        }
+    }
+
     <div class="mln-pane-body">
         @if (_threads.Count == 0)
         {
@@ -17,57 +92,71 @@
             @foreach (var thread in _threads)
             {
                 var selected = string.Equals(thread.Id, State.SelectedThreadId, StringComparison.Ordinal);
+                var isChecked = State.IsThreadChecked(thread.Id);
                 var unread = thread.UnreadCount > 0;
-                <div class="mln-thread-row @(selected ? "selected" : "") @(unread ? "unread" : "")"
+                <div class="mln-thread-row mln-thread-row-selectable @(selected ? "selected" : "") @(isChecked ? "checked" : "") @(unread ? "unread" : "")"
                      role="button"
                      tabindex="0"
                      data-thread-id="@thread.Id"
-                     @onclick="() => OnThreadClick(thread.Id)"
+                     data-thread-checked="@(isChecked ? "true" : "false")"
+                     @onclick="(e) => OnThreadClick(e, thread.Id)"
                      @oncontextmenu="(e) => OnThreadContextMenu(e, thread)"
                      @oncontextmenu:preventDefault="true"
                      @oncontextmenu:stopPropagation="true">
-                    <div class="mln-thread-row-top">
-                        <span class="mln-thread-sender">@thread.SenderName</span>
-                        <span class="mln-thread-time">@WidgetHelpers.FormatRelativeTime(thread.LastMessageAt)</span>
+                    <div class="mln-thread-check-wrap"
+                         data-thread-check="@thread.Id"
+                         @onclick:stopPropagation="true">
+                        <input type="checkbox"
+                               class="mln-thread-checkbox"
+                               aria-label="Select @thread.Subject"
+                               checked="@isChecked"
+                               @onclick="(e) => OnThreadCheckboxClick(e, thread.Id, isChecked)"
+                               @onclick:stopPropagation="true" />
                     </div>
-                    <div class="mln-thread-subject">
-                        @if (thread.IsStarred)
-                        {
-                            <span class="mln-star" title="Starred">★</span>
-                        }
-                        @thread.Subject
-                    </div>
-                    <div class="mln-thread-snippet">@thread.Snippet</div>
-                    @{
-                        var userLabels = thread.Labels
-                            .Where(Mailien.Domain.UserLabelResolver.IsUserLabel)
-                            .Distinct(StringComparer.OrdinalIgnoreCase)
-                            .ToList();
-                    }
-                    @if (userLabels.Count > 0 || (_showChips && (thread.Chips.Count > 0 || thread.LocalScamScore >= 25 || thread.HasAttachments)))
-                    {
-                        <div class="mln-tag-row">
-                            @foreach (var lbl in userLabels)
-                            {
-                                <span class="mln-chip">@lbl</span>
-                            }
-                            @if (_showChips)
-                            {
-                                @foreach (var chip in thread.Chips)
-                                {
-                                    <span class="mln-chip mln-chip-accent">@chip</span>
-                                }
-                                @if (thread.LocalScamScore >= 25)
-                                {
-                                    <span class="mln-chip mln-chip-danger">Risk @thread.LocalScamScore</span>
-                                }
-                                @if (thread.HasAttachments)
-                                {
-                                    <span class="mln-chip">Attachment</span>
-                                }
-                            }
+                    <div class="mln-thread-content">
+                        <div class="mln-thread-row-top">
+                            <span class="mln-thread-sender">@thread.SenderName</span>
+                            <span class="mln-thread-time">@WidgetHelpers.FormatRelativeTime(thread.LastMessageAt)</span>
                         </div>
-                    }
+                        <div class="mln-thread-subject">
+                            @if (thread.IsStarred)
+                            {
+                                <span class="mln-star" title="Starred">★</span>
+                            }
+                            @thread.Subject
+                        </div>
+                        <div class="mln-thread-snippet">@thread.Snippet</div>
+                        @{
+                            var userLabels = thread.Labels
+                                .Where(Mailien.Domain.UserLabelResolver.IsUserLabel)
+                                .Distinct(StringComparer.OrdinalIgnoreCase)
+                                .ToList();
+                        }
+                        @if (userLabels.Count > 0 || (_showChips && (thread.Chips.Count > 0 || thread.LocalScamScore >= 25 || thread.HasAttachments)))
+                        {
+                            <div class="mln-tag-row">
+                                @foreach (var lbl in userLabels)
+                                {
+                                    <span class="mln-chip">@lbl</span>
+                                }
+                                @if (_showChips)
+                                {
+                                    @foreach (var chip in thread.Chips)
+                                    {
+                                        <span class="mln-chip mln-chip-accent">@chip</span>
+                                    }
+                                    @if (thread.LocalScamScore >= 25)
+                                    {
+                                        <span class="mln-chip mln-chip-danger">Risk @thread.LocalScamScore</span>
+                                    }
+                                    @if (thread.HasAttachments)
+                                    {
+                                        <span class="mln-chip">Attachment</span>
+                                    }
+                                }
+                            </div>
+                        }
+                    </div>
                 </div>
             }
         }
@@ -75,14 +164,20 @@
 </section>
 
 @code {
+    private static readonly string[] DefaultQuickLabels = ["VIP", "Work", "PaperTrail", "FollowUp"];
+
     [Parameter] public IReadOnlyDictionary<string, object?> Props { get; set; } = new Dictionary<string, object?>(StringComparer.Ordinal);
 
+    private readonly string _listSourceId = $"blazor-query-list:{Guid.NewGuid():N}";
     private IReadOnlyList<UiThreadSummary> _threads = [];
     private string _title = "Inbox";
     private string _baseQuery = "in:inbox";
     private string? _sort;
     private bool _showChips = true;
     private string? _lastLoadedQuery;
+    private bool _bulkBusy;
+    private bool _showBulkLabelBox;
+    private string _bulkLabelInput = string.Empty;
 
     private string EffectiveQuery =>
         string.IsNullOrWhiteSpace(State.SearchQuery) ? _baseQuery : State.SearchQuery;
@@ -117,6 +212,25 @@
             && !string.Equals(_lastLoadedQuery, EffectiveQuery, StringComparison.Ordinal);
         _lastLoadedQuery = EffectiveQuery;
         _threads = await Data.QueryThreadsAsync(EffectiveQuery, _sort);
+
+        var loadedIds = _threads.Select(t => t.Id).ToList();
+        State.SetVisibleThreadIds(_listSourceId, loadedIds);
+        if (previousThreads.Count > 0 && State.HasMultiSelection)
+        {
+            var loadedSet = new HashSet<string>(loadedIds, StringComparer.Ordinal);
+            var disappeared = previousThreads
+                .Where(t => !loadedSet.Contains(t.Id))
+                .Select(t => t.Id)
+                .ToList();
+            if (disappeared.Count > 0)
+                State.UncheckThreads(disappeared);
+        }
+
+        if (!State.HasMultiSelection)
+        {
+            _showBulkLabelBox = false;
+            _bulkLabelInput = string.Empty;
+        }
 
         var currentSelected = State.SelectedThreadId;
         bool stillInList = !string.IsNullOrWhiteSpace(currentSelected)
@@ -155,6 +269,9 @@
 
     private void OnStateChanged()
     {
+        if (!State.HasMultiSelection)
+            _showBulkLabelBox = false;
+
         if (!string.Equals(_lastLoadedQuery, EffectiveQuery, StringComparison.Ordinal))
         {
             _ = InvokeAsync(async () =>
@@ -178,22 +295,151 @@
         });
     }
 
-    private void OnThreadClick(string threadId)
+    private void ToggleSelectAll(bool currentlyAllChecked)
     {
-        if (State.IsMobile)
-            State.OpenMobileReader(threadId);
+        var orderedIds = _threads.Select(t => t.Id).ToList();
+        if (currentlyAllChecked)
+        {
+            State.UncheckThreads(orderedIds);
+        }
         else
+        {
+            State.SelectAllThreads(orderedIds);
+        }
+    }
+
+    private void ClearSelection()
+    {
+        _showBulkLabelBox = false;
+        _bulkLabelInput = string.Empty;
+        State.ClearMultiSelection();
+    }
+
+    private void ToggleBulkLabelBox()
+    {
+        _showBulkLabelBox = !_showBulkLabelBox;
+    }
+
+    private void OnThreadCheckboxClick(MouseEventArgs e, string threadId, bool currentlyChecked)
+    {
+        if (e.ShiftKey)
+        {
+            var orderedIds = _threads.Select(t => t.Id).ToList();
+            State.SelectThreadRange(threadId, orderedIds, additive: true);
+        }
+        else
+        {
+            State.SetThreadChecked(threadId, !currentlyChecked);
+        }
+    }
+
+    private void OnThreadClick(MouseEventArgs e, string threadId)
+    {
+        if (e.ShiftKey)
+        {
+            var orderedIds = _threads.Select(t => t.Id).ToList();
+            State.SelectThreadRange(threadId, orderedIds, additive: e.CtrlKey || e.MetaKey);
+            return;
+        }
+
+        if (e.CtrlKey || e.MetaKey)
+        {
+            State.ToggleThreadChecked(threadId);
+            return;
+        }
+
+        if (State.IsMobile)
+        {
+            if (State.HasMultiSelection)
+                State.ToggleThreadChecked(threadId);
+            else
+                State.OpenMobileReader(threadId);
+        }
+        else
+        {
             State.SelectThread(threadId);
+        }
     }
 
     private void OnThreadContextMenu(MouseEventArgs e, UiThreadSummary thread)
     {
-        State.SelectThread(thread.Id);
-        State.OpenThreadContextMenu(thread, e.ClientX, e.ClientY);
+        var targetIds = State.GetActionTargetThreadIds(thread.Id);
+        var targetThreads = _threads
+            .Where(t => targetIds.Contains(t.Id, StringComparer.Ordinal))
+            .ToList();
+        if (targetThreads.Count == 0)
+            targetThreads = [thread];
+
+        if (targetIds.Count <= 1)
+            State.SelectThread(thread.Id);
+
+        State.OpenThreadContextMenu(thread, e.ClientX, e.ClientY, targetThreads);
+    }
+
+    private async Task RunBulkActionAsync(
+        IReadOnlyList<UiThreadSummary> targets,
+        string action,
+        string noticePrefix,
+        string? value = null,
+        bool clearsSelection = false)
+    {
+        if (_bulkBusy || targets.Count == 0)
+            return;
+
+        _bulkBusy = true;
+        try
+        {
+            var ids = targets.Select(t => t.Id).ToList();
+            await Data.ApplyThreadsActionAsync(ids, action, value);
+            if (clearsSelection)
+            {
+                State.UncheckThreads(ids);
+                if (!string.IsNullOrWhiteSpace(State.SelectedThreadId)
+                    && ids.Contains(State.SelectedThreadId, StringComparer.Ordinal))
+                {
+                    State.SelectThread(null);
+                }
+            }
+            State.Notify(ids.Count == 1 ? $"{noticePrefix} thread." : $"{noticePrefix} {ids.Count} threads.");
+            State.RaiseDataChanged();
+        }
+        finally
+        {
+            _bulkBusy = false;
+        }
+    }
+
+    private async Task ApplyCustomBulkLabelAsync(IReadOnlyList<UiThreadSummary> targets)
+    {
+        var label = _bulkLabelInput.Trim();
+        if (string.IsNullOrEmpty(label))
+            return;
+
+        _bulkLabelInput = string.Empty;
+        await RunBulkActionAsync(targets, "label", $"Added label '{label}' to", value: label, clearsSelection: false);
+    }
+
+    private async Task OnBulkLabelKeyDownAsync(KeyboardEventArgs e, IReadOnlyList<UiThreadSummary> targets)
+    {
+        if (string.Equals(e.Key, "Enter", StringComparison.Ordinal))
+            await ApplyCustomBulkLabelAsync(targets);
+    }
+
+    private static IReadOnlyList<string> QuickBulkLabels(IReadOnlyList<UiThreadSummary> targets)
+    {
+        var builtIns = new HashSet<string>(["Inbox", "Archive", "Trash", "Sent", "Drafts", "Starred", "Snoozed"], StringComparer.OrdinalIgnoreCase);
+        return targets
+            .SelectMany(t => t.Labels)
+            .Where(l => !builtIns.Contains(l))
+            .Concat(DefaultQuickLabels)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .Take(8)
+            .ToList();
     }
 
     public void Dispose()
     {
+        State.ClearVisibleThreadIds(_listSourceId);
         State.Changed -= OnStateChanged;
         State.DataChanged -= OnDataChanged;
     }

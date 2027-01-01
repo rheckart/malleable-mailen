@@ -7,6 +7,8 @@
 @if (State.ContextMenu is { } menu)
 {
     var items = ResolveMenuItems();
+    var targets = ResolveTargets(menu);
+    var headerText = targets.Count > 1 ? $"{targets.Count} threads selected" : menu.Thread.Subject;
     var leftPx = Math.Max(8, menu.ClientX).ToString("0.#", CultureInfo.InvariantCulture);
     var topPx = Math.Max(8, menu.ClientY).ToString("0.#", CultureInfo.InvariantCulture);
 
@@ -22,8 +24,8 @@
              @oncontextmenu:preventDefault="true"
              @oncontextmenu:stopPropagation="true">
 
-            <div class="mln-context-header mln-truncate" title="@menu.Thread.Subject">
-                @menu.Thread.Subject
+            <div class="mln-context-header mln-truncate" title="@headerText">
+                @headerText
             </div>
 
             @foreach (var item in items)
@@ -33,12 +35,12 @@
                     <div class="mln-context-sep" role="separator"></div>
                 }
 
-                var displayLabel = ResolveLabel(item, menu.Thread);
+                var displayLabel = ResolveLabel(item, menu.Thread, targets.Count);
                 <button type="button"
                         role="menuitem"
                         class="mln-context-item @(item.Danger ? "mln-context-danger" : "")"
                         data-menu-item-id="@item.Id"
-                        @onclick="() => ExecuteItemAsync(item, menu.Thread)">
+                        @onclick="() => ExecuteItemAsync(item, menu)">
                     <span class="mln-context-label">@displayLabel</span>
                     @if (!string.IsNullOrWhiteSpace(item.Shortcut))
                     {
@@ -60,17 +62,17 @@
                                @onkeydown="OnLabelKeyDown" />
                         <button type="button"
                                 class="mln-btn mln-btn-sm mln-btn-accent"
-                                @onclick="() => ApplyCustomLabelAsync(menu.Thread)">
+                                @onclick="() => ApplyCustomLabelAsync(targets)">
                             Add
                         </button>
                     </div>
                     <div class="mln-tag-row">
-                        @foreach (var lbl in QuickLabels(menu.Thread))
+                        @foreach (var lbl in QuickLabels(targets))
                         {
-                            var hasIt = menu.Thread.Labels.Contains(lbl, StringComparer.OrdinalIgnoreCase);
+                            var hasIt = targets.All(t => t.Labels.Contains(lbl, StringComparer.OrdinalIgnoreCase));
                             <button type="button"
                                     class="mln-chip mln-chip-btn @(hasIt ? "mln-chip-accent" : "")"
-                                    @onclick="() => ToggleQuickLabelAsync(menu.Thread, lbl, hasIt)">
+                                    @onclick="() => ToggleQuickLabelAsync(targets, lbl, hasIt)">
                                 @(hasIt ? $"× {lbl}" : $"+ {lbl}")
                             </button>
                         }
@@ -114,28 +116,39 @@
         return ContextMenuDefaults.ThreadRow();
     }
 
-    private static string ResolveLabel(ContextMenuItemSpec item, UiThreadSummary thread)
-    {
-        if (string.IsNullOrWhiteSpace(item.AltLabel))
-            return item.Label;
+    private static IReadOnlyList<UiThreadSummary> ResolveTargets(UiThreadContextMenuState menu) =>
+        menu.TargetThreads is { Count: > 0 } ? menu.TargetThreads : [menu.Thread];
 
-        return item.Action.ToLowerInvariant() switch
-        {
-            "toggle_star" => thread.IsStarred ? item.AltLabel! : item.Label,
-            "toggle_read" => thread.UnreadCount > 0 ? item.Label : item.AltLabel!,
-            _ => item.Label
-        };
+    private static string ResolveLabel(ContextMenuItemSpec item, UiThreadSummary thread, int targetCount)
+    {
+        var baseLabel = string.IsNullOrWhiteSpace(item.AltLabel)
+            ? item.Label
+            : item.Action.ToLowerInvariant() switch
+            {
+                "toggle_star" => thread.IsStarred ? item.AltLabel! : item.Label,
+                "toggle_read" => thread.UnreadCount > 0 ? item.Label : item.AltLabel!,
+                _ => item.Label
+            };
+
+        return targetCount > 1 && !string.Equals(item.Action, "open_dossier", StringComparison.OrdinalIgnoreCase)
+            ? $"{baseLabel} ({targetCount})"
+            : baseLabel;
     }
 
-    private async Task ExecuteItemAsync(ContextMenuItemSpec item, UiThreadSummary thread)
+    private async Task ExecuteItemAsync(ContextMenuItemSpec item, UiThreadContextMenuState menu)
     {
-        State.SelectThread(thread.Id);
+        var targets = ResolveTargets(menu);
+        var targetIds = targets.Select(t => t.Id).ToList();
+        if (targetIds.Count <= 1)
+            State.SelectThread(menu.Thread.Id);
 
         if (item.MacroSteps.Count > 0)
         {
-            await Keymaps.ExecuteActionsAsync(item.MacroSteps);
+            await Keymaps.ExecuteActionsAsync(item.MacroSteps, targetThreadIds: targetIds);
             State.RaiseDataChanged();
-            State.Notify($"Ran '{item.Label}' on thread.");
+            State.Notify(targetIds.Count == 1
+                ? $"Ran '{item.Label}' on thread."
+                : $"Ran '{item.Label}' on {targetIds.Count} threads.");
             Close();
             return;
         }
@@ -151,27 +164,31 @@
         if (action == "snooze" && item.Params.TryGetValue("hours", out var rawHours) && rawHours is not null)
             effectiveAction = $"snooze:{Convert.ToString(rawHours, CultureInfo.InvariantCulture)}";
 
-        await Keymaps.ExecuteActionsAsync([effectiveAction]);
+        await Keymaps.ExecuteActionsAsync([effectiveAction], targetThreadIds: targetIds);
         State.RaiseDataChanged();
         Close();
     }
 
-    private async Task ApplyCustomLabelAsync(UiThreadSummary thread)
+    private async Task ApplyCustomLabelAsync(IReadOnlyList<UiThreadSummary> targets)
     {
         var label = _labelInput.Trim();
         if (string.IsNullOrEmpty(label))
             return;
 
-        await Data.ApplyThreadActionAsync(thread.Id, "label", label);
-        State.Notify($"Added label '{label}'.");
+        var ids = targets.Select(t => t.Id).ToList();
+        await Data.ApplyThreadsActionAsync(ids, "label", label);
+        State.Notify(ids.Count == 1 ? $"Added label '{label}'." : $"Added label '{label}' to {ids.Count} threads.");
         State.RaiseDataChanged();
         Close();
     }
 
-    private async Task ToggleQuickLabelAsync(UiThreadSummary thread, string label, bool currentlyPresent)
+    private async Task ToggleQuickLabelAsync(IReadOnlyList<UiThreadSummary> targets, string label, bool currentlyPresent)
     {
-        await Data.ApplyThreadActionAsync(thread.Id, currentlyPresent ? "remove_label" : "label", label);
-        State.Notify(currentlyPresent ? $"Removed label '{label}'." : $"Added label '{label}'.");
+        var ids = targets.Select(t => t.Id).ToList();
+        await Data.ApplyThreadsActionAsync(ids, currentlyPresent ? "remove_label" : "label", label);
+        State.Notify(ids.Count == 1
+            ? (currentlyPresent ? $"Removed label '{label}'." : $"Added label '{label}'.")
+            : (currentlyPresent ? $"Removed label '{label}' from {ids.Count} threads." : $"Added label '{label}' to {ids.Count} threads."));
         State.RaiseDataChanged();
         Close();
     }
@@ -179,13 +196,14 @@
     private async Task OnLabelKeyDown(KeyboardEventArgs e)
     {
         if (string.Equals(e.Key, "Enter", StringComparison.Ordinal) && State.ContextMenu is { } menu)
-            await ApplyCustomLabelAsync(menu.Thread);
+            await ApplyCustomLabelAsync(ResolveTargets(menu));
     }
 
-    private static IReadOnlyList<string> QuickLabels(UiThreadSummary thread)
+    private static IReadOnlyList<string> QuickLabels(IReadOnlyList<UiThreadSummary> targets)
     {
         var builtIns = new HashSet<string>(["Inbox", "Archive", "Trash", "Sent", "Drafts", "Starred", "Snoozed"], StringComparer.OrdinalIgnoreCase);
-        return thread.Labels
+        return targets
+            .SelectMany(t => t.Labels)
             .Where(l => !builtIns.Contains(l))
             .Concat(DefaultQuickLabels)
             .Distinct(StringComparer.OrdinalIgnoreCase)

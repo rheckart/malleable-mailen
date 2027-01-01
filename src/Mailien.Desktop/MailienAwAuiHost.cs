@@ -30,12 +30,18 @@ public sealed class MailienAwAuiHost(IServiceProvider services, DesktopLaunchOpt
     public ToastStore Toasts { get; } = new();
     int startupSyncClaimed;
 
-    public event Action<UiThreadSummary>? LabelPromptRequested;
+    public event Action<IReadOnlyList<UiThreadSummary>>? LabelPromptRequested;
 
     public bool TryClaimStartupSync() =>
         System.Threading.Interlocked.Exchange(ref startupSyncClaimed, 1) == 0;
 
-    public void RequestLabelPrompt(UiThreadSummary thread) => LabelPromptRequested?.Invoke(thread);
+    public void RequestLabelPrompt(UiThreadSummary thread) => LabelPromptRequested?.Invoke([thread]);
+
+    public void RequestLabelPrompt(IReadOnlyList<UiThreadSummary> threads)
+    {
+        if (threads is { Count: > 0 })
+            LabelPromptRequested?.Invoke(threads);
+    }
 
     public void ShowToast(
         string title,

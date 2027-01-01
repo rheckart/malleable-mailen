@@ -103,12 +103,22 @@ public sealed class KeymapService(WorkspaceStateService state, IMailienUiDataAda
                 return await ExecuteActionsAsync(["select_next"], ct);
             if (ChordsEqual(candidate, "k"))
                 return await ExecuteActionsAsync(["select_prev"], ct);
+            if (ChordsEqual(candidate, "x"))
+                return await ExecuteActionsAsync(["toggle_select"], ct);
+            if (ChordsEqual(candidate, "Ctrl+A") || ChordsEqual(candidate, "Meta+A"))
+                return await ExecuteActionsAsync(["select_all"], ct);
         }
 
         return false;
     }
 
-    public async Task<bool> ExecuteActionsAsync(IReadOnlyList<string> actions, CancellationToken ct = default)
+    public Task<bool> ExecuteActionsAsync(IReadOnlyList<string> actions, CancellationToken ct = default) =>
+        ExecuteActionsAsync(actions, targetThreadIds: null, ct);
+
+    public async Task<bool> ExecuteActionsAsync(
+        IReadOnlyList<string> actions,
+        IReadOnlyList<string>? targetThreadIds,
+        CancellationToken ct = default)
     {
         if (actions.Count == 0)
             return false;
@@ -120,12 +130,17 @@ public sealed class KeymapService(WorkspaceStateService state, IMailienUiDataAda
                 continue;
 
             string trimmed = action.Trim();
-            executedAny |= await ExecuteSingleActionAsync(trimmed, ct);
+            executedAny |= await ExecuteSingleActionAsync(trimmed, targetThreadIds, ct);
         }
         return executedAny;
     }
 
-    async Task<bool> ExecuteSingleActionAsync(string action, CancellationToken ct)
+    IReadOnlyList<string> ResolveTargets(IReadOnlyList<string>? explicitTargets) =>
+        explicitTargets is { Count: > 0 }
+            ? explicitTargets
+            : this.state.GetActionTargetThreadIds();
+
+    async Task<bool> ExecuteSingleActionAsync(string action, IReadOnlyList<string>? explicitTargets, CancellationToken ct)
     {
         if (action.StartsWith("switch_perspective:", StringComparison.OrdinalIgnoreCase))
         {
@@ -140,20 +155,42 @@ public sealed class KeymapService(WorkspaceStateService state, IMailienUiDataAda
             return true;
         }
 
-        if (action.StartsWith("label:", StringComparison.OrdinalIgnoreCase) && this.state.SelectedThreadId is { } lblThread)
+        if (action.StartsWith("label:", StringComparison.OrdinalIgnoreCase))
         {
-            await this.data.ApplyThreadActionAsync(lblThread, "label", action["label:".Length..].Trim(), ct);
+            var targets = ResolveTargets(explicitTargets);
+            if (targets.Count == 0)
+                return false;
+            string label = action["label:".Length..].Trim();
+            await this.data.ApplyThreadsActionAsync(targets, "label", label, ct);
+            this.state.Notify(FormatBulkActionNotice($"Added label '{label}' to", targets.Count));
             this.state.RaiseDataChanged();
             return true;
         }
 
-        if (action.StartsWith("snooze:", StringComparison.OrdinalIgnoreCase) && this.state.SelectedThreadId is { } snzThread)
+        if (action.StartsWith("remove_label:", StringComparison.OrdinalIgnoreCase))
         {
+            var targets = ResolveTargets(explicitTargets);
+            if (targets.Count == 0)
+                return false;
+            string label = action["remove_label:".Length..].Trim();
+            await this.data.ApplyThreadsActionAsync(targets, "remove_label", label, ct);
+            this.state.Notify(FormatBulkActionNotice($"Removed label '{label}' from", targets.Count));
+            this.state.RaiseDataChanged();
+            return true;
+        }
+
+        if (action.StartsWith("snooze:", StringComparison.OrdinalIgnoreCase))
+        {
+            var targets = ResolveTargets(explicitTargets);
+            if (targets.Count == 0)
+                return false;
             string hours = action["snooze:".Length..].Trim();
-            await this.data.ApplyThreadActionAsync(snzThread, "snooze", string.IsNullOrEmpty(hours) ? "16" : hours, ct);
-            if (string.Equals(this.state.SelectedThreadId, snzThread, StringComparison.Ordinal))
-                this.state.SelectThread(null);
-            this.state.Notify($"Snoozed thread for {(string.IsNullOrEmpty(hours) ? "16" : hours)}h.");
+            string effectiveHours = string.IsNullOrEmpty(hours) ? "16" : hours;
+            await this.data.ApplyThreadsActionAsync(targets, "snooze", effectiveHours, ct);
+            ClearRemovedSelection(targets);
+            this.state.Notify(targets.Count == 1
+                ? $"Snoozed thread for {effectiveHours}h."
+                : $"Snoozed {targets.Count} threads for {effectiveHours}h.");
             this.state.RaiseDataChanged();
             return true;
         }
@@ -166,6 +203,23 @@ public sealed class KeymapService(WorkspaceStateService state, IMailienUiDataAda
             case "select_prev":
                 await MoveSelectionAsync(-1, ct);
                 return true;
+            case "toggle_select":
+                if (!string.IsNullOrWhiteSpace(this.state.SelectedThreadId))
+                {
+                    this.state.ToggleThreadChecked(this.state.SelectedThreadId);
+                    return true;
+                }
+                return false;
+            case "select_all":
+            {
+                var visibleIds = this.state.GetNavigableThreadIds();
+                if (visibleIds.Count == 0)
+                    return false;
+                this.state.SelectAllThreads(visibleIds);
+                return true;
+            }
+            case "clear_selection":
+                return this.state.ClearMultiSelection();
             case "archive":
             case "trash":
             case "purge":
@@ -176,31 +230,35 @@ public sealed class KeymapService(WorkspaceStateService state, IMailienUiDataAda
             case "mark_read":
             case "mark_unread":
             case "scam_check":
-                if (this.state.SelectedThreadId is { } threadId)
+            {
+                var targets = ResolveTargets(explicitTargets);
+                if (targets.Count > 0)
                 {
                     string normalizedAction = action.ToLowerInvariant();
-                    await this.data.ApplyThreadActionAsync(threadId, normalizedAction, ct: ct);
-                    if (normalizedAction is "archive" or "trash" or "purge"
-                        && string.Equals(this.state.SelectedThreadId, threadId, StringComparison.Ordinal))
-                    {
-                        this.state.SelectThread(null);
-                    }
-                    this.state.Notify($"Applied '{action}' to thread.");
+                    await this.data.ApplyThreadsActionAsync(targets, normalizedAction, ct: ct);
+                    if (normalizedAction is "archive" or "trash" or "purge")
+                        ClearRemovedSelection(targets);
+                    this.state.Notify(FormatBulkActionNotice($"Applied '{action}' to", targets.Count));
                     this.state.RaiseDataChanged();
                     return true;
                 }
                 return false;
+            }
             case "snooze":
-                if (this.state.SelectedThreadId is { } snoozeThreadId)
+            {
+                var targets = ResolveTargets(explicitTargets);
+                if (targets.Count > 0)
                 {
-                    await this.data.ApplyThreadActionAsync(snoozeThreadId, "snooze", "16", ct);
-                    if (string.Equals(this.state.SelectedThreadId, snoozeThreadId, StringComparison.Ordinal))
-                        this.state.SelectThread(null);
-                    this.state.Notify("Snoozed thread until tomorrow.");
+                    await this.data.ApplyThreadsActionAsync(targets, "snooze", "16", ct);
+                    ClearRemovedSelection(targets);
+                    this.state.Notify(targets.Count == 1
+                        ? "Snoozed thread until tomorrow."
+                        : $"Snoozed {targets.Count} threads until tomorrow.");
                     this.state.RaiseDataChanged();
                     return true;
                 }
                 return false;
+            }
             case "open_dossier":
                 if (this.state.ActiveSpec.Perspectives.FirstOrDefault(p => LayoutContainsComponent(p.Layout, "CorrespondentDossier")) is { } dossierPerspective)
                 {
@@ -255,6 +313,19 @@ public sealed class KeymapService(WorkspaceStateService state, IMailienUiDataAda
                 return true;
         }
     }
+
+    void ClearRemovedSelection(IReadOnlyList<string> removedThreadIds)
+    {
+        _ = this.state.UncheckThreads(removedThreadIds);
+        if (!string.IsNullOrWhiteSpace(this.state.SelectedThreadId)
+            && removedThreadIds.Contains(this.state.SelectedThreadId, StringComparer.Ordinal))
+        {
+            this.state.SelectThread(null);
+        }
+    }
+
+    static string FormatBulkActionNotice(string prefix, int count) =>
+        count == 1 ? $"{prefix} thread." : $"{prefix} {count} threads.";
 
     static bool LayoutContainsComponent(LayoutNode node, string component)
     {

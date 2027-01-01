@@ -96,4 +96,72 @@ public sealed class ContextMenuTests : BunitContext
         Assert.Equal(0, thread.UnreadCount);
         Assert.Contains(thread.Labels, l => string.Equals(l, "VIP", StringComparison.OrdinalIgnoreCase));
     }
+
+    [Fact]
+    public void ThreadList_MultiSelectCheckboxesAndBulkActions_WorkInToolbarAndContextMenu()
+    {
+        _ = Services.AddMailienUiServices();
+        var state = Services.GetRequiredService<WorkspaceStateService>();
+        var data = Services.GetRequiredService<IMailienUiDataAdapter>();
+        var cut = Render<MalleableShell>();
+
+        cut.WaitForAssertion(() => Assert.True(cut.FindAll(".mln-thread-row").Count >= 3));
+        var rows = cut.FindAll(".mln-thread-row");
+        string id0 = rows[0].GetAttribute("data-thread-id")!;
+        string id1 = rows[1].GetAttribute("data-thread-id")!;
+        string id2 = rows[2].GetAttribute("data-thread-id")!;
+
+        // Check first two rows via checkboxes -> bulk toolbar appears with "2 selected".
+        cut.Find($"[data-thread-check='{id0}'] input[type='checkbox']").Click();
+        cut.Find($"[data-thread-check='{id1}'] input[type='checkbox']").Click();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Equal(2, state.SelectedThreadIds.Count);
+            Assert.Contains("2 selected", cut.Find(".mln-selection-count").TextContent, StringComparison.Ordinal);
+            Assert.NotNull(cut.Find("[data-bulk-bar='true']"));
+        });
+
+        // Bulk Star/Unstar via toolbar toggles both checked rows uniformly.
+        var starBtn = cut.FindAll("[data-bulk-bar='true'] button")
+            .First(b => b.TextContent.Trim() is "Star" or "Unstar");
+        bool expectStarred = string.Equals(starBtn.TextContent.Trim(), "Star", StringComparison.Ordinal);
+        starBtn.Click();
+
+        cut.WaitForAssertion(async () =>
+        {
+            var inbox = (await data.QueryThreadsAsync("in:inbox")).ToDictionary(static t => t.Id, StringComparer.Ordinal);
+            Assert.Equal(expectStarred, inbox[id0].IsStarred);
+            Assert.Equal(expectStarred, inbox[id1].IsStarred);
+        });
+
+        // Right-clicking an unchecked row (id2) while id0/id1 are checked only labels/acts on id2.
+        cut.Find($".mln-thread-row[data-thread-id='{id2}']")
+            .TriggerEvent("oncontextmenu", new MouseEventArgs { Button = 2, ClientX = 100, ClientY = 100 });
+        Assert.DoesNotContain("threads selected", cut.Find(".mln-context-header").TextContent, StringComparison.Ordinal);
+        cut.Find("[data-menu-item-id='archive']").Click();
+
+        cut.WaitForAssertion(async () =>
+        {
+            var inbox = await data.QueryThreadsAsync("in:inbox");
+            Assert.DoesNotContain(inbox, t => t.Id == id2);
+            Assert.Contains(inbox, t => t.Id == id0);
+            Assert.Contains(inbox, t => t.Id == id1);
+        });
+
+        // Right-clicking a checked row (id0) opens bulk context menu for both checked rows and archives both.
+        cut.Find($".mln-thread-row[data-thread-id='{id0}']")
+            .TriggerEvent("oncontextmenu", new MouseEventArgs { Button = 2, ClientX = 100, ClientY = 100 });
+        Assert.Contains("2 threads selected", cut.Find(".mln-context-header").TextContent, StringComparison.Ordinal);
+        Assert.Contains("Archive (2)", cut.Find("[data-menu-item-id='archive']").TextContent, StringComparison.Ordinal);
+        cut.Find("[data-menu-item-id='archive']").Click();
+
+        cut.WaitForAssertion(async () =>
+        {
+            var inbox = await data.QueryThreadsAsync("in:inbox");
+            Assert.DoesNotContain(inbox, t => t.Id == id0);
+            Assert.DoesNotContain(inbox, t => t.Id == id1);
+            Assert.False(state.HasMultiSelection);
+        });
+    }
 }

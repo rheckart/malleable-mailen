@@ -132,9 +132,9 @@
         <LensInspectorDialog @key='"lens-inspector-dialog"' />
     }
 
-    @if (labelThread is not null)
+    @if (labelThreads is { Count: > 0 })
     {
-        <LabelPromptDialog @key='"label-prompt-dialog"' Thread="@labelThread" OnClose="CloseLabelPrompt" />
+        <LabelPromptDialog @key='"label-prompt-dialog"' Threads="@labelThreads" OnClose="CloseLabelPrompt" />
     }
 
     <Toaster @key='"toaster"' Store="@Host.Toasts" Position="ToasterPosition.BottomRight" RichColors="true" CloseButton="true" />

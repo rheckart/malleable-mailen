@@ -260,6 +260,38 @@ html, body {
     flex-shrink: 0;
 }
 
+.mln-pane-header-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+}
+
+.mln-selection-count {
+    font-size: 0.85em;
+    font-weight: 600;
+    color: var(--accent);
+    flex-shrink: 0;
+}
+
+.mln-bulk-bar,
+.mln-bulk-label-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 6px 8px;
+    background: var(--bg-dark);
+    border-bottom: 1px solid var(--border);
+    flex-shrink: 0;
+}
+
+.mln-thread-checkbox {
+    accent-color: var(--accent);
+    cursor: pointer;
+    flex-shrink: 0;
+}
+
 .mln-pane-body {
     flex: 1 1 auto;
     min-height: 0;
@@ -297,7 +329,29 @@ html, body {
     gap: 3px;
 }
 
+.mln-thread-row-selectable {
+    flex-direction: row;
+    align-items: flex-start;
+    gap: 8px;
+}
+
+.mln-thread-check-wrap {
+    display: flex;
+    align-items: center;
+    padding-top: 2px;
+    flex-shrink: 0;
+}
+
+.mln-thread-content {
+    display: flex;
+    flex-direction: column;
+    gap: 3px;
+    flex: 1 1 0;
+    min-width: 0;
+}
+
 .mln-thread-row:hover, .mln-digest-item:hover, .mln-scam-card:hover { background: var(--surface-hover); }
+.mln-thread-row.checked { border-color: var(--accent); background: var(--surface-hover); }
 .mln-thread-row.selected { border-color: var(--accent); }
 .mln-thread-row.unread .mln-thread-subject { font-weight: 700; }
 .mln-thread-row-top { display: flex; justify-content: space-between; gap: 8px; }

@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.Linq;
 using System.Threading.Tasks;
+using AwAUI.Platform;
 using AwAUI.Shadcn;
 using AwAUI.UI;
 using Mailien.Domain;
@@ -130,11 +131,16 @@ public sealed partial class ScopeTreeView : MailienWidgetBase
 
 sealed partial class ThreadRowItem : Component
 {
+    bool pendingShiftCheck;
+
     public required UiThreadSummary Thread { get; set; }
     public bool Selected { get; set; }
+    public bool Checked { get; set; }
+    public int CheckedCount { get; set; }
     public bool ShowChips { get; set; }
     public required IReadOnlyList<ContextMenuItemSpec> MenuItems { get; set; }
-    public required Action<string> OnSelectThread { get; set; }
+    public required Action<string, bool, bool> OnRowClick { get; set; }
+    public required Action<string, bool, bool> OnToggleCheck { get; set; }
     public required Func<UiThreadSummary, ContextMenuItemSpec, Task> OnExecuteContextItem { get; set; }
     public required Action OnCustomizeMenu { get; set; }
 
@@ -142,6 +148,8 @@ sealed partial class ThreadRowItem : Component
         other is ThreadRowItem o
         && Thread == o.Thread
         && Selected == o.Selected
+        && Checked == o.Checked
+        && CheckedCount == o.CheckedCount
         && ShowChips == o.ShowChips
         && ReferenceEquals(MenuItems, o.MenuItems);
 
@@ -151,9 +159,12 @@ sealed partial class ThreadRowItem : Component
             return;
         Thread = o.Thread;
         Selected = o.Selected;
+        Checked = o.Checked;
+        CheckedCount = o.CheckedCount;
         ShowChips = o.ShowChips;
         MenuItems = o.MenuItems;
-        OnSelectThread = o.OnSelectThread;
+        OnRowClick = o.OnRowClick;
+        OnToggleCheck = o.OnToggleCheck;
         OnExecuteContextItem = o.OnExecuteContextItem;
         OnCustomizeMenu = o.OnCustomizeMenu;
     }
@@ -162,9 +173,9 @@ sealed partial class ThreadRowItem : Component
     {
         var thread = Thread;
         bool unread = thread.UnreadCount > 0;
-        string rowClass = $"mln-aw-thread-row{(Selected ? " selected" : "")}";
+        string rowClass = $"mln-aw-thread-row has-check{(Selected ? " selected" : "")}{(Checked ? " checked" : "")}";
 
-        var rowChildren = new List<Node>
+        var contentChildren = new List<Node>
         {
             UiHelpers.Box("mln-aw-thread-top",
                 UiHelpers.Label(thread.SenderName, "mln-aw-thread-sender"),
@@ -194,17 +205,54 @@ sealed partial class ThreadRowItem : Component
                 if (thread.HasAttachments)
                     chips.Add(UiHelpers.Chip("Attachment", BadgeVariant.Outline));
             }
-            rowChildren.Add(UiHelpers.Box("mln-aw-tag-row", chips));
+            contentChildren.Add(UiHelpers.Box("mln-aw-tag-row", chips));
         }
+
+        var checkWrap = new Div
+        {
+            Class = "mln-aw-thread-check-wrap",
+            Attributes = { ["data-thread-check"] = thread.Id },
+            OnPointerDown = e => pendingShiftCheck = (e.Modifiers & KeyModifiers.Shift) != 0,
+            OnClick = e => e.StopPropagation(),
+            Children =
+            [
+                new Checkbox
+                {
+                    Key = $"chk-{thread.Id}",
+                    Class = "mln-aw-thread-checkbox",
+                    Checked = Checked,
+                    CheckedChanged = isChecked =>
+                    {
+                        bool shift = pendingShiftCheck;
+                        pendingShiftCheck = false;
+                        OnToggleCheck(thread.Id, isChecked, shift);
+                    }
+                }
+            ]
+        };
 
         var rowDiv = new Div
         {
             Class = rowClass,
-            Attributes = { ["data-thread-id"] = thread.Id },
-            OnClick = _ => OnSelectThread(thread.Id),
-            Children = [.. rowChildren]
+            Attributes =
+            {
+                ["data-thread-id"] = thread.Id,
+                ["data-thread-checked"] = Checked ? "true" : "false"
+            },
+            OnClick = e =>
+            {
+                bool ctrlOrMeta = (e.Modifiers & (KeyModifiers.Control | KeyModifiers.Meta)) != 0;
+                bool shift = (e.Modifiers & KeyModifiers.Shift) != 0;
+                OnRowClick(thread.Id, ctrlOrMeta, shift);
+            },
+            Children =
+            [
+                checkWrap,
+                UiHelpers.Box("mln-aw-thread-content", contentChildren)
+            ]
         };
 
+        int bulkCount = Checked && CheckedCount > 1 ? CheckedCount : 1;
         var contextChildren = new List<Node>();
         for (int i = 0; i < MenuItems.Count; i++)
         {
@@ -212,7 +260,7 @@ sealed partial class ThreadRowItem : Component
             if (item.SeparatorBefore)
                 contextChildren.Add(new ContextMenuSeparator { Key = $"sep-{thread.Id}-{i}" });
 
-            string label = QueryThreadListView.ResolveMenuLabel(item, thread);
+            string label = QueryThreadListView.ResolveMenuLabel(item, thread, bulkCount);
             var itemNodes = new List<Node> { new UIText(label) };
             if (!string.IsNullOrWhiteSpace(item.Shortcut))
                 itemNodes.Add(new ContextMenuShortcut { Key = $"shortcut-{thread.Id}-{i}", Children = [new UIText(item.Shortcut)] });
@@ -255,10 +303,12 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
     IReadOnlyList<UiThreadSummary> threads = [];
     string? lastQuery;
     string? lastRenderedSelectedThreadId;
+    int lastRenderedSelectionRevision;
     string? lastScrolledThreadId;
     WorkspaceSpec? lastRenderedSpec;
     int lastOwnedThreadIndex = -1;
     int loadGeneration;
+    bool bulkActionBusy;
 
     string BaseQuery => WidgetHelpers.GetString(Props, "query", "in:inbox");
     string Title => WidgetHelpers.GetString(Props, "title", "Threads");
@@ -272,6 +322,7 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
     {
         host = Use<MailienAwAuiHost>();
         lastRenderedSelectedThreadId = host.State.SelectedThreadId;
+        lastRenderedSelectionRevision = host.State.SelectionRevision;
         lastRenderedSpec = host.State.ActiveSpec;
         host.State.Changed += OnStateChanged;
         host.State.DataChanged += OnDataChanged;
@@ -303,6 +354,7 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
             _ = LoadAsync(host);
         }
         else if (!string.Equals(lastRenderedSelectedThreadId, host.State.SelectedThreadId, StringComparison.Ordinal)
+                 || lastRenderedSelectionRevision != host.State.SelectionRevision
                  || !ReferenceEquals(lastRenderedSpec, host.State.ActiveSpec))
         {
             MailienAwAuiHost.PostToUi(Root, Invalidate);
@@ -349,7 +401,19 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
             if (generation != System.Threading.Volatile.Read(ref loadGeneration))
                 return;
 
-            host.State.SetVisibleThreadIds(listSourceId, [.. loadedThreads.Select(static t => t.Id)]);
+            List<string> loadedIds = [.. loadedThreads.Select(static t => t.Id)];
+            host.State.SetVisibleThreadIds(listSourceId, loadedIds);
+            if (previousThreads.Count > 0 && host.State.HasMultiSelection)
+            {
+                var loadedIdSet = new HashSet<string>(loadedIds, StringComparer.Ordinal);
+                var disappeared = previousThreads
+                    .Where(t => !loadedIdSet.Contains(t.Id))
+                    .Select(static t => t.Id)
+                    .ToList();
+                if (disappeared.Count > 0)
+                    _ = host.State.UncheckThreads(disappeared);
+            }
+
             if (queryChanged)
             {
                 lastScrolledThreadId = null;
@@ -417,10 +481,17 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
         var host = this.host ?? Use<MailienAwAuiHost>();
         string query = EffectiveQuery(host);
         lastRenderedSelectedThreadId = host.State.SelectedThreadId;
+        lastRenderedSelectionRevision = host.State.SelectionRevision;
         lastRenderedSpec = host.State.ActiveSpec;
         var menuItems = host.State.ActiveSpec.ContextMenus.TryGetValue(ContextMenuDefaults.ThreadRowMenuKey, out var custom) && custom.Count > 0
             ? custom
             : DefaultThreadRowMenu;
+
+        List<string> orderedIds = [.. threads.Select(static t => t.Id)];
+        List<UiThreadSummary> checkedInList = [.. threads.Where(t => host.State.IsThreadChecked(t.Id))];
+        int checkedCount = checkedInList.Count;
+        bool allChecked = threads.Count > 0 && checkedCount == threads.Count;
+        bool someChecked = checkedCount > 0 && checkedCount < threads.Count;
 
         var body = new List<Node>();
         if (threads.Count == 0)
@@ -429,21 +500,48 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
         }
         else
         {
-            void SelectThread(string id) => host.State.SelectThread(id);
+            void HandleRowClick(string id, bool ctrlOrMeta, bool shift)
+            {
+                if (shift)
+                {
+                    host.State.SelectThreadRange(id, orderedIds, additive: ctrlOrMeta);
+                }
+                else if (ctrlOrMeta)
+                {
+                    host.State.ToggleThreadChecked(id);
+                }
+                else
+                {
+                    host.State.SelectThread(id);
+                }
+            }
+
+            void HandleToggleCheck(string id, bool isChecked, bool shift)
+            {
+                if (shift)
+                    host.State.SelectThreadRange(id, orderedIds, additive: true);
+                else
+                    host.State.SetThreadChecked(id, isChecked);
+            }
+
             Task ExecuteItem(UiThreadSummary t, ContextMenuItemSpec item) => ExecuteContextItemAsync(host, t, item);
             void CustomizeMenu() => host.State.OpenSculptorWithPrompt("Customize the thread row right-click context menu (contextMenus.threadRow): ");
 
             foreach (var thread in threads)
             {
                 bool selected = string.Equals(thread.Id, host.State.SelectedThreadId, StringComparison.Ordinal);
+                bool isChecked = host.State.IsThreadChecked(thread.Id);
                 body.Add(new ThreadRowItem
                 {
                     Key = thread.Id,
                     Thread = thread,
                     Selected = selected,
+                    Checked = isChecked,
+                    CheckedCount = checkedCount,
                     ShowChips = ShowChips,
                     MenuItems = menuItems,
-                    OnSelectThread = SelectThread,
+                    OnRowClick = HandleRowClick,
+                    OnToggleCheck = HandleToggleCheck,
                     OnExecuteContextItem = ExecuteItem,
                     OnCustomizeMenu = CustomizeMenu
                 });
@@ -462,11 +560,176 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
             ScheduleScrollSelectedIntoView(host, selectedId);
         }
 
-        return UiHelpers.Box("mln-aw-pane",
+        var headerLeft = new List<Node>();
+        if (threads.Count > 0)
+        {
+            headerLeft.Add(new Div
+            {
+                Class = "mln-aw-select-all-wrap",
+                Attributes = { ["data-thread-select-all"] = "true" },
+                Children =
+                [
+                    new Checkbox
+                    {
+                        Key = $"select-all-{listSourceId}",
+                        Class = "mln-aw-thread-checkbox",
+                        Checked = allChecked,
+                        Indeterminate = someChecked,
+                        CheckedChanged = nextChecked =>
+                        {
+                            if (allChecked || !nextChecked)
+                                _ = host.State.UncheckThreads(orderedIds);
+                            else
+                                host.State.SelectAllThreads(orderedIds);
+                        }
+                    }
+                ]
+            });
+        }
+        headerLeft.Add(UiHelpers.Label(Title));
+
+        Node headerRight = checkedCount > 0
+            ? UiHelpers.Label($"{checkedCount} selected", "mln-aw-selection-count")
+            : UiHelpers.Label(threads.Count.ToString(CultureInfo.InvariantCulture), "mln-aw-muted");
+
+        var paneChildren = new List<Node>
+        {
             UiHelpers.Box("mln-aw-pane-header",
-                UiHelpers.Label(Title),
-                UiHelpers.Label(threads.Count.ToString(CultureInfo.InvariantCulture), "mln-aw-muted")),
-            paneBody);
+                UiHelpers.Box("mln-aw-pane-header-left", headerLeft),
+                headerRight)
+        };
+
+        if (checkedCount > 0)
+            paneChildren.Add(BuildBulkActionBar(host, query, checkedInList));
+
+        paneChildren.Add(paneBody);
+        return UiHelpers.Box("mln-aw-pane", paneChildren);
+    }
+
+    Div BuildBulkActionBar(MailienAwAuiHost host, string query, IReadOnlyList<UiThreadSummary> selectedThreads)
+    {
+        bool anyUnread = selectedThreads.Any(static t => t.UnreadCount > 0);
+        bool anyUnstarred = selectedThreads.Any(static t => !t.IsStarred);
+        bool isTrashView = query.Contains("in:trash", StringComparison.OrdinalIgnoreCase)
+            || selectedThreads.All(static t => t.Labels.Contains("Trash", StringComparer.OrdinalIgnoreCase));
+
+        var actions = new List<Node>
+        {
+            UiHelpers.Btn(
+                "Archive",
+                () => _ = ExecuteBulkActionAsync(host, selectedThreads, "archive", "Archived", clearsSelection: true),
+                ButtonVariant.Outline,
+                ButtonSize.Xs,
+                disabled: bulkActionBusy),
+            UiHelpers.Btn(
+                anyUnread ? "Mark read" : "Mark unread",
+                () => _ = ExecuteBulkActionAsync(
+                    host,
+                    selectedThreads,
+                    anyUnread ? "mark_read" : "mark_unread",
+                    anyUnread ? "Marked read" : "Marked unread",
+                    clearsSelection: false),
+                ButtonVariant.Outline,
+                ButtonSize.Xs,
+                disabled: bulkActionBusy),
+            UiHelpers.Btn(
+                anyUnstarred ? "Star" : "Unstar",
+                () => _ = ExecuteBulkActionAsync(
+                    host,
+                    selectedThreads,
+                    anyUnstarred ? "star" : "unstar",
+                    anyUnstarred ? "Starred" : "Unstarred",
+                    clearsSelection: false),
+                ButtonVariant.Outline,
+                ButtonSize.Xs,
+                disabled: bulkActionBusy),
+            UiHelpers.Btn(
+                "Label…",
+                () => host.RequestLabelPrompt(selectedThreads),
+                ButtonVariant.Outline,
+                ButtonSize.Xs,
+                disabled: bulkActionBusy),
+            UiHelpers.Btn(
+                "Snooze",
+                () => _ = ExecuteBulkActionAsync(host, selectedThreads, "snooze", "Snoozed", value: "16", clearsSelection: true),
+                ButtonVariant.Outline,
+                ButtonSize.Xs,
+                disabled: bulkActionBusy),
+            isTrashView
+                ? UiHelpers.Btn(
+                    "Delete forever",
+                    () => _ = ExecuteBulkActionAsync(host, selectedThreads, "purge", "Deleted forever", clearsSelection: true),
+                    ButtonVariant.Destructive,
+                    ButtonSize.Xs,
+                    disabled: bulkActionBusy)
+                : UiHelpers.Btn(
+                    "Trash",
+                    () => _ = ExecuteBulkActionAsync(host, selectedThreads, "trash", "Moved to Trash", clearsSelection: true),
+                    ButtonVariant.Destructive,
+                    ButtonSize.Xs,
+                    disabled: bulkActionBusy),
+            UiHelpers.Btn(
+                "Clear",
+                () => _ = host.State.ClearMultiSelection(),
+                ButtonVariant.Ghost,
+                ButtonSize.Xs,
+                disabled: bulkActionBusy)
+        };
+
+        return new Div
+        {
+            Class = "mln-aw-bulk-bar",
+            Attributes = { ["data-bulk-bar"] = "true" },
+            Children = [.. actions]
+        };
+    }
+
+    async Task ExecuteBulkActionAsync(
+        MailienAwAuiHost host,
+        IReadOnlyList<UiThreadSummary> selectedThreads,
+        string action,
+        string toastTitle,
+        string? value = null,
+        bool clearsSelection = false)
+    {
+        if (bulkActionBusy || selectedThreads.Count == 0)
+            return;
+
+        bulkActionBusy = true;
+        Invalidate();
+        try
+        {
+            var ids = selectedThreads.Select(static t => t.Id).ToList();
+            await host.Data.ApplyThreadsActionAsync(ids, action, value).ConfigureAwait(false);
+            MailienAwAuiHost.PostToUi(Root, () =>
+            {
+                if (clearsSelection)
+                {
+                    _ = host.State.UncheckThreads(ids);
+                    if (!string.IsNullOrWhiteSpace(host.State.SelectedThreadId)
+                        && ids.Contains(host.State.SelectedThreadId, StringComparer.Ordinal))
+                    {
+                        host.State.SelectThread(null);
+                    }
+                }
+                host.State.RaiseDataChanged();
+                string desc = ids.Count == 1 ? selectedThreads[0].Subject : $"{ids.Count} threads";
+                host.ShowToast(toastTitle, desc, ToastVariant.Info);
+            });
+        }
+        catch (Exception ex)
+        {
+            MailienAwAuiHost.PostToUi(Root, () =>
+                host.ShowToast("Bulk action failed", ex.Message, ToastVariant.Error));
+        }
+        finally
+        {
+            MailienAwAuiHost.PostToUi(Root, () =>
+            {
+                bulkActionBusy = false;
+                Invalidate();
+            });
+        }
     }
 
     void ScheduleScrollSelectedIntoView(MailienAwAuiHost host, string targetId) =>
@@ -481,7 +744,9 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
                 lastScrolledThreadId = targetId;
         });
 
-    internal static string ResolveMenuLabel(ContextMenuItemSpec item, UiThreadSummary thread) => string.IsNullOrWhiteSpace(item.AltLabel)
+    internal static string ResolveMenuLabel(ContextMenuItemSpec item, UiThreadSummary thread, int targetCount = 1)
+    {
+        string baseLabel = string.IsNullOrWhiteSpace(item.AltLabel)
             ? item.Label
             : item.Action.ToLowerInvariant() switch
             {
@@ -490,22 +755,35 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
                 _ => item.Label
             };
 
+        return targetCount > 1 && !string.Equals(item.Action, "open_dossier", StringComparison.OrdinalIgnoreCase)
+            ? $"{baseLabel} ({targetCount})"
+            : baseLabel;
+    }
+
     async Task ExecuteContextItemAsync(MailienAwAuiHost host, UiThreadSummary thread, ContextMenuItemSpec item)
     {
-        host.State.SelectThread(thread.Id);
+        var targetIds = host.State.GetActionTargetThreadIds(thread.Id);
+        List<UiThreadSummary> targetThreads = [.. threads.Where(t => targetIds.Contains(t.Id, StringComparer.Ordinal))];
+        if (targetThreads.Count == 0)
+            targetThreads = [thread];
+
+        if (targetIds.Count <= 1)
+            host.State.SelectThread(thread.Id);
+
+        string toastDesc = targetThreads.Count == 1 ? thread.Subject : $"{targetThreads.Count} threads";
 
         if (item.MacroSteps.Count > 0)
         {
-            _ = await host.Keymaps.ExecuteActionsAsync(item.MacroSteps).ConfigureAwait(false);
+            _ = await host.Keymaps.ExecuteActionsAsync(item.MacroSteps, targetThreadIds: targetIds).ConfigureAwait(false);
             MailienAwAuiHost.PostToUi(Root, () =>
-                host.ShowToast($"Ran '{item.Label}'", thread.Subject, ToastVariant.Info));
+                host.ShowToast($"Ran '{item.Label}'", toastDesc, ToastVariant.Info));
             return;
         }
 
         string action = item.Action.Trim().ToLowerInvariant();
         if (action == "prompt_label")
         {
-            MailienAwAuiHost.PostToUi(Root, () => host.RequestLabelPrompt(thread));
+            MailienAwAuiHost.PostToUi(Root, () => host.RequestLabelPrompt(targetThreads));
             return;
         }
 
@@ -513,9 +791,9 @@ public sealed partial class QueryThreadListView : MailienWidgetBase
         if (action == "snooze" && item.Params.TryGetValue("hours", out object? rawHours) && rawHours is not null)
             effectiveAction = $"snooze:{Convert.ToString(rawHours, CultureInfo.InvariantCulture)}";
 
-        _ = await host.Keymaps.ExecuteActionsAsync([effectiveAction]).ConfigureAwait(false);
+        _ = await host.Keymaps.ExecuteActionsAsync([effectiveAction], targetThreadIds: targetIds).ConfigureAwait(false);
         MailienAwAuiHost.PostToUi(Root, () =>
-            host.ShowToast(ResolveMenuLabel(item, thread), thread.Subject, ToastVariant.Info));
+            host.ShowToast(ResolveMenuLabel(item, thread, targetThreads.Count), toastDesc, ToastVariant.Info));
     }
 }
 

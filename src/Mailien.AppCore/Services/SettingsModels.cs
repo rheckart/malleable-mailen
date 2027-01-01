@@ -3,7 +3,8 @@ namespace Mailien.UI.Services;
 public sealed record UiThreadContextMenuState(
     UiThreadSummary Thread,
     double ClientX,
-    double ClientY);
+    double ClientY,
+    IReadOnlyList<UiThreadSummary>? TargetThreads = null);
 
 public sealed record UiAccountSummary(
     string Id,

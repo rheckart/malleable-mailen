@@ -483,67 +483,103 @@ public sealed partial class LocalCoreUiDataAdapter(
         return [.. alerts.OrderByDescending(a => a.LocalScore)];
     }
 
-    public async Task ApplyThreadActionAsync(string threadId, string action, string? value = null, CancellationToken ct = default)
+    public Task ApplyThreadActionAsync(string threadId, string action, string? value = null, CancellationToken ct = default) =>
+        ApplyThreadsActionAsync([threadId], action, value, ct);
+
+    public async Task ApplyThreadsActionAsync(IReadOnlyList<string> threadIds, string action, string? value = null, CancellationToken ct = default)
     {
+        if (threadIds is null || threadIds.Count == 0)
+            return;
+
+        var targets = threadIds
+            .Where(static id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (targets.Count == 0)
+            return;
+
         await EnsureInitializedAsync(ct).ConfigureAwait(false);
         string normalized = action.ToLowerInvariant();
         if (normalized == "scam_check")
         {
-            var fullMsgs = await this.store.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false);
-            if (fullMsgs.Count == 0)
-                return;
-            var latest = fullMsgs.OrderByDescending(static m => m.Date).First();
-            _ = await this.scamShield.AssessMessageAsync(latest, allowRemoteAi: true, ct: ct).ConfigureAwait(false);
+            foreach (string threadId in targets)
+            {
+                var fullMsgs = await this.store.GetMessagesByThreadAsync(threadId, ct).ConfigureAwait(false);
+                if (fullMsgs.Count == 0)
+                    continue;
+                var latest = fullMsgs.OrderByDescending(static m => m.Date).First();
+                _ = await this.scamShield.AssessMessageAsync(latest, allowRemoteAi: true, ct: ct).ConfigureAwait(false);
+            }
             return;
         }
 
-        var meta = await this.store.GetThreadMessageMetadataAsync(threadId, ct).ConfigureAwait(false);
-        if (meta.Count == 0)
+        var threadMeta = new List<(string ThreadId, IReadOnlyList<ThreadMessageMetadata> Meta)>(targets.Count);
+        foreach (string threadId in targets)
+        {
+            var meta = await this.store.GetThreadMessageMetadataAsync(threadId, ct).ConfigureAwait(false);
+            if (meta.Count > 0)
+                threadMeta.Add((threadId, meta));
+        }
+
+        if (threadMeta.Count == 0)
             return;
 
-        string accountId = meta[0].AccountId;
-        var ids = meta.Select(static m => m.MessageId).ToList();
-
-        MailMutationRequest? req = normalized switch
+        string effectiveAction = normalized switch
         {
-            "archive" => new(accountId, MailMutationKind.Archive, ids, ThreadId: threadId),
-            "trash" => new(accountId, MailMutationKind.Trash, ids, ThreadId: threadId),
-            "purge" => new(accountId, MailMutationKind.PermanentDelete, ids, ThreadId: threadId),
-            "mark_read" => new(accountId, MailMutationKind.MarkRead, ids, ThreadId: threadId),
-            "mark_unread" => new(accountId, MailMutationKind.MarkUnread, ids, ThreadId: threadId),
-            "toggle_read" => new(accountId, meta.Any(static m => !m.IsRead) ? MailMutationKind.MarkRead : MailMutationKind.MarkUnread, ids, ThreadId: threadId),
-            "star" => new(accountId, MailMutationKind.Star, ids, ThreadId: threadId),
-            "unstar" => new(accountId, MailMutationKind.Unstar, ids, ThreadId: threadId),
-            "toggle_star" => new(accountId, meta.Any(static m => !m.IsStarred) ? MailMutationKind.Star : MailMutationKind.Unstar, ids, ThreadId: threadId),
-            "label" or "add_label" when !string.IsNullOrWhiteSpace(value) => new(accountId, MailMutationKind.AddLabel, ids, Label: value.Trim(), ThreadId: threadId),
-            "remove_label" when !string.IsNullOrWhiteSpace(value) => new(accountId, MailMutationKind.RemoveLabel, ids, Label: value.Trim(), ThreadId: threadId),
-            _ => null
+            "toggle_read" => threadMeta.Any(static entry => entry.Meta.Any(static m => !m.IsRead)) ? "mark_read" : "mark_unread",
+            "toggle_star" => threadMeta.Any(static entry => entry.Meta.Any(static m => !m.IsStarred)) ? "star" : "unstar",
+            _ => normalized
         };
 
-        if (req is not null)
+        var accountsToFlush = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (threadId, meta) in threadMeta)
         {
-            await this.syncEngine.EnqueueMutationAsync(req, ct).ConfigureAwait(false);
-            if (!this.options.Demo)
-                _ = FlushOutboxBestEffortAsync(accountId);
-            return;
+            string accountId = meta[0].AccountId;
+            var ids = meta.Select(static m => m.MessageId).ToList();
+
+            MailMutationRequest? req = effectiveAction switch
+            {
+                "archive" => new(accountId, MailMutationKind.Archive, ids, ThreadId: threadId),
+                "trash" => new(accountId, MailMutationKind.Trash, ids, ThreadId: threadId),
+                "purge" => new(accountId, MailMutationKind.PermanentDelete, ids, ThreadId: threadId),
+                "mark_read" => new(accountId, MailMutationKind.MarkRead, ids, ThreadId: threadId),
+                "mark_unread" => new(accountId, MailMutationKind.MarkUnread, ids, ThreadId: threadId),
+                "star" => new(accountId, MailMutationKind.Star, ids, ThreadId: threadId),
+                "unstar" => new(accountId, MailMutationKind.Unstar, ids, ThreadId: threadId),
+                "label" or "add_label" when !string.IsNullOrWhiteSpace(value) => new(accountId, MailMutationKind.AddLabel, ids, Label: value.Trim(), ThreadId: threadId),
+                "remove_label" when !string.IsNullOrWhiteSpace(value) => new(accountId, MailMutationKind.RemoveLabel, ids, Label: value.Trim(), ThreadId: threadId),
+                _ => null
+            };
+
+            if (req is not null)
+            {
+                await this.syncEngine.EnqueueMutationAsync(req, ct).ConfigureAwait(false);
+                _ = accountsToFlush.Add(accountId);
+                continue;
+            }
+
+            if (string.Equals(effectiveAction, "snooze", StringComparison.OrdinalIgnoreCase))
+            {
+                int hours = 16;
+                if (int.TryParse(value, out int parsedHours) && parsedHours > 0)
+                    hours = parsedHours;
+                await this.syncEngine.EnqueueMutationAsync(new(accountId, MailMutationKind.RemoveLabel, ids, Label: "Inbox", ThreadId: threadId), ct).ConfigureAwait(false);
+                await this.syncEngine.EnqueueMutationAsync(new(accountId, MailMutationKind.AddLabel, ids, Label: "Snoozed", ThreadId: threadId), ct).ConfigureAwait(false);
+                _ = accountsToFlush.Add(accountId);
+                var until = DateTimeOffset.UtcNow.AddHours(hours);
+                await this.store.UpsertAnnotationAsync(new AnnotationRecord(
+                    "thread",
+                    threadId,
+                    "mailien.snooze",
+                    new JsonObject { ["until"] = until.ToString("O") }.ToJsonString(),
+                    DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
+            }
         }
 
-        if (string.Equals(action, "snooze", StringComparison.OrdinalIgnoreCase))
+        if (!this.options.Demo)
         {
-            int hours = 16;
-            if (int.TryParse(value, out int parsedHours) && parsedHours > 0)
-                hours = parsedHours;
-            await this.syncEngine.EnqueueMutationAsync(new(accountId, MailMutationKind.RemoveLabel, ids, Label: "Inbox", ThreadId: threadId), ct).ConfigureAwait(false);
-            await this.syncEngine.EnqueueMutationAsync(new(accountId, MailMutationKind.AddLabel, ids, Label: "Snoozed", ThreadId: threadId), ct).ConfigureAwait(false);
-            if (!this.options.Demo)
+            foreach (string accountId in accountsToFlush)
                 _ = FlushOutboxBestEffortAsync(accountId);
-            var until = DateTimeOffset.UtcNow.AddHours(hours);
-            await this.store.UpsertAnnotationAsync(new AnnotationRecord(
-                "thread",
-                threadId,
-                "mailien.snooze",
-                new JsonObject { ["until"] = until.ToString("O") }.ToJsonString(),
-                DateTimeOffset.UtcNow), ct).ConfigureAwait(false);
         }
     }
 

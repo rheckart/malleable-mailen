@@ -171,4 +171,67 @@ public sealed class WorkspaceStateAndKeymapTests
         Assert.False(await keymaps.TryDispatchKeyAsync("j"));
         Assert.False(await keymaps.TryDispatchKeyAsync("k"));
     }
+
+    [Fact]
+    public async Task MultiSelect_RangeShortcutsAndBulkActions_WorkUniformly()
+    {
+        var data = new InMemoryUiDataAdapter();
+        var state = new WorkspaceStateService();
+        var keymaps = new KeymapService(state, data);
+
+        var inbox = await data.QueryThreadsAsync("in:inbox");
+        Assert.True(inbox.Count >= 3);
+        List<string> orderedIds = [.. inbox.Select(static t => t.Id)];
+        state.SetVisibleThreadIds("inbox-list", orderedIds);
+        state.SelectThread(orderedIds[0]);
+
+        // Shift-range selects contiguous rows [0..2].
+        state.SelectThreadRange(orderedIds[2], orderedIds);
+        Assert.Equal(3, state.SelectedThreadIds.Count);
+        Assert.True(state.IsThreadChecked(orderedIds[0]));
+        Assert.True(state.IsThreadChecked(orderedIds[1]));
+        Assert.True(state.IsThreadChecked(orderedIds[2]));
+
+        // Right-clicking a checked row targets all checked rows; clicking an unchecked row targets only that row.
+        Assert.Equal(3, state.GetActionTargetThreadIds(orderedIds[1]).Count);
+        if (orderedIds.Count > 3)
+            Assert.Equal([orderedIds[3]], state.GetActionTargetThreadIds(orderedIds[3]));
+
+        // Make selection mixed read/unread, then bulk toggle_read ('u') makes all selected threads read uniformly.
+        await data.ApplyThreadActionAsync(orderedIds[0], "mark_read");
+        await data.ApplyThreadActionAsync(orderedIds[1], "mark_unread");
+        await data.ApplyThreadActionAsync(orderedIds[2], "mark_read");
+        Assert.True(await keymaps.TryDispatchKeyAsync("u", "mail"));
+        var afterRead = (await data.QueryThreadsAsync("in:inbox")).ToDictionary(static t => t.Id, StringComparer.Ordinal);
+        Assert.Equal(0, afterRead[orderedIds[0]].UnreadCount);
+        Assert.Equal(0, afterRead[orderedIds[1]].UnreadCount);
+        Assert.Equal(0, afterRead[orderedIds[2]].UnreadCount);
+
+        // Bulk label via ExecuteActionsAsync labels all 3 threads.
+        Assert.True(await keymaps.ExecuteActionsAsync(["label:BulkTagged"]));
+        var afterLabel = (await data.QueryThreadsAsync("in:inbox")).ToDictionary(static t => t.Id, StringComparer.Ordinal);
+        Assert.Contains("BulkTagged", afterLabel[orderedIds[0]].Labels, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("BulkTagged", afterLabel[orderedIds[1]].Labels, StringComparer.OrdinalIgnoreCase);
+        Assert.Contains("BulkTagged", afterLabel[orderedIds[2]].Labels, StringComparer.OrdinalIgnoreCase);
+
+        // Bulk archive via 'e' archives all 3 selected threads and clears their checked state.
+        Assert.True(await keymaps.TryDispatchKeyAsync("e", "mail"));
+        Assert.False(state.HasMultiSelection);
+        var remainingInbox = await data.QueryThreadsAsync("in:inbox");
+        Assert.DoesNotContain(remainingInbox, t => t.Id == orderedIds[0]);
+        Assert.DoesNotContain(remainingInbox, t => t.Id == orderedIds[1]);
+        Assert.DoesNotContain(remainingInbox, t => t.Id == orderedIds[2]);
+
+        // x toggles current row and Ctrl+A selects all remaining visible rows; changing search clears selection.
+        List<string> remainingIds = [.. remainingInbox.Select(static t => t.Id)];
+        state.SetVisibleThreadIds("inbox-list", remainingIds);
+        state.SelectThread(remainingIds[0]);
+        Assert.True(await keymaps.TryDispatchKeyAsync("x", "mail"));
+        Assert.True(state.IsThreadChecked(remainingIds[0]));
+        Assert.True(await keymaps.TryDispatchKeyAsync("Ctrl+A", "mail"));
+        Assert.Equal(remainingIds.Count, state.SelectedThreadIds.Count);
+
+        state.SetSearchQuery("in:archive");
+        Assert.False(state.HasMultiSelection);
+    }
 }

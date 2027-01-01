@@ -306,74 +306,96 @@ public sealed class InMemoryUiDataAdapter : IMailienUiDataAdapter
         }
     }
 
-    public Task ApplyThreadActionAsync(string threadId, string action, string? value = null, CancellationToken ct = default)
+    public Task ApplyThreadActionAsync(string threadId, string action, string? value = null, CancellationToken ct = default) =>
+        ApplyThreadsActionAsync([threadId], action, value, ct);
+
+    public Task ApplyThreadsActionAsync(IReadOnlyList<string> threadIds, string action, string? value = null, CancellationToken ct = default)
     {
+        if (threadIds is null || threadIds.Count == 0)
+            return Task.CompletedTask;
+
+        var targets = threadIds
+            .Where(static id => !string.IsNullOrWhiteSpace(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        if (targets.Count == 0)
+            return Task.CompletedTask;
+
         lock (gate)
         {
-            var msgs = messages.Where(m => string.Equals(m.ThreadId, threadId, StringComparison.Ordinal)).ToList();
-            if (msgs.Count == 0)
-                return Task.CompletedTask;
-
-            switch (action.ToLowerInvariant())
+            string normalized = action.ToLowerInvariant();
+            string effectiveAction = normalized;
+            if (normalized is "toggle_read" or "toggle_star")
             {
-                case "archive":
-                    foreach (var m in msgs) { _ = m.Labels.Remove("Inbox"); _ = m.Labels.Add("Archive"); }
-                    break;
-                case "trash":
-                    foreach (var m in msgs) { _ = m.Labels.Remove("Inbox"); _ = m.Labels.Add("Trash"); }
-                    break;
-                case "purge":
-                    _ = messages.RemoveAll(m => string.Equals(m.ThreadId, threadId, StringComparison.Ordinal));
-                    break;
-                case "snooze":
-                    int hours = 16;
-                    if (int.TryParse(value, out int parsedHours) && parsedHours > 0)
-                        hours = parsedHours;
-                    foreach (var m in msgs) { _ = m.Labels.Remove("Inbox"); _ = m.Labels.Add("Snoozed"); }
-                    _ = annotations.RemoveAll(a => string.Equals(a.ThreadId, threadId, StringComparison.Ordinal) && string.Equals(a.Namespace, "mailien.snooze", StringComparison.OrdinalIgnoreCase));
-                    annotations.Add(new UiAnnotationRow(
-                        EntityId: threadId,
-                        ThreadId: threadId,
-                        Namespace: "mailien.snooze",
-                        UpdatedAt: DateTimeOffset.UtcNow,
-                        Fields: new Dictionary<string, string>(StringComparer.Ordinal)
-                        {
-                            ["until"] = DateTimeOffset.UtcNow.AddHours(hours).ToString("O")
-                        }));
-                    break;
-                case "scam_check":
-                    break;
-                case "mark_read":
-                    foreach (var m in msgs) m.IsRead = true;
-                    break;
-                case "mark_unread":
-                    foreach (var m in msgs) m.IsRead = false;
-                    break;
-                case "toggle_read":
-                    bool targetRead = msgs.Any(m => !m.IsRead);
-                    foreach (var m in msgs) m.IsRead = targetRead;
-                    break;
-                case "star":
-                    foreach (var m in msgs) m.IsStarred = true;
-                    break;
-                case "unstar":
-                    foreach (var m in msgs) m.IsStarred = false;
-                    break;
-                case "toggle_star":
-                    bool targetStar = !msgs.Any(m => m.IsStarred);
-                    foreach (var m in msgs) m.IsStarred = targetStar;
-                    break;
-                case "label":
-                case "add_label":
-                    if (!string.IsNullOrWhiteSpace(value))
-                        foreach (var m in msgs) _ = m.Labels.Add(value.Trim());
-                    break;
-                case "remove_label":
-                    if (!string.IsNullOrWhiteSpace(value))
-                        foreach (var m in msgs) _ = m.Labels.Remove(value.Trim());
-                    break;
-                default:
-                    break;
+                var targetSet = new HashSet<string>(targets, StringComparer.Ordinal);
+                var allMsgs = messages.Where(m => targetSet.Contains(m.ThreadId)).ToList();
+                if (allMsgs.Count == 0)
+                    return Task.CompletedTask;
+
+                effectiveAction = normalized == "toggle_read"
+                    ? (allMsgs.Any(static m => !m.IsRead) ? "mark_read" : "mark_unread")
+                    : (allMsgs.Any(static m => !m.IsStarred) ? "star" : "unstar");
+            }
+
+            foreach (string threadId in targets)
+            {
+                var msgs = messages.Where(m => string.Equals(m.ThreadId, threadId, StringComparison.Ordinal)).ToList();
+                if (msgs.Count == 0)
+                    continue;
+
+                switch (effectiveAction)
+                {
+                    case "archive":
+                        foreach (var m in msgs) { _ = m.Labels.Remove("Inbox"); _ = m.Labels.Add("Archive"); }
+                        break;
+                    case "trash":
+                        foreach (var m in msgs) { _ = m.Labels.Remove("Inbox"); _ = m.Labels.Add("Trash"); }
+                        break;
+                    case "purge":
+                        _ = messages.RemoveAll(m => string.Equals(m.ThreadId, threadId, StringComparison.Ordinal));
+                        break;
+                    case "snooze":
+                        int hours = 16;
+                        if (int.TryParse(value, out int parsedHours) && parsedHours > 0)
+                            hours = parsedHours;
+                        foreach (var m in msgs) { _ = m.Labels.Remove("Inbox"); _ = m.Labels.Add("Snoozed"); }
+                        _ = annotations.RemoveAll(a => string.Equals(a.ThreadId, threadId, StringComparison.Ordinal) && string.Equals(a.Namespace, "mailien.snooze", StringComparison.OrdinalIgnoreCase));
+                        annotations.Add(new UiAnnotationRow(
+                            EntityId: threadId,
+                            ThreadId: threadId,
+                            Namespace: "mailien.snooze",
+                            UpdatedAt: DateTimeOffset.UtcNow,
+                            Fields: new Dictionary<string, string>(StringComparer.Ordinal)
+                            {
+                                ["until"] = DateTimeOffset.UtcNow.AddHours(hours).ToString("O")
+                            }));
+                        break;
+                    case "scam_check":
+                        break;
+                    case "mark_read":
+                        foreach (var m in msgs) m.IsRead = true;
+                        break;
+                    case "mark_unread":
+                        foreach (var m in msgs) m.IsRead = false;
+                        break;
+                    case "star":
+                        foreach (var m in msgs) m.IsStarred = true;
+                        break;
+                    case "unstar":
+                        foreach (var m in msgs) m.IsStarred = false;
+                        break;
+                    case "label":
+                    case "add_label":
+                        if (!string.IsNullOrWhiteSpace(value))
+                            foreach (var m in msgs) _ = m.Labels.Add(value.Trim());
+                        break;
+                    case "remove_label":
+                        if (!string.IsNullOrWhiteSpace(value))
+                            foreach (var m in msgs) _ = m.Labels.Remove(value.Trim());
+                        break;
+                    default:
+                        break;
+                }
             }
             return Task.CompletedTask;
         }
